@@ -1,0 +1,1029 @@
+{
+  "baseline": "ca53777",
+  "original_baseline": "bdec034579645dc90490c15977b488d4116d86f9",
+  "block_device_counters": [
+    "read_bytes",
+    "written_bytes"
+  ],
+  "runs": {
+    "apfs": {
+      "host": "Darwin arm64",
+      "cold": false,
+      "small_count": 3000,
+      "cases": {
+        "small": {
+          "ca53777": {
+            "median": 0.6167450830107555,
+            "samples": [
+              {"wall":0.6044244170188904,"cpu":0.36,"rss_kib":36272,"block_ops":[null,null],"device_io":{},"written":3000,"incremental":0},
+              {"wall":1.2058205420034938,"cpu":0.6,"rss_kib":36624,"block_ops":[null,null],"device_io":{},"written":3000,"incremental":0},
+              {"wall":0.8221088749705814,"cpu":0.46,"rss_kib":36592,"block_ops":[null,null],"device_io":{},"written":3000,"incremental":0},
+              {"wall":0.6167450830107555,"cpu":0.43,"rss_kib":36800,"block_ops":[null,null],"device_io":{},"written":3000,"incremental":0},
+              {"wall":0.6055103749968112,"cpu":0.43,"rss_kib":36208,"block_ops":[null,null],"device_io":{},"written":3000,"incremental":0}
+            ]
+          },
+          "updated": {
+            "median": 0.6061882919748314,
+            "samples": [
+              {"wall":0.529891916026827,"cpu":0.35,"rss_kib":35632,"block_ops":[null,null],"device_io":{},"written":3000,"incremental":0},
+              {"wall":0.5961467080051079,"cpu":0.39,"rss_kib":36112,"block_ops":[null,null],"device_io":{},"written":3000,"incremental":0},
+              {"wall":0.608230417012237,"cpu":0.42,"rss_kib":35648,"block_ops":[null,null],"device_io":{},"written":3000,"incremental":0},
+              {"wall":0.6061882919748314,"cpu":0.42,"rss_kib":35488,"block_ops":[null,null],"device_io":{},"written":3000,"incremental":0},
+              {"wall":0.6363410420017317,"cpu":0.43,"rss_kib":35616,"block_ops":[null,null],"device_io":{},"written":3000,"incremental":0}
+            ]
+          }
+        },
+        "plain": {
+          "ca53777": {
+            "median": 0.6927707080030814,
+            "samples": [
+              {"wall":0.6730386249837466,"cpu":0.42,"rss_kib":36544,"block_ops":[null,null],"device_io":{},"written":3000,"incremental":0},
+              {"wall":0.6929574169917032,"cpu":0.43,"rss_kib":36496,"block_ops":[null,null],"device_io":{},"written":3000,"incremental":0},
+              {"wall":0.6927707080030814,"cpu":0.41,"rss_kib":36848,"block_ops":[null,null],"device_io":{},"written":3000,"incremental":0},
+              {"wall":0.6769062920357101,"cpu":0.42,"rss_kib":37408,"block_ops":[null,null],"device_io":{},"written":3000,"incremental":0},
+              {"wall":0.698389999975916,"cpu":0.44,"rss_kib":37472,"block_ops":[null,null],"device_io":{},"written":3000,"incremental":0}
+            ]
+          },
+          "updated": {
+            "median": 0.678304124972783,
+            "samples": [
+              {"wall":0.6710084590013139,"cpu":0.44,"rss_kib":35296,"block_ops":[null,null],"device_io":{},"written":3000,"incremental":0},
+              {"wall":0.6911811250029132,"cpu":0.41,"rss_kib":36560,"block_ops":[null,null],"device_io":{},"written":3000,"incremental":0},
+              {"wall":0.6681327910046093,"cpu":0.39999999999999997,"rss_kib":35536,"block_ops":[null,null],"device_io":{},"written":3000,"incremental":0},
+              {"wall":0.7040627499809489,"cpu":0.42,"rss_kib":35584,"block_ops":[null,null],"device_io":{},"written":3000,"incremental":0},
+              {"wall":0.678304124972783,"cpu":0.41,"rss_kib":35840,"block_ops":[null,null],"device_io":{},"written":3000,"incremental":0}
+            ]
+          }
+        },
+        "reuse": {
+          "ca53777": {
+            "median": 0.1782651249668561,
+            "samples": [
+              {"wall":0.1782651249668561,"cpu":0.08,"rss_kib":33168,"block_ops":[null,null],"device_io":{},"written":0,"incremental":3000},
+              {"wall":0.14439858397236094,"cpu":0.07,"rss_kib":32736,"block_ops":[null,null],"device_io":{},"written":0,"incremental":3000},
+              {"wall":0.18539199995575473,"cpu":0.08,"rss_kib":32128,"block_ops":[null,null],"device_io":{},"written":0,"incremental":3000},
+              {"wall":0.182054333970882,"cpu":0.07,"rss_kib":33008,"block_ops":[null,null],"device_io":{},"written":0,"incremental":3000},
+              {"wall":0.1468800829607062,"cpu":0.08,"rss_kib":32528,"block_ops":[null,null],"device_io":{},"written":0,"incremental":3000}
+            ]
+          },
+          "updated": {
+            "median": 0.16828199999872595,
+            "samples": [
+              {"wall":0.17587266699410975,"cpu":0.060000000000000005,"rss_kib":33312,"block_ops":[null,null],"device_io":{},"written":0,"incremental":3000},
+              {"wall":0.16828199999872595,"cpu":0.060000000000000005,"rss_kib":33248,"block_ops":[null,null],"device_io":{},"written":0,"incremental":3000},
+              {"wall":0.16928750002989545,"cpu":0.060000000000000005,"rss_kib":33888,"block_ops":[null,null],"device_io":{},"written":0,"incremental":3000},
+              {"wall":0.16518358298344538,"cpu":0.060000000000000005,"rss_kib":32896,"block_ops":[null,null],"device_io":{},"written":0,"incremental":3000},
+              {"wall":0.08666762500070035,"cpu":0.060000000000000005,"rss_kib":33584,"block_ops":[null,null],"device_io":{},"written":0,"incremental":3000}
+            ]
+          }
+        },
+        "rewrite": {
+          "ca53777": {
+            "median": 0.5656567909754813,
+            "samples": [
+              {"wall":0.5779707909678109,"cpu":0.41000000000000003,"rss_kib":38704,"block_ops":[null,null],"device_io":{},"written":3000,"incremental":0},
+              {"wall":0.545119458984118,"cpu":0.41000000000000003,"rss_kib":38992,"block_ops":[null,null],"device_io":{},"written":3000,"incremental":0},
+              {"wall":0.5592634169734083,"cpu":0.41000000000000003,"rss_kib":39520,"block_ops":[null,null],"device_io":{},"written":3000,"incremental":0},
+              {"wall":0.5656567909754813,"cpu":0.42,"rss_kib":39024,"block_ops":[null,null],"device_io":{},"written":3000,"incremental":0},
+              {"wall":0.582708666974213,"cpu":0.43,"rss_kib":38256,"block_ops":[null,null],"device_io":{},"written":3000,"incremental":0}
+            ]
+          },
+          "updated": {
+            "median": 0.5528571659815498,
+            "samples": [
+              {"wall":0.5863470829790458,"cpu":0.4,"rss_kib":39776,"block_ops":[null,null],"device_io":{},"written":3000,"incremental":0},
+              {"wall":0.5409651250229217,"cpu":0.4,"rss_kib":39168,"block_ops":[null,null],"device_io":{},"written":3000,"incremental":0},
+              {"wall":0.5528571659815498,"cpu":0.4,"rss_kib":38576,"block_ops":[null,null],"device_io":{},"written":3000,"incremental":0},
+              {"wall":0.5403500000247732,"cpu":0.4,"rss_kib":39120,"block_ops":[null,null],"device_io":{},"written":3000,"incremental":0},
+              {"wall":0.6348328749882057,"cpu":0.45,"rss_kib":37936,"block_ops":[null,null],"device_io":{},"written":3000,"incremental":0}
+            ]
+          }
+        },
+        "medium": {
+          "ca53777": {
+            "median": 0.2194298750255257,
+            "samples": [
+              {"wall":0.2194298750255257,"cpu":0.07,"rss_kib":30928,"block_ops":[null,null],"device_io":{},"written":240,"incremental":0},
+              {"wall":0.25199045799672604,"cpu":0.07,"rss_kib":30800,"block_ops":[null,null],"device_io":{},"written":240,"incremental":0},
+              {"wall":0.22559891600394621,"cpu":0.07,"rss_kib":30528,"block_ops":[null,null],"device_io":{},"written":240,"incremental":0},
+              {"wall":0.12686854199273512,"cpu":0.07,"rss_kib":31040,"block_ops":[null,null],"device_io":{},"written":240,"incremental":0},
+              {"wall":0.12239529204089195,"cpu":0.07,"rss_kib":30768,"block_ops":[null,null],"device_io":{},"written":240,"incremental":0}
+            ]
+          },
+          "updated": {
+            "median": 0.21446970797842368,
+            "samples": [
+              {"wall":0.21446970797842368,"cpu":0.07,"rss_kib":30976,"block_ops":[null,null],"device_io":{},"written":240,"incremental":0},
+              {"wall":0.21771520900074393,"cpu":0.07,"rss_kib":30880,"block_ops":[null,null],"device_io":{},"written":240,"incremental":0},
+              {"wall":0.218061082996428,"cpu":0.07,"rss_kib":31184,"block_ops":[null,null],"device_io":{},"written":240,"incremental":0},
+              {"wall":0.16822154104011133,"cpu":0.07,"rss_kib":30640,"block_ops":[null,null],"device_io":{},"written":240,"incremental":0},
+              {"wall":0.12950741703389212,"cpu":0.07,"rss_kib":30640,"block_ops":[null,null],"device_io":{},"written":240,"incremental":0}
+            ]
+          }
+        },
+        "store": {
+          "ca53777": {
+            "median": 0.14312712498940527,
+            "samples": [
+              {"wall":0.14476825000019744,"cpu":0.05,"rss_kib":30912,"block_ops":[null,null],"device_io":{},"written":1,"incremental":0},
+              {"wall":0.14312712498940527,"cpu":0.05,"rss_kib":30096,"block_ops":[null,null],"device_io":{},"written":1,"incremental":0},
+              {"wall":0.1440688750008121,"cpu":0.05,"rss_kib":30304,"block_ops":[null,null],"device_io":{},"written":1,"incremental":0},
+              {"wall":0.11483637505443767,"cpu":0.05,"rss_kib":30912,"block_ops":[null,null],"device_io":{},"written":1,"incremental":0},
+              {"wall":0.11421912501100451,"cpu":0.05,"rss_kib":30112,"block_ops":[null,null],"device_io":{},"written":1,"incremental":0}
+            ]
+          },
+          "updated": {
+            "median": 0.14081987499957904,
+            "samples": [
+              {"wall":0.14078820799477398,"cpu":0.04,"rss_kib":30192,"block_ops":[null,null],"device_io":{},"written":1,"incremental":0},
+              {"wall":0.14081987499957904,"cpu":0.05,"rss_kib":30704,"block_ops":[null,null],"device_io":{},"written":1,"incremental":0},
+              {"wall":0.14636866695946082,"cpu":0.05,"rss_kib":29920,"block_ops":[null,null],"device_io":{},"written":1,"incremental":0},
+              {"wall":0.1435219999984838,"cpu":0.05,"rss_kib":30032,"block_ops":[null,null],"device_io":{},"written":1,"incremental":0},
+              {"wall":0.11350820900406688,"cpu":0.05,"rss_kib":30112,"block_ops":[null,null],"device_io":{},"written":1,"incremental":0}
+            ]
+          }
+        },
+        "solid": {
+          "ca53777": {
+            "median": 0.07488345896126702,
+            "samples": [
+              {"wall":0.07488345896126702,"cpu":0.05,"rss_kib":30384,"block_ops":[null,null],"device_io":{},"written":32,"incremental":0},
+              {"wall":0.0755125840078108,"cpu":0.05,"rss_kib":30480,"block_ops":[null,null],"device_io":{},"written":32,"incremental":0},
+              {"wall":0.07283270900370553,"cpu":0.05,"rss_kib":30192,"block_ops":[null,null],"device_io":{},"written":32,"incremental":0},
+              {"wall":0.07775441702688113,"cpu":0.05,"rss_kib":30800,"block_ops":[null,null],"device_io":{},"written":32,"incremental":0},
+              {"wall":0.0733113749884069,"cpu":0.05,"rss_kib":30464,"block_ops":[null,null],"device_io":{},"written":32,"incremental":0}
+            ]
+          },
+          "updated": {
+            "median": 0.0739500829949975,
+            "samples": [
+              {"wall":0.07266541698481888,"cpu":0.05,"rss_kib":30288,"block_ops":[null,null],"device_io":{},"written":32,"incremental":0},
+              {"wall":0.07453383301617578,"cpu":0.05,"rss_kib":30368,"block_ops":[null,null],"device_io":{},"written":32,"incremental":0},
+              {"wall":0.0746095419744961,"cpu":0.05,"rss_kib":30112,"block_ops":[null,null],"device_io":{},"written":32,"incremental":0},
+              {"wall":0.0739500829949975,"cpu":0.05,"rss_kib":30320,"block_ops":[null,null],"device_io":{},"written":32,"incremental":0},
+              {"wall":0.07232804200612009,"cpu":0.05,"rss_kib":30144,"block_ops":[null,null],"device_io":{},"written":32,"incremental":0}
+            ]
+          }
+        },
+        "password": {
+          "ca53777": {
+            "median": 0.07205558300483972,
+            "samples": [
+              {"wall":0.0731711249682121,"cpu":0.05,"rss_kib":30320,"block_ops":[null,null],"device_io":{},"written":1,"incremental":0},
+              {"wall":0.07289324997691438,"cpu":0.05,"rss_kib":30496,"block_ops":[null,null],"device_io":{},"written":1,"incremental":0},
+              {"wall":0.07205558300483972,"cpu":0.05,"rss_kib":30400,"block_ops":[null,null],"device_io":{},"written":1,"incremental":0},
+              {"wall":0.07121837500017136,"cpu":0.05,"rss_kib":31152,"block_ops":[null,null],"device_io":{},"written":1,"incremental":0},
+              {"wall":0.07198358402820304,"cpu":0.05,"rss_kib":30480,"block_ops":[null,null],"device_io":{},"written":1,"incremental":0}
+            ]
+          },
+          "updated": {
+            "median": 0.07320029201218858,
+            "samples": [
+              {"wall":0.07320029201218858,"cpu":0.05,"rss_kib":30576,"block_ops":[null,null],"device_io":{},"written":1,"incremental":0},
+              {"wall":0.07322004198795184,"cpu":0.05,"rss_kib":30544,"block_ops":[null,null],"device_io":{},"written":1,"incremental":0},
+              {"wall":0.07385820901254192,"cpu":0.05,"rss_kib":30528,"block_ops":[null,null],"device_io":{},"written":1,"incremental":0},
+              {"wall":0.07230895798420534,"cpu":0.05,"rss_kib":30432,"block_ops":[null,null],"device_io":{},"written":1,"incremental":0},
+              {"wall":0.0699925419758074,"cpu":0.05,"rss_kib":30480,"block_ops":[null,null],"device_io":{},"written":1,"incremental":0}
+            ]
+          }
+        },
+        "batch": {
+          "ca53777": {
+            "median": 0.17248362500686198,
+            "samples": [
+              {"wall":0.17248362500686198,"cpu":0.11,"rss_kib":32384,"block_ops":[null,null],"device_io":{},"written":480,"incremental":0},
+              {"wall":0.16089570801705122,"cpu":0.11,"rss_kib":31488,"block_ops":[null,null],"device_io":{},"written":480,"incremental":0},
+              {"wall":0.16797750000841916,"cpu":0.11,"rss_kib":32064,"block_ops":[null,null],"device_io":{},"written":480,"incremental":0},
+              {"wall":0.2510692499927245,"cpu":0.11,"rss_kib":31504,"block_ops":[null,null],"device_io":{},"written":480,"incremental":0},
+              {"wall":0.2541987909935415,"cpu":0.11,"rss_kib":32448,"block_ops":[null,null],"device_io":{},"written":480,"incremental":0}
+            ]
+          },
+          "updated": {
+            "median": 0.16405725001823157,
+            "samples": [
+              {"wall":0.1699752500280738,"cpu":0.1,"rss_kib":31536,"block_ops":[null,null],"device_io":{},"written":480,"incremental":0},
+              {"wall":0.16405725001823157,"cpu":0.1,"rss_kib":31440,"block_ops":[null,null],"device_io":{},"written":480,"incremental":0},
+              {"wall":0.16261833300814033,"cpu":0.1,"rss_kib":31408,"block_ops":[null,null],"device_io":{},"written":480,"incremental":0},
+              {"wall":0.16164624999510124,"cpu":0.1,"rss_kib":31328,"block_ops":[null,null],"device_io":{},"written":480,"incremental":0},
+              {"wall":0.24170720804249868,"cpu":0.12000000000000001,"rss_kib":31360,"block_ops":[null,null],"device_io":{},"written":480,"incremental":0}
+            ]
+          }
+        }
+      },
+      "publish_microbench": [
+        {"create_and_write":0.3172834159922786,"rename_no_replace":0.33126037498004735,"rename_with_dirfds":0.2987270419835113,"direct_without_verification":0.29197266697883606},
+        {"create_and_write":0.30636354099260643,"rename_no_replace":0.3263945419457741,"rename_with_dirfds":0.29254212498199195,"direct_without_verification":0.3004306659568101},
+        {"create_and_write":0.3407147499965504,"rename_no_replace":0.364931832998991,"rename_with_dirfds":0.3942797500058077,"direct_without_verification":0.34670991700841114},
+        {"create_and_write":0.3691880409605801,"rename_no_replace":0.3722567909862846,"rename_with_dirfds":0.322036667028442,"direct_without_verification":0.3155297079938464},
+        {"create_and_write":0.36011504201451316,"rename_no_replace":0.3867957919719629,"rename_with_dirfds":0.3317646670038812,"direct_without_verification":0.2798865410150029}
+      ]
+    },
+    "nvme_btrfs": {
+      "host": "Linux x86_64",
+      "cold": false,
+      "small_count": 3000,
+      "cases": {
+        "small": {
+          "ca53777": {
+            "median": 0.1426362030324526,
+            "samples": [
+              {"wall":0.1468925410299562,"cpu":0.08,"rss_kib":36548.0,"block_ops":[0.0,608.0],"device_io":{"nvme0n1":[12288,36864],"nvme1n1":[32768,36864]},"written":3000,"incremental":0},
+              {"wall":0.14212819398380816,"cpu":0.08,"rss_kib":36160.0,"block_ops":[0.0,640.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":3000,"incremental":0},
+              {"wall":0.15330449404427782,"cpu":0.08,"rss_kib":36284.0,"block_ops":[0.0,608.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":3000,"incremental":0},
+              {"wall":0.14014301396673545,"cpu":0.08,"rss_kib":36224.0,"block_ops":[0.0,608.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":3000,"incremental":0},
+              {"wall":0.1426362030324526,"cpu":0.07,"rss_kib":35944.0,"block_ops":[0.0,608.0],"device_io":{"nvme0n1":[0,8192],"nvme1n1":[0,0]},"written":3000,"incremental":0}
+            ]
+          },
+          "updated": {
+            "median": 0.14000339800259098,
+            "samples": [
+              {"wall":0.13937454804545268,"cpu":0.07,"rss_kib":34564.0,"block_ops":[0.0,576.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":3000,"incremental":0},
+              {"wall":0.14000339800259098,"cpu":0.08,"rss_kib":34704.0,"block_ops":[0.0,608.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":3000,"incremental":0},
+              {"wall":0.1424914639792405,"cpu":0.07,"rss_kib":34888.0,"block_ops":[0.0,608.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":3000,"incremental":0},
+              {"wall":0.13695149100385606,"cpu":0.07,"rss_kib":35084.0,"block_ops":[0.0,640.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":3000,"incremental":0},
+              {"wall":0.14322402398101985,"cpu":0.08,"rss_kib":34672.0,"block_ops":[0.0,640.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":3000,"incremental":0}
+            ]
+          }
+        },
+        "plain": {
+          "ca53777": {
+            "median": 0.14144354301970452,
+            "samples": [
+              {"wall":0.14144354301970452,"cpu":0.08,"rss_kib":36052.0,"block_ops":[0.0,576.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":3000,"incremental":0},
+              {"wall":0.14867807301925495,"cpu":0.08,"rss_kib":35308.0,"block_ops":[0.0,672.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":3000,"incremental":0},
+              {"wall":0.13648043997818604,"cpu":0.08,"rss_kib":36028.0,"block_ops":[0.0,672.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":3000,"incremental":0},
+              {"wall":0.14146699203411117,"cpu":0.08,"rss_kib":35920.0,"block_ops":[0.0,608.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":3000,"incremental":0},
+              {"wall":0.1400071790558286,"cpu":0.08,"rss_kib":35924.0,"block_ops":[0.0,576.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":3000,"incremental":0}
+            ]
+          },
+          "updated": {
+            "median": 0.13689460896421224,
+            "samples": [
+              {"wall":0.13887516199611127,"cpu":0.08,"rss_kib":34624.0,"block_ops":[0.0,576.0],"device_io":{"nvme0n1":[0,36864],"nvme1n1":[0,36864]},"written":3000,"incremental":0},
+              {"wall":0.1365029460284859,"cpu":0.08,"rss_kib":34452.0,"block_ops":[0.0,640.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":3000,"incremental":0},
+              {"wall":0.13689460896421224,"cpu":0.07,"rss_kib":34324.0,"block_ops":[0.0,608.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":3000,"incremental":0},
+              {"wall":0.14160424197325483,"cpu":0.08,"rss_kib":34508.0,"block_ops":[0.0,640.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":3000,"incremental":0},
+              {"wall":0.13606916199205443,"cpu":0.08,"rss_kib":34732.0,"block_ops":[0.0,608.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":3000,"incremental":0}
+            ]
+          }
+        },
+        "reuse": {
+          "ca53777": {
+            "median": 0.05770028801634908,
+            "samples": [
+              {"wall":0.05694552103523165,"cpu":0.03,"rss_kib":32816.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":0,"incremental":3000},
+              {"wall":0.05770028801634908,"cpu":0.04,"rss_kib":32804.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[16384,704512],"nvme1n1":[0,724992]},"written":0,"incremental":3000},
+              {"wall":0.056090391997713596,"cpu":0.04,"rss_kib":32924.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":0,"incremental":3000},
+              {"wall":0.05964629101799801,"cpu":0.04,"rss_kib":32796.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":0,"incremental":3000},
+              {"wall":0.062050308973994106,"cpu":0.05,"rss_kib":32868.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":0,"incremental":3000}
+            ]
+          },
+          "updated": {
+            "median": 0.053627117013093084,
+            "samples": [
+              {"wall":0.053627117013093084,"cpu":0.03,"rss_kib":33044.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":0,"incremental":3000},
+              {"wall":0.054013126995414495,"cpu":0.03,"rss_kib":32920.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[913408,0],"nvme1n1":[2723840,0]},"written":0,"incremental":3000},
+              {"wall":0.05336017900845036,"cpu":0.04,"rss_kib":33016.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":0,"incremental":3000},
+              {"wall":0.05541062797419727,"cpu":0.04,"rss_kib":32696.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":0,"incremental":3000},
+              {"wall":0.05331767495954409,"cpu":0.03,"rss_kib":33056.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":0,"incremental":3000}
+            ]
+          }
+        },
+        "rewrite": {
+          "ca53777": {
+            "median": 0.14681192999705672,
+            "samples": [
+              {"wall":0.14432279200991616,"cpu":0.08,"rss_kib":36172.0,"block_ops":[0.0,640.0],"device_io":{"nvme0n1":[0,36864],"nvme1n1":[16384,36864]},"written":3000,"incremental":0},
+              {"wall":0.14687289902940392,"cpu":0.08,"rss_kib":36136.0,"block_ops":[0.0,1312.0],"device_io":{"nvme0n1":[0,2260992],"nvme1n1":[0,2260992]},"written":3000,"incremental":0},
+              {"wall":0.14681192999705672,"cpu":0.08,"rss_kib":35748.0,"block_ops":[0.0,672.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":3000,"incremental":0},
+              {"wall":0.14623457397101447,"cpu":0.09,"rss_kib":36324.0,"block_ops":[0.0,512.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":3000,"incremental":0},
+              {"wall":0.1534821469685994,"cpu":0.09,"rss_kib":36292.0,"block_ops":[0.0,704.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":3000,"incremental":0}
+            ]
+          },
+          "updated": {
+            "median": 0.14368684100918472,
+            "samples": [
+              {"wall":0.14164422400062904,"cpu":0.08,"rss_kib":35580.0,"block_ops":[0.0,608.0],"device_io":{"nvme0n1":[32768,0],"nvme1n1":[0,0]},"written":3000,"incremental":0},
+              {"wall":0.1448927639867179,"cpu":0.08,"rss_kib":35420.0,"block_ops":[0.0,640.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":3000,"incremental":0},
+              {"wall":0.14307898900005966,"cpu":0.08,"rss_kib":35420.0,"block_ops":[0.0,704.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":3000,"incremental":0},
+              {"wall":0.14644143404439092,"cpu":0.09,"rss_kib":34712.0,"block_ops":[0.0,608.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":3000,"incremental":0},
+              {"wall":0.14368684100918472,"cpu":0.08,"rss_kib":35052.0,"block_ops":[0.0,576.0],"device_io":{"nvme0n1":[0,159744],"nvme1n1":[0,147456]},"written":3000,"incremental":0}
+            ]
+          }
+        },
+        "medium": {
+          "ca53777": {
+            "median": 0.05372541496763006,
+            "samples": [
+              {"wall":0.05530629999702796,"cpu":0.03,"rss_kib":30880.0,"block_ops":[0.0,32.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":240,"incremental":0},
+              {"wall":0.05179009598214179,"cpu":0.04,"rss_kib":31176.0,"block_ops":[0.0,96.0],"device_io":{"nvme0n1":[0,90177536],"nvme1n1":[0,0]},"written":240,"incremental":0},
+              {"wall":0.05372541496763006,"cpu":0.04,"rss_kib":31096.0,"block_ops":[0.0,384.0],"device_io":{"nvme0n1":[32768,14974976],"nvme1n1":[4718592,12697600]},"written":240,"incremental":0},
+              {"wall":0.059465966012794524,"cpu":0.04,"rss_kib":31008.0,"block_ops":[0.0,96.0],"device_io":{"nvme0n1":[0,4096],"nvme1n1":[0,4096]},"written":240,"incremental":0},
+              {"wall":0.053481486975215375,"cpu":0.03,"rss_kib":30912.0,"block_ops":[0.0,96.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":240,"incremental":0}
+            ]
+          },
+          "updated": {
+            "median": 0.05416446103481576,
+            "samples": [
+              {"wall":0.05338605894939974,"cpu":0.04,"rss_kib":30920.0,"block_ops":[0.0,96.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":240,"incremental":0},
+              {"wall":0.05639451096067205,"cpu":0.03,"rss_kib":30800.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[65536,69758976],"nvme1n1":[16384,28672]},"written":240,"incremental":0},
+              {"wall":0.05361464305315167,"cpu":0.03,"rss_kib":30660.0,"block_ops":[0.0,256.0],"device_io":{"nvme0n1":[5767168,10350592],"nvme1n1":[98304,1363968]},"written":240,"incremental":0},
+              {"wall":0.057475749985314906,"cpu":0.03,"rss_kib":30908.0,"block_ops":[0.0,160.0],"device_io":{"nvme0n1":[3211264,20770816],"nvme1n1":[0,20770816]},"written":240,"incremental":0},
+              {"wall":0.05416446103481576,"cpu":0.03,"rss_kib":30676.0,"block_ops":[0.0,32.0],"device_io":{"nvme0n1":[0,36864],"nvme1n1":[0,36864]},"written":240,"incremental":0}
+            ]
+          }
+        },
+        "store": {
+          "ca53777": {
+            "median": 0.08528847299749032,
+            "samples": [
+              {"wall":0.08449056500103325,"cpu":0.02,"rss_kib":31016.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":1,"incremental":0},
+              {"wall":0.088721556996461,"cpu":0.03,"rss_kib":30996.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":1,"incremental":0},
+              {"wall":0.08526409702608362,"cpu":0.03,"rss_kib":30868.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[2875392,0],"nvme1n1":[0,0]},"written":1,"incremental":0},
+              {"wall":0.08606913703260943,"cpu":0.03,"rss_kib":31004.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":1,"incremental":0},
+              {"wall":0.08528847299749032,"cpu":0.03,"rss_kib":31144.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":1,"incremental":0}
+            ]
+          },
+          "updated": {
+            "median": 0.0858110340195708,
+            "samples": [
+              {"wall":0.0865170820034109,"cpu":0.03,"rss_kib":30732.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":1,"incremental":0},
+              {"wall":0.09183377400040627,"cpu":0.03,"rss_kib":30640.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":1,"incremental":0},
+              {"wall":0.0850504120462574,"cpu":0.03,"rss_kib":30788.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":1,"incremental":0},
+              {"wall":0.08457674802048132,"cpu":0.03,"rss_kib":30832.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":1,"incremental":0},
+              {"wall":0.0858110340195708,"cpu":0.03,"rss_kib":30472.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":1,"incremental":0}
+            ]
+          }
+        },
+        "solid": {
+          "ca53777": {
+            "median": 0.0466100909980014,
+            "samples": [
+              {"wall":0.04402118403231725,"cpu":0.03,"rss_kib":31124.0,"block_ops":[0.0,32.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":32,"incremental":0},
+              {"wall":0.04314185498515144,"cpu":0.02,"rss_kib":31148.0,"block_ops":[0.0,32.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":32,"incremental":0},
+              {"wall":0.04741547297453508,"cpu":0.03,"rss_kib":30964.0,"block_ops":[0.0,32.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":32,"incremental":0},
+              {"wall":0.04833084199344739,"cpu":0.03,"rss_kib":30952.0,"block_ops":[0.0,32.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":32,"incremental":0},
+              {"wall":0.0466100909980014,"cpu":0.03,"rss_kib":30732.0,"block_ops":[0.0,32.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":32,"incremental":0}
+            ]
+          },
+          "updated": {
+            "median": 0.04627077904297039,
+            "samples": [
+              {"wall":0.04365912696812302,"cpu":0.03,"rss_kib":30928.0,"block_ops":[0.0,32.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":32,"incremental":0},
+              {"wall":0.04890287696616724,"cpu":0.03,"rss_kib":30768.0,"block_ops":[0.0,32.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":32,"incremental":0},
+              {"wall":0.04345556499902159,"cpu":0.03,"rss_kib":30588.0,"block_ops":[0.0,32.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":32,"incremental":0},
+              {"wall":0.04627077904297039,"cpu":0.03,"rss_kib":30944.0,"block_ops":[0.0,32.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":32,"incremental":0},
+              {"wall":0.04663286299910396,"cpu":0.03,"rss_kib":30832.0,"block_ops":[0.0,32.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":32,"incremental":0}
+            ]
+          }
+        },
+        "password": {
+          "ca53777": {
+            "median": 0.04445933201350272,
+            "samples": [
+              {"wall":0.04237853595986962,"cpu":0.02,"rss_kib":30788.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":1,"incremental":0},
+              {"wall":0.04445933201350272,"cpu":0.03,"rss_kib":30976.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":1,"incremental":0},
+              {"wall":0.04606252699159086,"cpu":0.03,"rss_kib":30940.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":1,"incremental":0},
+              {"wall":0.04497443599393591,"cpu":0.03,"rss_kib":30428.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[16384,0],"nvme1n1":[1392640,0]},"written":1,"incremental":0},
+              {"wall":0.0438675950281322,"cpu":0.03,"rss_kib":30948.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[425984,0],"nvme1n1":[2539520,0]},"written":1,"incremental":0}
+            ]
+          },
+          "updated": {
+            "median": 0.04569990199524909,
+            "samples": [
+              {"wall":0.04394680797122419,"cpu":0.03,"rss_kib":30580.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":1,"incremental":0},
+              {"wall":0.0453766860300675,"cpu":0.03,"rss_kib":30812.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":1,"incremental":0},
+              {"wall":0.04782975499983877,"cpu":0.03,"rss_kib":30760.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":1,"incremental":0},
+              {"wall":0.04569990199524909,"cpu":0.03,"rss_kib":30488.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":1,"incremental":0},
+              {"wall":0.047304289997555315,"cpu":0.04,"rss_kib":30844.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[770048,0],"nvme1n1":[6225920,0]},"written":1,"incremental":0}
+            ]
+          }
+        },
+        "batch": {
+          "ca53777": {
+            "median": 0.05787728098221123,
+            "samples": [
+              {"wall":0.05787202197825536,"cpu":0.04,"rss_kib":31096.0,"block_ops":[0.0,64.0],"device_io":{"nvme0n1":[1064960,0],"nvme1n1":[4849664,0]},"written":480,"incremental":0},
+              {"wall":0.06050397496437654,"cpu":0.04,"rss_kib":31120.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":480,"incremental":0},
+              {"wall":0.05975085200043395,"cpu":0.04,"rss_kib":30900.0,"block_ops":[0.0,192.0],"device_io":{"nvme0n1":[4407296,409600],"nvme1n1":[0,335872]},"written":480,"incremental":0},
+              {"wall":0.05787728098221123,"cpu":0.04,"rss_kib":31128.0,"block_ops":[0.0,32.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":480,"incremental":0},
+              {"wall":0.057524040050338954,"cpu":0.04,"rss_kib":31148.0,"block_ops":[0.0,128.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":480,"incremental":0}
+            ]
+          },
+          "updated": {
+            "median": 0.057726358994841576,
+            "samples": [
+              {"wall":0.05811621295288205,"cpu":0.04,"rss_kib":31012.0,"block_ops":[0.0,64.0],"device_io":{"nvme0n1":[196608,4096],"nvme1n1":[344064,0]},"written":480,"incremental":0},
+              {"wall":0.056617035006638616,"cpu":0.04,"rss_kib":30892.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":480,"incremental":0},
+              {"wall":0.05664631997933611,"cpu":0.04,"rss_kib":31092.0,"block_ops":[0.0,32.0],"device_io":{"nvme0n1":[0,12288],"nvme1n1":[0,12288]},"written":480,"incremental":0},
+              {"wall":0.05776537297060713,"cpu":0.04,"rss_kib":30540.0,"block_ops":[0.0,32.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":480,"incremental":0},
+              {"wall":0.057726358994841576,"cpu":0.04,"rss_kib":30816.0,"block_ops":[0.0,0.0],"device_io":{"nvme0n1":[0,0],"nvme1n1":[0,0]},"written":480,"incremental":0}
+            ]
+          }
+        }
+      },
+      "strace": {
+        "ca53777": "% time     seconds  usecs/call     calls    errors syscall\n------ ----------- ----------- --------- --------- ----------------\n 34.52    0.038875          12      3000           renameat2\n 23.16    0.026088           7      3265       215 openat\n 21.65    0.024390           2     12196           read\n  9.10    0.010248           3      3024           write\n  6.71    0.007556           2      3000           utimensat\n  4.73    0.005333           0      6087        66 newfstatat\n  0.09    0.000105           1        87        55 statx\n  0.01    0.000015           0        40        40 readlink\n  0.01    0.000014           2         5         1 mkdir\n  0.00    0.000005           5         1           getcwd\n  0.00    0.000001           0         2           statfs\n  0.00    0.000000           0         2         2 access\n  0.00    0.000000           0         2           execve\n  0.00    0.000000           0         1           unlinkat\n------ ----------- ----------- --------- --------- ----------------\n100.00    0.112630           3     30712       379 total\n",
+        "updated": "% time     seconds  usecs/call     calls    errors syscall\n------ ----------- ----------- --------- --------- ----------------\n 30.35    0.038223          12      3000           renameat2\n 24.90    0.031364           2     12185         1 read\n 21.78    0.027427           8      3263       215 openat\n  9.33    0.011752           3      3022           write\n  6.68    0.008411           1      6087        66 newfstatat\n  6.58    0.008285           2      3000           utimensat\n  0.16    0.000199          99         2           execve\n  0.12    0.000153           1        87        55 statx\n  0.05    0.000058          58         1           unlinkat\n  0.03    0.000044           1        40        40 readlink\n  0.02    0.000029           5         5         1 mkdir\n  0.00    0.000006           6         1           getcwd\n  0.00    0.000002           1         2         2 access\n  0.00    0.000000           0         2           statfs\n------ ----------- ----------- --------- --------- ----------------\n100.00    0.125953           4     30697       380 total\n"
+      }
+    },
+    "nvme_btrfs_cold": {
+      "host": "Linux x86_64",
+      "cold": true,
+      "small_count": 3000,
+      "cases": {
+        "store": {
+          "ca53777": {
+            "median": 0.09793142200214788,
+            "samples": [
+              {"wall":0.09793142200214788,"cpu":0.03,"rss_kib":30864.0,"block_ops":[200.0,0.0],"device_io":{"nvme0n1":[4096,0],"nvme1n1":[134217728,0]},"written":1,"incremental":0},
+              {"wall":0.09804324101423845,"cpu":0.03,"rss_kib":30604.0,"block_ops":[200.0,0.0],"device_io":{"nvme0n1":[4096,0],"nvme1n1":[134217728,0]},"written":1,"incremental":0},
+              {"wall":0.09660317801171914,"cpu":0.03,"rss_kib":31060.0,"block_ops":[200.0,0.0],"device_io":{"nvme0n1":[4096,0],"nvme1n1":[134217728,0]},"written":1,"incremental":0,"fsync":{"seconds":0.10748012602562085,"device_io":{"nvme0n1":[0,282624],"nvme1n1":[65536,134500352]}}}
+            ]
+          },
+          "updated": {
+            "median": 0.09512882499257103,
+            "samples": [
+              {"wall":0.09502408298430964,"cpu":0.03,"rss_kib":31172.0,"block_ops":[296.0,0.0],"device_io":{"nvme0n1":[4096,0],"nvme1n1":[134217728,0]},"written":1,"incremental":0},
+              {"wall":0.09855674003483728,"cpu":0.03,"rss_kib":30792.0,"block_ops":[296.0,0.0],"device_io":{"nvme0n1":[4096,0],"nvme1n1":[134217728,0]},"written":1,"incremental":0},
+              {"wall":0.09512882499257103,"cpu":0.03,"rss_kib":30764.0,"block_ops":[296.0,0.0],"device_io":{"nvme0n1":[4096,0],"nvme1n1":[134217728,0]},"written":1,"incremental":0,"fsync":{"seconds":0.09915152500616387,"device_io":{"nvme0n1":[49152,282624],"nvme1n1":[0,134500352]}}}
+            ]
+          }
+        },
+        "batchio": {
+          "ca53777": {
+            "median": 0.13680341897998005,
+            "samples": [
+              {"wall":0.13567494502058253,"cpu":0.04,"rss_kib":30832.0,"block_ops":[1600.0,0.0],"device_io":{"nvme0n1":[134250496,0],"nvme1n1":[0,0]},"written":8,"incremental":0},
+              {"wall":0.13680341897998005,"cpu":0.04,"rss_kib":30948.0,"block_ops":[1600.0,0.0],"device_io":{"nvme0n1":[137707520,0],"nvme1n1":[16384,0]},"written":8,"incremental":0},
+              {"wall":0.14046904596034437,"cpu":0.03,"rss_kib":30636.0,"block_ops":[1600.0,0.0],"device_io":{"nvme0n1":[134250496,0],"nvme1n1":[0,0]},"written":8,"incremental":0,"fsync":{"seconds":0.11036913096904755,"device_io":{"nvme0n1":[65536,135118848],"nvme1n1":[98304,901120]}}}
+            ]
+          },
+          "updated": {
+            "median": 0.12936460599303246,
+            "samples": [
+              {"wall":0.12936460599303246,"cpu":0.04,"rss_kib":30772.0,"block_ops":[2368.0,0.0],"device_io":{"nvme0n1":[134250496,0],"nvme1n1":[0,0]},"written":8,"incremental":0},
+              {"wall":0.12372845900245011,"cpu":0.03,"rss_kib":30868.0,"block_ops":[2368.0,0.0],"device_io":{"nvme0n1":[134250496,0],"nvme1n1":[0,0]},"written":8,"incremental":0},
+              {"wall":0.13166315702255815,"cpu":0.05,"rss_kib":30728.0,"block_ops":[2368.0,0.0],"device_io":{"nvme0n1":[134250496,0],"nvme1n1":[0,0]},"written":8,"incremental":0,"fsync":{"seconds":0.10681922803632915,"device_io":{"nvme0n1":[212992,135204864],"nvme1n1":[81920,987136]}}}
+            ]
+          }
+        }
+      }
+    },
+    "hdd_btrfs": {
+      "host": "Linux x86_64",
+      "cold": false,
+      "small_count": 3000,
+      "cases": {
+        "small": {
+          "ca53777": {
+            "median": 0.33679336396744475,
+            "samples": [
+              {"wall":0.33679336396744475,"cpu":0.16999999999999998,"rss_kib":35988.0,"block_ops":[0.0,1088.0],"device_io":{"sdb":[0,0]},"written":3000,"incremental":0},
+              {"wall":0.3355789619963616,"cpu":0.16999999999999998,"rss_kib":35972.0,"block_ops":[0.0,1120.0],"device_io":{"sdb":[0,0]},"written":3000,"incremental":0},
+              {"wall":0.3413825720199384,"cpu":0.17,"rss_kib":35848.0,"block_ops":[0.0,1056.0],"device_io":{"sdb":[0,0]},"written":3000,"incremental":0}
+            ]
+          },
+          "updated": {
+            "median": 0.3385307400021702,
+            "samples": [
+              {"wall":0.3402367489761673,"cpu":0.16,"rss_kib":36972.0,"block_ops":[0.0,1088.0],"device_io":{"sdb":[0,0]},"written":3000,"incremental":0},
+              {"wall":0.3363355839974247,"cpu":0.16,"rss_kib":37124.0,"block_ops":[0.0,896.0],"device_io":{"sdb":[0,0]},"written":3000,"incremental":0},
+              {"wall":0.3385307400021702,"cpu":0.16,"rss_kib":36744.0,"block_ops":[0.0,1056.0],"device_io":{"sdb":[0,0]},"written":3000,"incremental":0}
+            ]
+          }
+        },
+        "plain": {
+          "ca53777": {
+            "median": 0.3357306809630245,
+            "samples": [
+              {"wall":0.33000771701335907,"cpu":0.16999999999999998,"rss_kib":36028.0,"block_ops":[0.0,832.0],"device_io":{"sdb":[0,0]},"written":3000,"incremental":0},
+              {"wall":0.3357306809630245,"cpu":0.16999999999999998,"rss_kib":35728.0,"block_ops":[0.0,1056.0],"device_io":{"sdb":[0,0]},"written":3000,"incremental":0},
+              {"wall":0.3378265770152211,"cpu":0.16999999999999998,"rss_kib":35560.0,"block_ops":[0.0,1184.0],"device_io":{"sdb":[0,0]},"written":3000,"incremental":0}
+            ]
+          },
+          "updated": {
+            "median": 0.33624703204259276,
+            "samples": [
+              {"wall":0.33624703204259276,"cpu":0.17,"rss_kib":36468.0,"block_ops":[0.0,896.0],"device_io":{"sdb":[0,0]},"written":3000,"incremental":0},
+              {"wall":0.33624067198252305,"cpu":0.16,"rss_kib":36608.0,"block_ops":[0.0,1056.0],"device_io":{"sdb":[0,0]},"written":3000,"incremental":0},
+              {"wall":0.33778318599797785,"cpu":0.17,"rss_kib":36512.0,"block_ops":[0.0,832.0],"device_io":{"sdb":[16384,12869632]},"written":3000,"incremental":0}
+            ]
+          }
+        },
+        "reuse": {
+          "ca53777": {
+            "median": 0.1207017470151186,
+            "samples": [
+              {"wall":0.12063941400265321,"cpu":0.08,"rss_kib":32836.0,"block_ops":[0.0,0.0],"device_io":{"sdb":[0,0]},"written":0,"incremental":3000},
+              {"wall":0.12351029104320332,"cpu":0.09000000000000001,"rss_kib":32572.0,"block_ops":[0.0,0.0],"device_io":{"sdb":[0,0]},"written":0,"incremental":3000},
+              {"wall":0.1207017470151186,"cpu":0.08,"rss_kib":32860.0,"block_ops":[0.0,0.0],"device_io":{"sdb":[0,0]},"written":0,"incremental":3000}
+            ]
+          },
+          "updated": {
+            "median": 0.11520418303553015,
+            "samples": [
+              {"wall":0.11520418303553015,"cpu":0.11,"rss_kib":34760.0,"block_ops":[0.0,0.0],"device_io":{"sdb":[0,0]},"written":0,"incremental":3000},
+              {"wall":0.11444638198008761,"cpu":0.08,"rss_kib":34960.0,"block_ops":[0.0,0.0],"device_io":{"sdb":[0,0]},"written":0,"incremental":3000},
+              {"wall":0.11538697202922776,"cpu":0.06999999999999999,"rss_kib":35236.0,"block_ops":[0.0,0.0],"device_io":{"sdb":[0,0]},"written":0,"incremental":3000}
+            ]
+          }
+        },
+        "medium": {
+          "ca53777": {
+            "median": 0.11251363897463307,
+            "samples": [
+              {"wall":0.11251363897463307,"cpu":0.07,"rss_kib":30800.0,"block_ops":[0.0,64.0],"device_io":{"sdb":[0,0]},"written":240,"incremental":0},
+              {"wall":0.12152415001764894,"cpu":0.08,"rss_kib":30776.0,"block_ops":[0.0,96.0],"device_io":{"sdb":[0,8486912]},"written":240,"incremental":0},
+              {"wall":0.10654784098733217,"cpu":0.06999999999999999,"rss_kib":30844.0,"block_ops":[0.0,96.0],"device_io":{"sdb":[0,151552]},"written":240,"incremental":0}
+            ]
+          },
+          "updated": {
+            "median": 0.10847141302656382,
+            "samples": [
+              {"wall":0.10847141302656382,"cpu":0.06999999999999999,"rss_kib":32880.0,"block_ops":[0.0,384.0],"device_io":{"sdb":[16384,3846144]},"written":240,"incremental":0},
+              {"wall":0.10698602395132184,"cpu":0.06999999999999999,"rss_kib":32268.0,"block_ops":[0.0,224.0],"device_io":{"sdb":[65536,13926400]},"written":240,"incremental":0},
+              {"wall":0.11241144698578864,"cpu":0.06999999999999999,"rss_kib":32396.0,"block_ops":[0.0,32.0],"device_io":{"sdb":[0,0]},"written":240,"incremental":0}
+            ]
+          }
+        },
+        "batch": {
+          "ca53777": {
+            "median": 0.1260841140174307,
+            "samples": [
+              {"wall":0.1260841140174307,"cpu":0.08,"rss_kib":30800.0,"block_ops":[0.0,160.0],"device_io":{"sdb":[0,0]},"written":480,"incremental":0},
+              {"wall":0.12430234899511561,"cpu":0.08,"rss_kib":30952.0,"block_ops":[0.0,128.0],"device_io":{"sdb":[0,0]},"written":480,"incremental":0},
+              {"wall":0.12679426500108093,"cpu":0.08,"rss_kib":30844.0,"block_ops":[0.0,160.0],"device_io":{"sdb":[0,0]},"written":480,"incremental":0}
+            ]
+          },
+          "updated": {
+            "median": 0.1268626960227266,
+            "samples": [
+              {"wall":0.1268626960227266,"cpu":0.08,"rss_kib":32680.0,"block_ops":[0.0,96.0],"device_io":{"sdb":[0,0]},"written":480,"incremental":0},
+              {"wall":0.1335455379448831,"cpu":0.14,"rss_kib":32632.0,"block_ops":[0.0,31264.0],"device_io":{"sdb":[0,0]},"written":480,"incremental":0},
+              {"wall":0.12480329698882997,"cpu":0.08,"rss_kib":32560.0,"block_ops":[0.0,160.0],"device_io":{"sdb":[0,0]},"written":480,"incremental":0}
+            ]
+          }
+        }
+      },
+      "publish_microbench": [
+        {"create_and_write":0.16640592500334606,"rename_no_replace":0.1451920919935219,"rename_with_dirfds":0.09254699700977653,"direct_without_verification":0.16256523702759296},
+        {"create_and_write":0.1657232660218142,"rename_no_replace":0.13875637401361018,"rename_with_dirfds":0.08064068498788401,"direct_without_verification":0.15975789300864562},
+        {"create_and_write":0.16693100397242233,"rename_no_replace":0.14792789396597072,"rename_with_dirfds":0.08490386203629896,"direct_without_verification":0.16174993599997833}
+      ]
+    },
+    "hdd_btrfs_cold": {
+      "host": "Linux x86_64",
+      "cold": true,
+      "small_count": 3000,
+      "cases": {
+        "store": {
+          "ca53777": {
+            "median": 0.6611053359811194,
+            "samples": [
+              {"wall":0.6611053359811194,"cpu":0.09,"rss_kib":30784.0,"block_ops":[200.0,0.0],"device_io":{"sdb":[134221824,0]},"written":1,"incremental":0},
+              {"wall":0.6574984039762057,"cpu":0.08,"rss_kib":30868.0,"block_ops":[200.0,0.0],"device_io":{"sdb":[134238208,10567680]},"written":1,"incremental":0},
+              {"wall":0.6946673430502415,"cpu":0.09,"rss_kib":30952.0,"block_ops":[200.0,0.0],"device_io":{"sdb":[138285056,0]},"written":1,"incremental":0,"fsync":{"seconds":0.6926777019980364,"device_io":{"sdb":[278528,134778880]}}}
+            ]
+          },
+          "updated": {
+            "median": 0.6358950390131213,
+            "samples": [
+              {"wall":0.6358950390131213,"cpu":0.06999999999999999,"rss_kib":32284.0,"block_ops":[1096.0,0.0],"device_io":{"sdb":[134221824,0]},"written":1,"incremental":0},
+              {"wall":0.6316135199740529,"cpu":0.06999999999999999,"rss_kib":32420.0,"block_ops":[296.0,0.0],"device_io":{"sdb":[134221824,0]},"written":1,"incremental":0},
+              {"wall":0.6698662049602717,"cpu":0.09,"rss_kib":32500.0,"block_ops":[296.0,0.0],"device_io":{"sdb":[134221824,0]},"written":1,"incremental":0,"fsync":{"seconds":0.5882975090062246,"device_io":{"sdb":[0,134680576]}}}
+            ]
+          }
+        },
+        "batch": {
+          "ca53777": {
+            "median": 0.15149969595950097,
+            "samples": [
+              {"wall":0.15042665199143812,"cpu":0.14,"rss_kib":31072.0,"block_ops":[10464.0,31264.0],"device_io":{"sdb":[5357568,0]},"written":480,"incremental":0},
+              {"wall":0.1527436129981652,"cpu":0.08,"rss_kib":30868.0,"block_ops":[1824.0,128.0],"device_io":{"sdb":[5357568,0]},"written":480,"incremental":0},
+              {"wall":0.15149969595950097,"cpu":0.08,"rss_kib":30984.0,"block_ops":[1824.0,128.0],"device_io":{"sdb":[5357568,0]},"written":480,"incremental":0}
+            ]
+          },
+          "updated": {
+            "median": 0.15478707302827388,
+            "samples": [
+              {"wall":0.14451094099786133,"cpu":0.09,"rss_kib":32832.0,"block_ops":[5280.0,32.0],"device_io":{"sdb":[5357568,0]},"written":480,"incremental":0},
+              {"wall":0.15478707302827388,"cpu":0.11000000000000001,"rss_kib":32612.0,"block_ops":[7872.0,15712.0],"device_io":{"sdb":[5357568,0]},"written":480,"incremental":0},
+              {"wall":0.19170253997435793,"cpu":0.16,"rss_kib":32408.0,"block_ops":[8304.0,18176.0],"device_io":{"sdb":[5357568,0]},"written":480,"incremental":0}
+            ]
+          }
+        }
+      }
+    },
+    "hdd_cross_disk_cold": {
+      "host": "Linux x86_64",
+      "cold": true,
+      "small_count": 3000,
+      "cases": {
+        "small": {
+          "ca53777": {
+            "median": 0.34010044601745903,
+            "samples": [
+              {"wall":0.34010044601745903,"cpu":0.16,"rss_kib":36132.0,"block_ops":[48.0,896.0],"device_io":{"sdb":[45056,0],"sda":[0,0]},"written":3000,"incremental":0},
+              {"wall":0.3327314769849181,"cpu":0.17,"rss_kib":35724.0,"block_ops":[48.0,1056.0],"device_io":{"sdb":[45056,0],"sda":[0,0]},"written":3000,"incremental":0},
+              {"wall":0.3468938560108654,"cpu":0.16,"rss_kib":35956.0,"block_ops":[48.0,1024.0],"device_io":{"sdb":[45056,0],"sda":[0,0]},"written":3000,"incremental":0}
+            ]
+          },
+          "updated": {
+            "median": 0.33278172300197184,
+            "samples": [
+              {"wall":0.33651110099162906,"cpu":0.16999999999999998,"rss_kib":36488.0,"block_ops":[72.0,1056.0],"device_io":{"sdb":[36864,0],"sda":[0,0]},"written":3000,"incremental":0},
+              {"wall":0.33278172300197184,"cpu":0.16,"rss_kib":36360.0,"block_ops":[72.0,832.0],"device_io":{"sdb":[36864,0],"sda":[0,0]},"written":3000,"incremental":0},
+              {"wall":0.3208786220056936,"cpu":0.16,"rss_kib":36792.0,"block_ops":[72.0,864.0],"device_io":{"sdb":[36864,0],"sda":[0,0]},"written":3000,"incremental":0}
+            ]
+          }
+        },
+        "store": {
+          "ca53777": {
+            "median": 0.6560076100286096,
+            "samples": [
+              {"wall":0.6721532490337268,"cpu":0.09999999999999999,"rss_kib":30676.0,"block_ops":[200.0,0.0],"device_io":{"sdb":[134221824,0],"sda":[0,0]},"written":1,"incremental":0},
+              {"wall":0.6560076100286096,"cpu":0.09,"rss_kib":30768.0,"block_ops":[200.0,0.0],"device_io":{"sdb":[134221824,0],"sda":[0,35127296]},"written":1,"incremental":0},
+              {"wall":0.6487274760147557,"cpu":0.09,"rss_kib":30808.0,"block_ops":[200.0,0.0],"device_io":{"sdb":[134221824,0],"sda":[0,67239936]},"written":1,"incremental":0,"fsync":{"seconds":0.7152039500069804,"device_io":{"sdb":[0,0],"sda":[327680,136753152]}}}
+            ]
+          },
+          "updated": {
+            "median": 0.6526540920021944,
+            "samples": [
+              {"wall":0.638783746981062,"cpu":0.07,"rss_kib":32772.0,"block_ops":[296.0,0.0],"device_io":{"sdb":[134221824,0],"sda":[0,0]},"written":1,"incremental":0},
+              {"wall":0.6526540920021944,"cpu":0.08,"rss_kib":32160.0,"block_ops":[296.0,0.0],"device_io":{"sdb":[134221824,0],"sda":[0,0]},"written":1,"incremental":0},
+              {"wall":0.6619146660086699,"cpu":0.09,"rss_kib":32228.0,"block_ops":[296.0,0.0],"device_io":{"sdb":[134221824,0],"sda":[0,0]},"written":1,"incremental":0,"fsync":{"seconds":0.5425304110394791,"device_io":{"sdb":[0,0],"sda":[0,134647808]}}}
+            ]
+          }
+        },
+        "batch": {
+          "ca53777": {
+            "median": 0.14368775195907801,
+            "samples": [
+              {"wall":0.16714070900343359,"cpu":0.1,"rss_kib":31124.0,"block_ops":[1824.0,192.0],"device_io":{"sdb":[5357568,0],"sda":[0,0]},"written":480,"incremental":0},
+              {"wall":0.13814054802060127,"cpu":0.09,"rss_kib":31308.0,"block_ops":[1824.0,96.0],"device_io":{"sdb":[5357568,0],"sda":[0,0]},"written":480,"incremental":0},
+              {"wall":0.14368775195907801,"cpu":0.09000000000000001,"rss_kib":31108.0,"block_ops":[1824.0,96.0],"device_io":{"sdb":[5357568,0],"sda":[0,0]},"written":480,"incremental":0}
+            ]
+          },
+          "updated": {
+            "median": 0.148262502043508,
+            "samples": [
+              {"wall":0.148262502043508,"cpu":0.12,"rss_kib":32792.0,"block_ops":[7368.0,13024.0],"device_io":{"sdb":[5357568,0],"sda":[0,0]},"written":480,"incremental":0},
+              {"wall":0.14202367299003527,"cpu":0.11000000000000001,"rss_kib":32688.0,"block_ops":[7728.0,15808.0],"device_io":{"sdb":[5357568,0],"sda":[0,0]},"written":480,"incremental":0},
+              {"wall":0.14880326995626092,"cpu":0.1,"rss_kib":32536.0,"block_ops":[6576.0,7968.0],"device_io":{"sdb":[5357568,0],"sda":[0,0]},"written":480,"incremental":0}
+            ]
+          }
+        }
+      }
+    },
+    "nfs_to_hdd": {
+      "host": "Linux x86_64",
+      "cold": false,
+      "small_count": 120,
+      "cases": {
+        "small": {
+          "ca53777": {
+            "median": 1.6809169640182517,
+            "samples": [
+              {"wall":1.5851849609753117,"cpu":0.03,"rss_kib":30956.0,"block_ops":[0.0,0.0],"device_io":{"nfs":[0,15360,0,0,0,15360,0,120],"nvme1n1":[0,348160]},"written":120,"incremental":0},
+              {"wall":1.6809169640182517,"cpu":0.04,"rss_kib":30780.0,"block_ops":[0.0,0.0],"device_io":{"nfs":[0,15360,0,0,0,15360,0,120],"nvme1n1":[0,208896]},"written":120,"incremental":0},
+              {"wall":1.6856987600331195,"cpu":0.03,"rss_kib":31120.0,"block_ops":[0.0,0.0],"device_io":{"nfs":[0,15360,0,0,0,15360,0,120],"nvme1n1":[0,53248]},"written":120,"incremental":0}
+            ]
+          },
+          "updated": {
+            "median": 1.666597458999604,
+            "samples": [
+              {"wall":1.6217403439804912,"cpu":0.03,"rss_kib":30804.0,"block_ops":[0.0,0.0],"device_io":{"nfs":[0,15360,0,0,0,15360,0,120],"nvme1n1":[0,53248]},"written":120,"incremental":0},
+              {"wall":1.781611542974133,"cpu":0.04,"rss_kib":30776.0,"block_ops":[0.0,0.0],"device_io":{"nfs":[0,15360,0,0,0,15360,0,120],"nvme1n1":[114688,53248]},"written":120,"incremental":0},
+              {"wall":1.666597458999604,"cpu":0.03,"rss_kib":30728.0,"block_ops":[0.0,0.0],"device_io":{"nfs":[0,15360,0,0,0,15360,0,120],"nvme1n1":[0,53248]},"written":120,"incremental":0}
+            ]
+          }
+        },
+        "reuse": {
+          "ca53777": {
+            "median": 0.05210857599740848,
+            "samples": [
+              {"wall":0.052798507967963815,"cpu":0.02,"rss_kib":30940.0,"block_ops":[0.0,0.0],"device_io":{"nfs":[0,0,0,0,0,0,0,0],"nvme1n1":[0,0]},"written":0,"incremental":120},
+              {"wall":0.05210857599740848,"cpu":0.03,"rss_kib":30620.0,"block_ops":[0.0,0.0],"device_io":{"nfs":[0,0,0,0,0,0,0,0],"nvme1n1":[0,0]},"written":0,"incremental":120},
+              {"wall":0.04850687400903553,"cpu":0.02,"rss_kib":30892.0,"block_ops":[0.0,0.0],"device_io":{"nfs":[0,0,0,0,0,0,0,0],"nvme1n1":[0,0]},"written":0,"incremental":120}
+            ]
+          },
+          "updated": {
+            "median": 0.05364515300607309,
+            "samples": [
+              {"wall":0.05149062303826213,"cpu":0.02,"rss_kib":30872.0,"block_ops":[0.0,0.0],"device_io":{"nfs":[0,0,0,0,0,0,0,0],"nvme1n1":[0,0]},"written":0,"incremental":120},
+              {"wall":0.05364515300607309,"cpu":0.03,"rss_kib":30644.0,"block_ops":[0.0,0.0],"device_io":{"nfs":[0,0,0,0,0,0,0,0],"nvme1n1":[0,0]},"written":0,"incremental":120},
+              {"wall":0.05445822002366185,"cpu":0.03,"rss_kib":30544.0,"block_ops":[0.0,0.0],"device_io":{"nfs":[0,0,0,0,0,0,0,0],"nvme1n1":[0,0]},"written":0,"incremental":120}
+            ]
+          }
+        },
+        "store": {
+          "ca53777": {
+            "median": 1.1955005780328065,
+            "samples": [
+              {"wall":1.1955005780328065,"cpu":0.03,"rss_kib":30864.0,"block_ops":[0.0,0.0],"device_io":{"nfs":[0,134217728,0,0,0,134217728,0,1024],"nvme1n1":[0,36864]},"written":1,"incremental":0},
+              {"wall":1.1524340940522961,"cpu":0.03,"rss_kib":31016.0,"block_ops":[0.0,0.0],"device_io":{"nfs":[0,134217728,0,0,0,134217728,0,1024],"nvme1n1":[0,147456]},"written":1,"incremental":0},
+              {"wall":1.2572160550043918,"cpu":0.03,"rss_kib":30840.0,"block_ops":[0.0,0.0],"device_io":{"nfs":[0,134217728,0,0,0,134217728,0,1024],"nvme1n1":[0,196608]},"written":1,"incremental":0,"fsync":{"seconds":0.0014183580060489476,"device_io":{"nfs":[0,0,0,0,0,0,0,0],"nvme1n1":[0,0]}}}
+            ]
+          },
+          "updated": {
+            "median": 1.1341544419992715,
+            "samples": [
+              {"wall":1.1341544419992715,"cpu":0.03,"rss_kib":30628.0,"block_ops":[0.0,0.0],"device_io":{"nfs":[0,134217728,0,0,0,134217728,0,1024],"nvme1n1":[0,0]},"written":1,"incremental":0},
+              {"wall":1.1256879119900987,"cpu":0.03,"rss_kib":30584.0,"block_ops":[0.0,0.0],"device_io":{"nfs":[0,134217728,0,0,0,134217728,0,1024],"nvme1n1":[0,36864]},"written":1,"incremental":0},
+              {"wall":1.1796197469811887,"cpu":0.03,"rss_kib":30784.0,"block_ops":[0.0,0.0],"device_io":{"nfs":[0,134217728,0,0,0,134217728,0,1024],"nvme1n1":[0,36864]},"written":1,"incremental":0,"fsync":{"seconds":0.0017124530277214944,"device_io":{"nfs":[0,0,0,0,0,0,0,0],"nvme1n1":[0,0]}}}
+            ]
+          }
+        }
+      }
+    },
+    "nvme_slots_experiment": {
+      "host": "Linux x86_64",
+      "cold": true,
+      "cases": {
+        "batch": {
+          "slots-1": {
+            "median": 0.07822588895214722,
+            "samples": [
+              {"wall":0.09877328498987481,"cpu":0.04,"rss_kib":30320.0,"block_ops":[24552.0,32.0],"device_io":{"nvme1n1":[2056192,0]},"written":480,"incremental":0},
+              {"wall":0.07822588895214722,"cpu":0.04,"rss_kib":30752.0,"block_ops":[3552.0,32.0],"device_io":{"nvme1n1":[0,0]},"written":480,"incremental":0},
+              {"wall":0.07775206997757778,"cpu":0.04,"rss_kib":30912.0,"block_ops":[3552.0,32.0],"device_io":{"nvme1n1":[0,0]},"written":480,"incremental":0},
+              {"wall":0.07744198298314586,"cpu":0.04,"rss_kib":30124.0,"block_ops":[3552.0,32.0],"device_io":{"nvme1n1":[0,0]},"written":480,"incremental":0},
+              {"wall":0.08074903802480549,"cpu":0.04,"rss_kib":30744.0,"block_ops":[3552.0,32.0],"device_io":{"nvme1n1":[0,0]},"written":480,"incremental":0}
+            ]
+          },
+          "slots-2": {
+            "median": 0.06720146298175678,
+            "samples": [
+              {"wall":0.06808376201661304,"cpu":0.04,"rss_kib":30804.0,"block_ops":[3552.0,0.0],"device_io":{"nvme1n1":[0,0]},"written":480,"incremental":0},
+              {"wall":0.06515251804376021,"cpu":0.04,"rss_kib":30696.0,"block_ops":[3552.0,0.0],"device_io":{"nvme1n1":[0,0]},"written":480,"incremental":0},
+              {"wall":0.06292256800225005,"cpu":0.04,"rss_kib":31020.0,"block_ops":[3552.0,32.0],"device_io":{"nvme1n1":[0,0]},"written":480,"incremental":0},
+              {"wall":0.06837939599063247,"cpu":0.04,"rss_kib":30736.0,"block_ops":[3552.0,32.0],"device_io":{"nvme1n1":[0,0]},"written":480,"incremental":0},
+              {"wall":0.06720146298175678,"cpu":0.03,"rss_kib":30876.0,"block_ops":[3552.0,64.0],"device_io":{"nvme1n1":[0,0]},"written":480,"incremental":0}
+            ]
+          },
+          "slots-4": {
+            "median": 0.059747184976004064,
+            "samples": [
+              {"wall":0.06124820397235453,"cpu":0.04,"rss_kib":31068.0,"block_ops":[3552.0,96.0],"device_io":{"nvme1n1":[0,0]},"written":480,"incremental":0},
+              {"wall":0.05964206502540037,"cpu":0.04,"rss_kib":31120.0,"block_ops":[3552.0,64.0],"device_io":{"nvme1n1":[0,0]},"written":480,"incremental":0},
+              {"wall":0.05946147901704535,"cpu":0.04,"rss_kib":30952.0,"block_ops":[3552.0,64.0],"device_io":{"nvme1n1":[0,0]},"written":480,"incremental":0},
+              {"wall":0.060240081045776606,"cpu":0.05,"rss_kib":30792.0,"block_ops":[3552.0,64.0],"device_io":{"nvme1n1":[0,0]},"written":480,"incremental":0},
+              {"wall":0.059747184976004064,"cpu":0.04,"rss_kib":30976.0,"block_ops":[3552.0,128.0],"device_io":{"nvme1n1":[0,0]},"written":480,"incremental":0}
+            ]
+          }
+        },
+        "batchio": {
+          "slots-1": {
+            "median": 0.14385007502278313,
+            "samples": [
+              {"wall":0.14416002499638125,"cpu":0.03,"rss_kib":31000.0,"block_ops":[2368.0,0.0],"device_io":{"nvme1n1":[0,0]},"written":8,"incremental":0},
+              {"wall":0.14385007502278313,"cpu":0.03,"rss_kib":30820.0,"block_ops":[2368.0,0.0],"device_io":{"nvme1n1":[0,151552]},"written":8,"incremental":0},
+              {"wall":0.14372390002245083,"cpu":0.03,"rss_kib":30668.0,"block_ops":[2368.0,0.0],"device_io":{"nvme1n1":[0,0]},"written":8,"incremental":0},
+              {"wall":0.14256028801901266,"cpu":0.03,"rss_kib":30700.0,"block_ops":[2368.0,0.0],"device_io":{"nvme1n1":[0,0]},"written":8,"incremental":0},
+              {"wall":0.14455201500095427,"cpu":0.03,"rss_kib":30840.0,"block_ops":[2368.0,0.0],"device_io":{"nvme1n1":[0,315392]},"written":8,"incremental":0,"fsync":{"seconds":0.10196235502371565,"device_io":{"nvme1n1":[98304,1032192]}}}
+            ]
+          },
+          "slots-2": {
+            "median": 0.1219005060265772,
+            "samples": [
+              {"wall":0.12121381697943434,"cpu":0.03,"rss_kib":30412.0,"block_ops":[2368.0,0.0],"device_io":{"nvme1n1":[0,0]},"written":8,"incremental":0},
+              {"wall":0.12073373497696593,"cpu":0.04,"rss_kib":30628.0,"block_ops":[2368.0,0.0],"device_io":{"nvme1n1":[118784,0]},"written":8,"incremental":0},
+              {"wall":0.12227475800318643,"cpu":0.03,"rss_kib":30612.0,"block_ops":[2368.0,0.0],"device_io":{"nvme1n1":[0,0]},"written":8,"incremental":0},
+              {"wall":0.1219005060265772,"cpu":0.04,"rss_kib":30896.0,"block_ops":[2368.0,0.0],"device_io":{"nvme1n1":[0,0]},"written":8,"incremental":0},
+              {"wall":0.1227811859571375,"cpu":0.04,"rss_kib":31000.0,"block_ops":[2368.0,0.0],"device_io":{"nvme1n1":[0,0]},"written":8,"incremental":0,"fsync":{"seconds":0.11519346304703504,"device_io":{"nvme1n1":[212992,1048576]}}}
+            ]
+          },
+          "slots-4": {
+            "median": 0.11958592396695167,
+            "samples": [
+              {"wall":0.11889463296392933,"cpu":0.03,"rss_kib":30584.0,"block_ops":[2368.0,0.0],"device_io":{"nvme1n1":[0,49152]},"written":8,"incremental":0},
+              {"wall":0.119414629007224,"cpu":0.03,"rss_kib":30740.0,"block_ops":[2368.0,0.0],"device_io":{"nvme1n1":[0,0]},"written":8,"incremental":0},
+              {"wall":0.1222801769617945,"cpu":0.03,"rss_kib":30800.0,"block_ops":[2368.0,0.0],"device_io":{"nvme1n1":[0,172032]},"written":8,"incremental":0},
+              {"wall":0.11958592396695167,"cpu":0.03,"rss_kib":30772.0,"block_ops":[2368.0,0.0],"device_io":{"nvme1n1":[0,0]},"written":8,"incremental":0},
+              {"wall":0.12043110199738294,"cpu":0.03,"rss_kib":30952.0,"block_ops":[2368.0,0.0],"device_io":{"nvme1n1":[0,0]},"written":8,"incremental":0,"fsync":{"seconds":0.1143787750042975,"device_io":{"nvme1n1":[114688,1032192]}}}
+            ]
+          }
+        }
+      }
+    },
+    "hdd_slots_experiment": {
+      "host": "Linux x86_64",
+      "cold": true,
+      "cases": {
+        "batch": {
+          "slots-1": {
+            "median": 0.18707098899176344,
+            "samples": [
+              {"wall":0.32679624401498586,"cpu":0.12,"rss_kib":31668.0,"block_ops":[12464.0,96.0],"device_io":{"sdb":[8585216,0]},"written":480,"incremental":0},
+              {"wall":0.18707098899176344,"cpu":0.11,"rss_kib":32084.0,"block_ops":[5280.0,32.0],"device_io":{"sdb":[6471680,0]},"written":480,"incremental":0},
+              {"wall":0.18637359997956082,"cpu":0.1,"rss_kib":32128.0,"block_ops":[5280.0,0.0],"device_io":{"sdb":[8126464,0]},"written":480,"incremental":0}
+            ]
+          },
+          "slots-2": {
+            "median": 0.16640175395878032,
+            "samples": [
+              {"wall":0.16805614199256524,"cpu":0.11,"rss_kib":31864.0,"block_ops":[5280.0,128.0],"device_io":{"sdb":[7602176,0]},"written":480,"incremental":0},
+              {"wall":0.1614115000120364,"cpu":0.1,"rss_kib":32080.0,"block_ops":[5280.0,32.0],"device_io":{"sdb":[5832704,0]},"written":480,"incremental":0},
+              {"wall":0.16640175395878032,"cpu":0.1,"rss_kib":31764.0,"block_ops":[5280.0,128.0],"device_io":{"sdb":[6078464,0]},"written":480,"incremental":0}
+            ]
+          },
+          "slots-4": {
+            "median": 0.16547793004428968,
+            "samples": [
+              {"wall":0.16547793004428968,"cpu":0.11,"rss_kib":32160.0,"block_ops":[5280.0,96.0],"device_io":{"sdb":[7356416,0]},"written":480,"incremental":0},
+              {"wall":0.16889132501091808,"cpu":0.12,"rss_kib":31812.0,"block_ops":[6576.0,7968.0],"device_io":{"sdb":[5799936,0]},"written":480,"incremental":0},
+              {"wall":0.16369207296520472,"cpu":0.12,"rss_kib":32052.0,"block_ops":[6576.0,7936.0],"device_io":{"sdb":[5881856,0]},"written":480,"incremental":0}
+            ]
+          }
+        },
+        "batchio": {
+          "slots-1": {
+            "median": 0.9648752639768645,
+            "samples": [
+              {"wall":1.8093107520253398,"cpu":0.27,"rss_kib":31964.0,"block_ops":[262808.0,262624.0],"device_io":{"sdb":[136163328,85917696]},"written":8,"incremental":0},
+              {"wall":0.956155753985513,"cpu":0.09,"rss_kib":30876.0,"block_ops":[2368.0,32.0],"device_io":{"sdb":[135217152,0]},"written":8,"incremental":0},
+              {"wall":0.9648752639768645,"cpu":0.12000000000000001,"rss_kib":30568.0,"block_ops":[2368.0,32.0],"device_io":{"sdb":[135299072,0]},"written":8,"incremental":0,"fsync":{"seconds":1.2118494850001298,"device_io":{"sdb":[851968,136118272]}}}
+            ]
+          },
+          "slots-2": {
+            "median": 0.7275289099779911,
+            "samples": [
+              {"wall":0.7157454109983519,"cpu":0.1,"rss_kib":32012.0,"block_ops":[2400.0,32.0],"device_io":{"sdb":[134705152,0]},"written":8,"incremental":0},
+              {"wall":0.7275289099779911,"cpu":0.1,"rss_kib":30760.0,"block_ops":[2368.0,32.0],"device_io":{"sdb":[134709248,0]},"written":8,"incremental":0},
+              {"wall":1.0398365780129097,"cpu":0.13,"rss_kib":30824.0,"block_ops":[2368.0,0.0],"device_io":{"sdb":[135725056,0]},"written":8,"incremental":0,"fsync":{"seconds":1.3521624169661663,"device_io":{"sdb":[1392640,136151040]}}}
+            ]
+          },
+          "slots-4": {
+            "median": 0.7554179699509405,
+            "samples": [
+              {"wall":0.7189343589707278,"cpu":0.11,"rss_kib":30672.0,"block_ops":[2368.0,32.0],"device_io":{"sdb":[134742016,0]},"written":8,"incremental":0},
+              {"wall":0.7554179699509405,"cpu":0.21,"rss_kib":30632.0,"block_ops":[132288.0,131104.0],"device_io":{"sdb":[134905856,0]},"written":8,"incremental":0},
+              {"wall":0.9526891760178842,"cpu":0.16,"rss_kib":30964.0,"block_ops":[67328.0,65568.0],"device_io":{"sdb":[134987776,0]},"written":8,"incremental":0,"fsync":{"seconds":1.288007783005014,"device_io":{"sdb":[1376256,136151040]}}}
+            ]
+          }
+        }
+      }
+    },
+    "apfs_original_fixture": {
+      "host": "macOS-27.0.1-arm64-arm-64bit-Mach-O",
+      "scope": "APFS, warm cache, release, native 7-Zip, fresh destinations",
+      "binaries": {
+        "baseline": {
+          "cli_sha256": "d2065759f355a9c6a1b31653ce65f9178d6dc3f3ba07a8ccc6edad68d00f77c5",
+          "worker_sha256": "a8ffa3377a645ba45bbd7430457d9f2b3cecdf358096ec41e1c080280aea7146"
+        },
+        "updated": {
+          "cli_sha256": "2751b456c84745d43a96768673610165081f3c0f98620da051a048c680c41b90",
+          "worker_sha256": "07665577bc96991efad94e1a4ddc422662adc93d6e60d44f3968120e0badc128"
+        }
+      },
+      "cases": {
+        "3000 deflated members, recursive": {
+          "baseline": {
+            "samples": [
+              {"wall_s":0.5533686670241877,"user_s":0.09,"sys_s":0.38,"max_rss_bytes":42532864,"block_inputs":0.0,"block_outputs":0.0,"files":3000},
+              {"wall_s":0.60434941702988,"user_s":0.09,"sys_s":0.41,"max_rss_bytes":41713664,"block_inputs":0.0,"block_outputs":0.0,"files":3000},
+              {"wall_s":0.5206180000095628,"user_s":0.09,"sys_s":0.34,"max_rss_bytes":41549824,"block_inputs":0.0,"block_outputs":0.0,"files":3000},
+              {"wall_s":0.4170196669874713,"user_s":0.09,"sys_s":0.32,"max_rss_bytes":40747008,"block_inputs":0.0,"block_outputs":0.0,"files":3000},
+              {"wall_s":0.4213373750098981,"user_s":0.09,"sys_s":0.32,"max_rss_bytes":40321024,"block_inputs":0.0,"block_outputs":0.0,"files":3000}
+            ],
+            "worker_starts": 1,
+            "median_s": 0.5206180000095628
+          },
+          "updated": {
+            "samples": [
+              {"wall_s":0.6578262079856358,"user_s":0.05,"sys_s":0.34,"max_rss_bytes":36126720,"block_inputs":0.0,"block_outputs":0.0,"files":3000},
+              {"wall_s":0.6405918750097044,"user_s":0.06,"sys_s":0.33,"max_rss_bytes":36372480,"block_inputs":0.0,"block_outputs":0.0,"files":3000},
+              {"wall_s":0.5553143749712035,"user_s":0.05,"sys_s":0.28,"max_rss_bytes":36274176,"block_inputs":0.0,"block_outputs":0.0,"files":3000},
+              {"wall_s":0.51308029104257,"user_s":0.05,"sys_s":0.29,"max_rss_bytes":36257792,"block_inputs":0.0,"block_outputs":0.0,"files":3000},
+              {"wall_s":0.5144320420222357,"user_s":0.06,"sys_s":0.28,"max_rss_bytes":36225024,"block_inputs":0.0,"block_outputs":0.0,"files":3000}
+            ],
+            "worker_starts": 1,
+            "median_s": 0.5553143749712035
+          }
+        },
+        "32 small independent archives": {
+          "baseline": {
+            "samples": [
+              {"wall_s":0.8255199580453336,"user_s":0.71,"sys_s":0.09,"max_rss_bytes":40370176,"block_inputs":0.0,"block_outputs":0.0,"files":32},
+              {"wall_s":0.8350824589724652,"user_s":0.71,"sys_s":0.09,"max_rss_bytes":41615360,"block_inputs":0.0,"block_outputs":0.0,"files":32},
+              {"wall_s":0.8388297089841217,"user_s":0.72,"sys_s":0.09,"max_rss_bytes":40550400,"block_inputs":0.0,"block_outputs":0.0,"files":32},
+              {"wall_s":0.8319148750160821,"user_s":0.71,"sys_s":0.09,"max_rss_bytes":42188800,"block_inputs":0.0,"block_outputs":0.0,"files":32},
+              {"wall_s":0.8206129999598488,"user_s":0.71,"sys_s":0.09,"max_rss_bytes":42254336,"block_inputs":0.0,"block_outputs":0.0,"files":32}
+            ],
+            "worker_starts": 32,
+            "median_s": 0.8319148750160821
+          },
+          "updated": {
+            "samples": [
+              {"wall_s":0.08620150003116578,"user_s":0.04,"sys_s":0.02,"max_rss_bytes":34013184,"block_inputs":0.0,"block_outputs":0.0,"files":32},
+              {"wall_s":0.08597533300053328,"user_s":0.04,"sys_s":0.02,"max_rss_bytes":33128448,"block_inputs":0.0,"block_outputs":0.0,"files":32},
+              {"wall_s":0.08273187500890344,"user_s":0.04,"sys_s":0.02,"max_rss_bytes":33013760,"block_inputs":0.0,"block_outputs":0.0,"files":32},
+              {"wall_s":0.08407054201234132,"user_s":0.04,"sys_s":0.02,"max_rss_bytes":32997376,"block_inputs":0.0,"block_outputs":0.0,"files":32},
+              {"wall_s":0.08043116697808728,"user_s":0.04,"sys_s":0.02,"max_rss_bytes":33030144,"block_inputs":0.0,"block_outputs":0.0,"files":32}
+            ],
+            "worker_starts": 2,
+            "median_s": 0.08407054201234132
+          }
+        },
+        "256 MiB stored member": {
+          "baseline": {
+            "samples": [
+              {"wall_s":0.25559479102957994,"user_s":0.14,"sys_s":0.17,"max_rss_bytes":41140224,"block_inputs":0.0,"block_outputs":0.0,"files":1},
+              {"wall_s":0.2622109999647364,"user_s":0.14,"sys_s":0.17,"max_rss_bytes":41140224,"block_inputs":0.0,"block_outputs":0.0,"files":1},
+              {"wall_s":0.24040075001539662,"user_s":0.14,"sys_s":0.16,"max_rss_bytes":41107456,"block_inputs":0.0,"block_outputs":0.0,"files":1},
+              {"wall_s":0.2393657920183614,"user_s":0.14,"sys_s":0.16,"max_rss_bytes":41140224,"block_inputs":0.0,"block_outputs":0.0,"files":1},
+              {"wall_s":0.24506950000068173,"user_s":0.14,"sys_s":0.16,"max_rss_bytes":41156608,"block_inputs":0.0,"block_outputs":0.0,"files":1}
+            ],
+            "worker_starts": 1,
+            "median_s": 0.24506950000068173
+          },
+          "updated": {
+            "samples": [
+              {"wall_s":0.19157016597455367,"user_s":0.04,"sys_s":0.0,"max_rss_bytes":30900224,"block_inputs":0.0,"block_outputs":0.0,"files":1},
+              {"wall_s":0.19128504197578877,"user_s":0.04,"sys_s":0.0,"max_rss_bytes":30916608,"block_inputs":0.0,"block_outputs":0.0,"files":1},
+              {"wall_s":0.15300158300669864,"user_s":0.04,"sys_s":0.0,"max_rss_bytes":30752768,"block_inputs":0.0,"block_outputs":0.0,"files":1},
+              {"wall_s":0.15713291603606194,"user_s":0.04,"sys_s":0.0,"max_rss_bytes":30736384,"block_inputs":0.0,"block_outputs":0.0,"files":1},
+              {"wall_s":0.17365433397935703,"user_s":0.04,"sys_s":0.0,"max_rss_bytes":30785536,"block_inputs":0.0,"block_outputs":0.0,"files":1}
+            ],
+            "worker_starts": 1,
+            "median_s": 0.17365433397935703
+          }
+        },
+        "64 solid 7z members, 4 MiB": {
+          "baseline": {
+            "samples": [
+              {"wall_s":0.10183841700199991,"user_s":0.07,"sys_s":0.02,"max_rss_bytes":39026688,"block_inputs":0.0,"block_outputs":0.0,"files":64},
+              {"wall_s":0.10278945800382644,"user_s":0.07,"sys_s":0.02,"max_rss_bytes":40222720,"block_inputs":0.0,"block_outputs":0.0,"files":64},
+              {"wall_s":0.1384569579968229,"user_s":0.07,"sys_s":0.02,"max_rss_bytes":39780352,"block_inputs":0.0,"block_outputs":0.0,"files":64},
+              {"wall_s":0.20502087497152388,"user_s":0.07,"sys_s":0.02,"max_rss_bytes":40091648,"block_inputs":0.0,"block_outputs":0.0,"files":64},
+              {"wall_s":0.19479929201770574,"user_s":0.07,"sys_s":0.02,"max_rss_bytes":38912000,"block_inputs":0.0,"block_outputs":0.0,"files":64}
+            ],
+            "worker_starts": 1,
+            "median_s": 0.1384569579968229
+          },
+          "updated": {
+            "samples": [
+              {"wall_s":0.1382579579949379,"user_s":0.04,"sys_s":0.01,"max_rss_bytes":32030720,"block_inputs":0.0,"block_outputs":0.0,"files":64},
+              {"wall_s":0.08692520897602662,"user_s":0.04,"sys_s":0.01,"max_rss_bytes":31375360,"block_inputs":0.0,"block_outputs":0.0,"files":64},
+              {"wall_s":0.19353824999416247,"user_s":0.04,"sys_s":0.01,"max_rss_bytes":31506432,"block_inputs":0.0,"block_outputs":0.0,"files":64},
+              {"wall_s":0.1786815840168856,"user_s":0.04,"sys_s":0.01,"max_rss_bytes":30949376,"block_inputs":0.0,"block_outputs":0.0,"files":64},
+              {"wall_s":0.13443745800759643,"user_s":0.04,"sys_s":0.01,"max_rss_bytes":31916032,"block_inputs":0.0,"block_outputs":0.0,"files":64}
+            ],
+            "worker_starts": 1,
+            "median_s": 0.1382579579949379
+          }
+        },
+        "16 wrong AES passwords, then valid": {
+          "baseline": {
+            "samples": [
+              {"wall_s":0.2274327499908395,"user_s":0.11,"sys_s":0.04,"max_rss_bytes":39813120,"block_inputs":0.0,"block_outputs":0.0,"files":1},
+              {"wall_s":0.17699837498366833,"user_s":0.11,"sys_s":0.04,"max_rss_bytes":39501824,"block_inputs":0.0,"block_outputs":0.0,"files":1},
+              {"wall_s":0.17841258400585502,"user_s":0.11,"sys_s":0.05,"max_rss_bytes":40255488,"block_inputs":0.0,"block_outputs":0.0,"files":1},
+              {"wall_s":0.1784099999931641,"user_s":0.11,"sys_s":0.05,"max_rss_bytes":40665088,"block_inputs":0.0,"block_outputs":0.0,"files":1},
+              {"wall_s":0.17304533399874344,"user_s":0.11,"sys_s":0.04,"max_rss_bytes":39501824,"block_inputs":0.0,"block_outputs":0.0,"files":1}
+            ],
+            "worker_starts": 17,
+            "median_s": 0.1784099999931641
+          },
+          "updated": {
+            "samples": [
+              {"wall_s":0.07792537502245978,"user_s":0.04,"sys_s":0.01,"max_rss_bytes":32489472,"block_inputs":0.0,"block_outputs":0.0,"files":1},
+              {"wall_s":0.07758770900545642,"user_s":0.04,"sys_s":0.01,"max_rss_bytes":31375360,"block_inputs":0.0,"block_outputs":0.0,"files":1},
+              {"wall_s":0.07759429200086743,"user_s":0.04,"sys_s":0.01,"max_rss_bytes":32620544,"block_inputs":0.0,"block_outputs":0.0,"files":1},
+              {"wall_s":0.07657937501790002,"user_s":0.04,"sys_s":0.01,"max_rss_bytes":32423936,"block_inputs":0.0,"block_outputs":0.0,"files":1},
+              {"wall_s":0.0782324579777196,"user_s":0.04,"sys_s":0.01,"max_rss_bytes":31358976,"block_inputs":0.0,"block_outputs":0.0,"files":1}
+            ],
+            "worker_starts": 1,
+            "median_s": 0.07759429200086743
+          }
+        },
+        "incremental 3000 members": {
+          "baseline": {
+            "samples": [
+              {"wall_s":0.4911109159584157,"user_s":0.09,"sys_s":0.38,"max_rss_bytes":44564480,"block_inputs":0.0,"block_outputs":0.0,"files":6000},
+              {"wall_s":0.49737008300144225,"user_s":0.09,"sys_s":0.37,"max_rss_bytes":43859968,"block_inputs":0.0,"block_outputs":0.0,"files":6000},
+              {"wall_s":0.5936325000366196,"user_s":0.1,"sys_s":0.37,"max_rss_bytes":43827200,"block_inputs":0.0,"block_outputs":0.0,"files":6000},
+              {"wall_s":0.5787314160261303,"user_s":0.1,"sys_s":0.36,"max_rss_bytes":43958272,"block_inputs":0.0,"block_outputs":0.0,"files":6000},
+              {"wall_s":0.5795077079674229,"user_s":0.1,"sys_s":0.37,"max_rss_bytes":43450368,"block_inputs":0.0,"block_outputs":0.0,"files":6000}
+            ],
+            "worker_starts": 1,
+            "median_s": 0.5787314160261303
+          },
+          "updated": {
+            "samples": [
+              {"wall_s":0.09080558299319819,"user_s":0.05,"sys_s":0.01,"max_rss_bytes":35241984,"block_inputs":0.0,"block_outputs":0.0,"files":3000},
+              {"wall_s":0.0931554589769803,"user_s":0.05,"sys_s":0.01,"max_rss_bytes":35209216,"block_inputs":0.0,"block_outputs":0.0,"files":3000},
+              {"wall_s":0.16615708300378174,"user_s":0.05,"sys_s":0.01,"max_rss_bytes":35094528,"block_inputs":0.0,"block_outputs":0.0,"files":3000},
+              {"wall_s":0.16847004101146013,"user_s":0.05,"sys_s":0.01,"max_rss_bytes":35160064,"block_inputs":0.0,"block_outputs":0.0,"files":3000},
+              {"wall_s":0.17193299997597933,"user_s":0.05,"sys_s":0.01,"max_rss_bytes":36405248,"block_inputs":0.0,"block_outputs":0.0,"files":3000}
+            ],
+            "worker_starts": 1,
+            "median_s": 0.16615708300378174
+          }
+        }
+      }
+    }
+  }
+}

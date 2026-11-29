@@ -79,7 +79,7 @@ pub(crate) struct PreparedArchive {
     pub(crate) input: smartzip_core::ArchiveInput,
     pub(crate) sample_hash: Option<String>,
     pub(crate) sample_size: Option<i64>,
-    pub(crate) known_hit: Option<crate::history::KnownFileHit>,
+    pub(crate) known_hit: Option<crate::history::KnownArchiveHit>,
     pub(crate) encoding_mode: EncodingMode,
     pub(crate) reused_confirmed_encoding: bool,
     pub(crate) zip_encoding_assessment: Option<EncodingConfirmationContext>,
@@ -89,6 +89,7 @@ pub(crate) struct PreparedArchive {
 pub(crate) struct ArchiveAccessOutcome {
     pub(crate) encoding_mode: EncodingMode,
     pub(crate) listing: ArchiveListing,
+    pub(crate) header_password_id: Option<i64>,
 }
 
 pub struct SmartZipEngine {
@@ -178,6 +179,10 @@ pub struct ArchiveResult {
     pub incremental: usize,
     pub incremental_basis: Option<String>,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_category: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backend_error: Option<smartzip_archive::types::BackendFailure>,
     pub member_failures: Vec<MemberFailure>,
     pub names: Vec<NameMapping>,
     pub volumes: Vec<PathBuf>,
@@ -204,6 +209,8 @@ impl ArchiveResult {
             incremental: 0,
             incremental_basis: None,
             error: None,
+            error_category: None,
+            backend_error: None,
             member_failures: vec![],
             names: vec![],
             volumes: vec![],
@@ -225,13 +232,41 @@ impl ArchiveResult {
 pub struct MemberFailure {
     pub path: PathBuf,
     pub reason: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub index: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_code: Option<i32>,
+    #[serde(default)]
+    pub category: String,
 }
 impl MemberFailure {
     pub(crate) fn new(path: &Path, reason: &str) -> Self {
         Self {
             path: path.into(),
             reason: reason.into(),
+            index: None,
+            native_code: None,
+            category: "member_error".into(),
         }
+    }
+
+    pub(crate) fn for_entry(
+        entry: &smartzip_archive::ArchiveEntry,
+        category: &str,
+        reason: &str,
+    ) -> Self {
+        Self {
+            index: entry.native.as_ref().map(|n| n.reference.index),
+            category: category.into(),
+            ..Self::new(&entry.path, reason)
+        }
+    }
+
+    pub(crate) fn from_error(
+        entry: &smartzip_archive::ArchiveEntry,
+        error: &smartzip_core::SmartZipError,
+    ) -> Self {
+        Self::for_entry(entry, error.category(), &error.to_string())
     }
 }
 

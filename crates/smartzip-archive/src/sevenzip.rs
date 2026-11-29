@@ -7,7 +7,8 @@ use crate::{
     worker::{self, Event, Frame, Operation},
 };
 use async_trait::async_trait;
-pub(crate) use output::set_file_metadata;
+pub(crate) use output::has_indexed_payload;
+pub use output::{link_target, relative_link_target, set_file_metadata};
 use output::{ControlledOutput, Target};
 use process_wrap::tokio::{CommandWrap, KillOnDrop};
 use smartzip_core::{
@@ -158,21 +159,22 @@ impl SevenZipBackend {
                 ..
             }
         );
+        let cooperative = indexed || (verify && context.pause().is_some());
         let mut budget = context.output_budget();
         if matches!(target, Target::Extract { .. })
             && budget.as_ref().is_some_and(|b| !b.requires_admission())
         {
             budget = None;
         }
-        let direct_output = match &target {
+        let root = match &target {
             Target::Extract {
                 root,
                 indexed: true,
                 ..
-            } if budget.is_none() => Some(root.as_path().into()),
+            } if budget.is_none() => Some(root.clone()),
             _ => None,
         };
-        let direct = direct_output.is_some();
+        let direct = root.is_some();
         let request = worker::Request {
             library: self.library.as_path().into(),
             catalog_id: catalog_id.clone(),
@@ -195,7 +197,7 @@ impl SevenZipBackend {
             format: format.map(|f| f.as_str().to_owned()),
             password: password.map(str::to_owned),
             operation,
-            direct_output,
+            direct_output: root.as_deref().map(Into::into),
             signature_patterns: if direct {
                 context.signature_patterns().map(|p| p.to_vec())
             } else {
@@ -237,6 +239,8 @@ impl SevenZipBackend {
                 let mut output = ControlledOutput::new(target, budget);
                 let mut signature_hits = None;
                 let mut member_results = std::collections::BTreeMap::new();
+                let mut possibly_empty = std::collections::HashMap::new();
+                let mut encrypted_indices = std::collections::HashSet::new();
                 loop {
                     if context.is_cancelled() && !indexed {
                         return Err(SmartZipError::Cancelled);
@@ -258,6 +262,7 @@ impl SevenZipBackend {
                             item_count,
                             entries,
                             physical,
+                            header_password_requested,
                         })) => {
                             let format = parse_format(&format);
                             result.encrypted = entries
@@ -270,6 +275,8 @@ impl SevenZipBackend {
                                 None
                             };
                             if list {
+                                result.header_password_verified =
+                                    header_password_requested && password.is_some();
                                 result.entries = entries
                                     .into_iter()
                                     .map(|e| {
@@ -284,6 +291,28 @@ impl SevenZipBackend {
                             }
                             result.format = Some(format);
                             result.physical = physical;
+                        }
+                        Some(Frame::Event(Event::Indexed {
+                            format,
+                            encrypted,
+                            encrypted_indices: ids,
+                            outputs,
+                        })) => {
+                            if !indexed || result.format.is_some() {
+                                return Err(self.protocol("unexpected indexed catalog"));
+                            }
+                            result.format = Some(parse_format(&format));
+                            result.encrypted = encrypted;
+                            encrypted_indices.extend(ids);
+                            if direct {
+                                possibly_empty.extend(
+                                    outputs
+                                        .into_iter()
+                                        .map(|(i, mode, mtime)| (i, (mode, mtime))),
+                                );
+                            } else {
+                                output.prepare_indexed(outputs);
+                            }
                         }
                         Some(Frame::Event(Event::Progress { completed, total })) => {
                             let progress = if let Some(total) = total.filter(|n| *n != 0) {
@@ -307,8 +336,40 @@ impl SevenZipBackend {
                         }
                         Some(Frame::Item { index, result }) => {
                             member_results.insert(index, result);
-                            if result == 0 && context.publishes_members() {
-                                output.publish_member(index, direct, &context)?;
+                            if result == 0 {
+                                if let Some(root) = &root {
+                                    if possibly_empty.contains_key(&index)
+                                        || context.publishes_members()
+                                    {
+                                        let path = root.join(index.to_string());
+                                        if let Some((mode, mtime)) = possibly_empty.remove(&index) {
+                                            match std::fs::OpenOptions::new()
+                                                .write(true)
+                                                .create_new(true)
+                                                .open(&path)
+                                            {
+                                                Ok(file) => {
+                                                    output::set_file_metadata(&file, mode, mtime)
+                                                        .map_err(|e| {
+                                                            SmartZipError::io(Some(path.clone()), e)
+                                                        })?
+                                                }
+                                                Err(error)
+                                                    if error.kind()
+                                                        == io::ErrorKind::AlreadyExists => {}
+                                                Err(error) => {
+                                                    return Err(SmartZipError::io(
+                                                        Some(path),
+                                                        error,
+                                                    ))
+                                                }
+                                            }
+                                        }
+                                        context.publish_verified_member(index, &path);
+                                    }
+                                } else if context.publishes_members() {
+                                    output.publish_member(index, &context)?;
+                                }
                             }
                         }
                         Some(Frame::Event(Event::Report {
@@ -341,9 +402,9 @@ impl SevenZipBackend {
                 if indexed {
                     let mut attempt = MemberAttempt::default();
                     if let Some(report) = &result.report {
-                        let complete = native_entries
-                            .iter()
-                            .all(|e| e.is_dir || member_results.get(&e.index) == Some(&0))
+                        let complete = matches!(&request.operation,
+                            Operation::Decode { indices: Some(indices), .. }
+                                if indices.iter().all(|index| member_results.get(index) == Some(&0)))
                             && report.hresult == 0
                             && report.flags.errors.unwrap_or_default() == 0
                             && report.stream_errors.is_empty()
@@ -355,7 +416,12 @@ impl SevenZipBackend {
                             report,
                             complete,
                             result.encrypted,
-                            &native_entries,
+                            |index| {
+                                result
+                                    .encrypted
+                                    .is_some()
+                                    .then(|| encrypted_indices.contains(&index))
+                            },
                         ) {
                             attempt.retry_password = matches!(
                                 error,
@@ -364,23 +430,48 @@ impl SevenZipBackend {
                                     | SmartZipError::PasswordIndeterminate { .. }
                             );
                             attempt.retry_password |= report.stream_errors.is_empty()
-                                && native_entries.iter().any(|entry| {
-                                    entry.encrypted == Some(true)
-                                        && matches!(
-                                            member_results.get(&entry.index),
-                                            None | Some(2 | 3 | 9)
-                                        )
+                                && encrypted_indices.iter().any(|index| {
+                                    matches!(member_results.get(index), None | Some(2 | 3 | 9))
                                 });
-                            attempt.error = Some(error.to_string());
+                            attempt.error = Some(crate::types::BackendFailure {
+                                category: report
+                                    .stream_errors
+                                    .first()
+                                    .and_then(|e| e.os_code)
+                                    .map(|code| {
+                                        smartzip_core::io_category(&io::Error::from_raw_os_error(
+                                            code,
+                                        ))
+                                    })
+                                    .unwrap_or_else(|| error.category())
+                                    .into(),
+                                detail: error.to_string(),
+                                hresult: report.hresult,
+                                stream_errors: report.stream_errors.clone(),
+                            });
                         }
                     } else if !token.is_cancelled() {
-                        attempt.error = Some(
-                            self.protocol("worker did not return operation report")
-                                .to_string(),
-                        );
+                        return Err(self.protocol("worker did not return operation report"));
                     }
                     attempt.signature_hits = signature_hits;
-                    attempt.verified = output.finish_members(&member_results, direct)?;
+                    attempt.verified = if direct {
+                        match &request.operation {
+                            Operation::Decode {
+                                indices: Some(indices),
+                                ..
+                            } => indices
+                                .iter()
+                                .copied()
+                                .filter(|index| member_results.get(index) == Some(&0))
+                                .collect(),
+                            _ => member_results
+                                .iter()
+                                .filter_map(|(&index, &code)| (code == 0).then_some(index))
+                                .collect(),
+                        }
+                    } else {
+                        output.finish_members(&member_results)?
+                    };
                     attempt.failures = member_results
                         .into_iter()
                         .filter(|(_, result)| *result != 0)
@@ -403,7 +494,12 @@ impl SevenZipBackend {
                         report,
                         complete,
                         result.encrypted,
-                        &native_entries,
+                        |index| {
+                            native_entries
+                                .binary_search_by_key(&index, |e| e.index)
+                                .ok()
+                                .and_then(|i| native_entries[i].encrypted)
+                        },
                     )?;
                     result.manifest = output.finish()?;
                 }
@@ -413,7 +509,7 @@ impl SevenZipBackend {
             Ok::<_, SmartZipError>(result)
         };
         let control = async {
-            if !indexed {
+            if !cooperative {
                 token.cancelled().await;
                 return;
             }
@@ -579,6 +675,7 @@ async fn read_frame<'a>(
 }
 #[derive(Default)]
 struct Executed {
+    header_password_verified: bool,
     physical: smartzip_sevenzip::PhysicalArchive,
     open_error: Option<smartzip_sevenzip::Error>,
     format: Option<ArchiveFormat>,
@@ -656,6 +753,9 @@ fn listing_entry(
             } else {
                 EntryKind::File
             },
+            link_target: entry.hard_link.or(entry.link),
+            unix_mode: entry.unix_mode,
+            modified: entry.modified,
             encrypted: entry.encrypted,
             method: entry.method,
             crc: entry.crc,
@@ -685,7 +785,7 @@ fn parse_format(name: &str) -> ArchiveFormat {
         _ => ArchiveFormat::Unknown(name.to_ascii_lowercase()),
     }
 }
-fn stream_error(error: &smartzip_sevenzip::StreamError, path: &Path) -> SmartZipError {
+pub fn stream_error(error: &smartzip_sevenzip::StreamError, path: &Path) -> SmartZipError {
     let kind = match error.kind.as_str() {
         "NotFound" => io::ErrorKind::NotFound,
         "PermissionDenied" => io::ErrorKind::PermissionDenied,
@@ -753,7 +853,7 @@ fn check_report(
     report: &RunReport,
     complete: bool,
     encrypted: Option<bool>,
-    entries: &[Entry],
+    encrypted_at: impl Fn(u32) -> Option<bool>,
 ) -> Result<()> {
     if complete {
         return Ok(());
@@ -771,12 +871,10 @@ fn check_report(
     if report.items.iter().any(|i| i.result == 9) {
         return Err(SmartZipError::WrongPassword { path: path.into() });
     }
-    let plaintext_failure = report.items.iter().any(|r| {
-        r.result != 0
-            && entries
-                .binary_search_by_key(&r.index, |e| e.index)
-                .is_ok_and(|i| entries[i].encrypted == Some(false))
-    });
+    let plaintext_failure = report
+        .items
+        .iter()
+        .any(|r| r.result != 0 && encrypted_at(r.index) == Some(false));
     let encrypted = !plaintext_failure && (encrypted == Some(true) || report.password_requested);
     if encrypted {
         return Err(if password.is_none() {
@@ -893,6 +991,7 @@ impl ArchiveAdapter for SevenZipBackend {
             )
             .await?;
         Ok(ArchiveListing {
+            header_password_verified: v.header_password_verified,
             physical: v.physical,
             format: v.format,
             entries: v.entries,
@@ -971,7 +1070,13 @@ impl ArchiveAdapter for SevenZipBackend {
             &report,
             verification.complete,
             verification.encrypted,
-            &verification.failures,
+            |index| {
+                verification
+                    .failures
+                    .binary_search_by_key(&index, |e| e.index)
+                    .ok()
+                    .and_then(|i| verification.failures[i].encrypted)
+            },
         );
         let failure = match checked {
             Ok(()) => None,

@@ -241,18 +241,6 @@ impl<'a> PasswordService<'a> {
         Ok(Some(id))
     }
 
-    pub fn record_failure(&self, candidate: &PasswordCandidate) -> smartzip_db::Result<()> {
-        if self.policy.record_statistics {
-            if let (Some(repo), Some(id)) = (&self.repo, candidate.id) {
-                repo.record_failure(id)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Build a candidate from a stored password id, or `None` if the id is
-    /// unknown or the row is disabled. Used to inject the `known_files`-matched
-    /// password at the top of the try order for a specific file.
     pub fn candidate_by_id(&self, id: i64) -> smartzip_db::Result<Option<PasswordCandidate>> {
         if !self
             .policy
@@ -356,12 +344,7 @@ mod policy_tests {
             .unwrap();
         assert_eq!(candidates.len(), 2);
         assert_eq!(service.record_success(&candidates[0]).unwrap(), None);
-        service
-            .record_failure(&PasswordCandidate {
-                id: Some(1),
-                ..candidates[0].clone()
-            })
-            .unwrap();
+
         assert!(service.candidate_by_id(1).unwrap().is_none());
     }
 

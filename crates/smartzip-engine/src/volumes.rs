@@ -163,27 +163,8 @@ impl VolumeResolver {
             Ok(m) if m.is_file() => {}
             _ => return VolumeResolution::Single,
         };
-        // Use infer + archive probe to decide if we need sibling discovery.
-        // 1) Infer ordinary check: if known ordinary non-archive, no volume discovery.
-        let is_ordinary = {
-            let mut buf = vec![0u8; 8192];
-            let is_ord = std::fs::File::open(path)
-                .and_then(|mut f| {
-                    use std::io::Read;
-                    let n = f.read(&mut buf)?;
-                    buf.truncate(n);
-                    Ok(crate::detect::detect_non_archive_header(&buf))
-                })
-                .unwrap_or(false);
-            is_ord
-        };
-        if is_ordinary {
-            // However embedded scanning is independent; we already bypassed zero-offset handling.
-            // This prevents cross-file volume discovery for JPEG/PNG etc.
-            return VolumeResolution::Single;
-        }
-
-        // 2) Archive structural probe
+        // Ordinary headers (JPEG, PDF, etc.) can also occur at the start of a
+        // raw continuation. Use the directory's actual volume anchor below.
         let probe = probe_volume_structure(path);
         match &probe {
             VolumeProbeResult::Standalone(_) => {
@@ -267,11 +248,7 @@ impl VolumeResolver {
                 };
                 match outcome {
                     HypothesisOutcome::Resolved { set, warnings } => {
-                        if warnings.is_empty() {
-                            resolved_hypotheses.push((set, warnings));
-                        } else {
-                            resolved_hypotheses.push((set, warnings));
-                        }
+                        resolved_hypotheses.push((set, warnings))
                     }
                     HypothesisOutcome::Incomplete(problem) => incomplete_reasons.push(problem),
                     HypothesisOutcome::Ambiguous(hypo) => ambiguous_hypotheses.push(hypo),

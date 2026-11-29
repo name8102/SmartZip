@@ -6,7 +6,8 @@ use crate::{
     encoding_flow::{applied_encoding_label, resolve_encoding_mode},
     events::EventSink,
     history::{
-        FileExtractionRow, KnownFileUpsert, TaskCompletionStatus, TaskHistoryRecorder, TaskOutcome,
+        FileExtractionRow, KnownArchiveEncoding, TaskCompletionStatus, TaskHistoryRecorder,
+        TaskOutcome,
     },
     password_order::load_password_candidates,
     source_cleanup::SourceSnapshot,
@@ -459,6 +460,7 @@ impl Lane<'_, '_> {
         self.events
             .push(TaskEvent::failed(self.batch.task.clone(), &error));
         let mut report = ArchiveResult::new(candidate, "failed");
+        report.error_category = Some(error.category().into());
         report.error = Some(error.to_string());
         (report, vec![], vec![])
     }
@@ -486,6 +488,8 @@ impl Lane<'_, '_> {
             candidate.embedded_offset = (offset != 0).then_some(offset);
         }
         let mut variants = Vec::new();
+        let mut ambiguous = false;
+        let mut last_error = None;
         if self
             .config()
             .is_none_or(|c| c.extraction.volumes.auto_discover)
@@ -497,6 +501,7 @@ impl Lane<'_, '_> {
                     candidate,
                     hypotheses,
                 } => {
+                    ambiguous = true;
                     for hypothesis in hypotheses {
                         if let Some(set) = hypothesis.trial_set {
                             variants.push(resolver.prepare_resolution(
@@ -509,20 +514,18 @@ impl Lane<'_, '_> {
                         }
                     }
                     if variants.is_empty() {
-                        return Err(SmartZipError::CorruptedArchive {
-                            path: candidate.path,
+                        last_error = Some(SmartZipError::CorruptedArchive {
+                            path: candidate.path.clone(),
                             detail: "no complete volume grouping".into(),
                         });
                     }
                 }
                 VolumePreparation::Incomplete { candidate, problem } => {
-                    if header.is_none() {
-                        return Err(SmartZipError::CorruptedArchive {
-                            path: candidate.path,
-                            detail: problem.reason,
-                        });
-                    }
                     self.warn(format!("{}: {}", candidate.path.display(), problem.reason));
+                    last_error = Some(SmartZipError::CorruptedArchive {
+                        path: candidate.path,
+                        detail: problem.reason,
+                    });
                 }
                 VolumePreparation::Single(_) => {}
             }
@@ -535,33 +538,25 @@ impl Lane<'_, '_> {
             .map_or(self.batch.request.embedded_scan_mode, |p| {
                 p.embedded_mode(root)
             });
-        let mut last_error = None;
         if !variants.is_empty() {
-            let quarantine = variants.len() > 1;
             let mut credential = None;
             let mut tried = HashSet::new();
             loop {
                 let mut needs_password = false;
                 for (i, variant) in variants.iter().enumerate() {
                     match self
-                        .try_variant(
-                            variant.clone(),
-                            quarantine,
-                            root,
-                            credential.as_ref(),
-                            false,
-                        )
+                        .try_variant(variant.clone(), ambiguous, root, credential.as_ref(), false)
                         .await
                     {
                         Ok(result) => {
-                            if quarantine {
+                            if ambiguous {
                                 self.warn(format!("volume hypothesis {} verified", i + 1));
                             }
                             return Ok(vec![result]);
                         }
                         Err(error) if fallback(&error) => {
                             needs_password |= password_error(&error);
-                            if quarantine {
+                            if ambiguous {
                                 self.warn(format!("volume hypothesis {} rejected: {error}", i + 1));
                             }
                             last_error = Some(error);
@@ -569,7 +564,7 @@ impl Lane<'_, '_> {
                         Err(error) => return Err(error),
                     }
                 }
-                if !quarantine || !needs_password {
+                if !ambiguous || !needs_password {
                     break;
                 }
                 credential = self.prompt_password(&candidate.path).await;
@@ -579,9 +574,6 @@ impl Lane<'_, '_> {
                 {
                     break;
                 }
-            }
-            if let Some(error) = last_error {
-                return Err(error);
             }
         }
 
@@ -630,16 +622,24 @@ impl Lane<'_, '_> {
             }
         }
         if !direct_attempted && (root || candidate.detected_format.is_some()) {
-            return self
+            match self
                 .try_variant(
-                    VolumePreparation::Single(candidate),
+                    VolumePreparation::Single(candidate.clone()),
                     false,
                     root,
                     None,
                     false,
                 )
                 .await
-                .map(|r| vec![r]);
+            {
+                Ok(result) => return Ok(vec![result]),
+                Err(error) if fallback(&error) => {
+                    if last_error.is_none() || password_error(&error) {
+                        last_error = Some(error);
+                    }
+                }
+                Err(error) => return Err(error),
+            }
         }
         if let Some(error) = last_error {
             return Err(error);
@@ -751,7 +751,7 @@ impl Lane<'_, '_> {
     async fn try_variant(
         &self,
         preparation: VolumePreparation,
-        quarantine: bool,
+        ambiguous: bool,
         root: bool,
         credential: Option<&PasswordCandidate>,
         rediscover_tail: bool,
@@ -799,18 +799,10 @@ impl Lane<'_, '_> {
             self.batch.history,
             self.batch.engine.run_policy.as_deref(),
         )?;
-        if let Some(duplicate) = self.duplicate(&prepared).await? {
-            let mut result = ArchiveResult::new(
-                candidate,
-                if duplicate.pending {
-                    "waiting_user"
-                } else {
-                    "history_duplicate"
-                },
-            );
-            result.duplicate = Some(duplicate);
-            result.volumes = paths;
-            return Ok((result, vec![], vec![]));
+        if !ambiguous {
+            if let Some(result) = self.duplicate(&prepared, &paths).await? {
+                return Ok(result);
+            }
         }
         let context = Arc::new(
             self.context
@@ -878,8 +870,48 @@ impl Lane<'_, '_> {
             attempts.insert(0, credential.clone());
         }
         let (listing, header_password) = self
-            .list(&prepared, &encoding, &attempts, &context, !quarantine)
+            .list(&prepared, &encoding, &attempts, &context, !ambiguous)
             .await?;
+        if listing.entries.is_empty() && listing.physical.size.is_none() {
+            return Err(SmartZipError::CorruptedArchive {
+                path: candidate.path,
+                detail: "native open returned neither a catalog member nor a physical archive size"
+                    .into(),
+            });
+        }
+        let validated_passwords = if ambiguous {
+            // Test even members omitted by an explicit selection or incremental policy.
+            self.verify_volume_variant(
+                &prepared,
+                &listing,
+                &encoding,
+                header_password.as_ref(),
+                &attempts,
+                &context,
+            )
+            .await?
+        } else {
+            Vec::new()
+        };
+        for password in validated_passwords.iter().rev() {
+            attempts.retain(|p| p.value != password.value);
+            attempts.insert(0, password.clone());
+        }
+        let authenticated_ids: Vec<_> = header_password
+            .iter()
+            .chain(validated_passwords.iter().filter(|p| {
+                header_password
+                    .as_ref()
+                    .is_none_or(|header| header.value != p.value)
+            }))
+            .filter_map(|p| self.remember_password(p))
+            .collect();
+        self.remember_archive_passwords(&prepared, &authenticated_ids);
+        if ambiguous {
+            if let Some(result) = self.duplicate(&prepared, &paths).await? {
+                return Ok(result);
+            }
+        }
         let physical = &listing.physical;
         if rediscover_tail
             && listing.format != Some(ArchiveFormat::Tar)
@@ -934,11 +966,17 @@ impl Lane<'_, '_> {
                 encoding,
                 attempts,
                 header_password,
+                &validated_passwords,
                 &context,
-                quarantine,
             )
             .await?;
         let (mut result, outputs) = attempt;
+        self.remember_archive_passwords(&prepared, &result.password_ids);
+        for id in authenticated_ids {
+            if !result.password_ids.contains(&id) {
+                result.password_ids.push(id);
+            }
+        }
         result.encoding = Some(encoding_label);
         result.encoding_confirmed = confirmed;
         result.sample_hash = prepared.sample_hash.clone();
@@ -952,20 +990,14 @@ impl Lane<'_, '_> {
                 if let (Some(hash), Some(size)) =
                     (prepared.sample_hash.as_deref(), prepared.sample_size)
                 {
-                    history.upsert_known_file_extract(KnownFileUpsert {
-                        sample_hash: hash,
-                        size,
-                        password_id: result.password_ids.first().copied(),
-                        confirmed_encoding: confirmed
-                            .then_some(result.encoding.as_deref())
-                            .flatten(),
-                    });
-                    history.record_archive_success(
-                        hash,
-                        size,
-                        result.output.as_deref(),
-                        &result.password_ids,
-                    );
+                    if let Some(encoding) = result.encoding.as_deref().filter(|_| confirmed) {
+                        history.remember_archive_encoding(KnownArchiveEncoding {
+                            sample_hash: hash,
+                            size,
+                            encoding,
+                        });
+                    }
+                    history.record_archive_success(hash, size, result.output.as_deref());
                 }
             }
         }
@@ -991,7 +1023,8 @@ impl Lane<'_, '_> {
     async fn duplicate(
         &self,
         prepared: &crate::types::PreparedArchive,
-    ) -> Result<Option<DuplicateArchive>> {
+        paths: &[PathBuf],
+    ) -> Result<Option<CandidateOutcome>> {
         if self.batch.request.force {
             return Ok(None);
         }
@@ -1049,7 +1082,173 @@ impl Lane<'_, '_> {
                 duplicate.pending = false;
             }
         }
-        Ok(Some(duplicate))
+        let mut report = ArchiveResult::new(
+            prepared.candidate.clone(),
+            if duplicate.pending {
+                "waiting_user"
+            } else {
+                "history_duplicate"
+            },
+        );
+        report.duplicate = Some(duplicate);
+        report.volumes = paths.to_vec();
+        Ok(Some((report, vec![], vec![])))
+    }
+
+    fn remember_password(&self, password: &PasswordCandidate) -> Option<i64> {
+        let id = self
+            .batch
+            .passwords
+            .record_success(password)
+            .unwrap_or_else(|error| {
+                self.warn(format!("password history: {error}"));
+                None
+            });
+        self.batch.passwords.remember_batch(
+            &mut self.batch.recent.borrow_mut(),
+            &password.value,
+            id,
+        );
+        id
+    }
+
+    fn remember_archive_passwords(&self, prepared: &crate::types::PreparedArchive, ids: &[i64]) {
+        if ids.is_empty() {
+            return;
+        }
+        if let (Some(history), Some(hash), Some(size)) = (
+            self.batch.history,
+            prepared.sample_hash.as_deref(),
+            prepared.sample_size,
+        ) {
+            history.record_archive_passwords(hash, size, ids);
+        }
+    }
+
+    async fn verify_volume_variant(
+        &self,
+        prepared: &crate::types::PreparedArchive,
+        listing: &ArchiveListing,
+        encoding: &smartzip_core::EncodingMode,
+        header: Option<&PasswordCandidate>,
+        passwords: &[PasswordCandidate],
+        context: &Arc<TaskExecutionContext>,
+    ) -> Result<Vec<PasswordCandidate>> {
+        use smartzip_archive::integrity::{BackendDiagnosticDetail, TestFailure};
+        let context = header.map_or_else(
+            || context.as_ref().clone(),
+            |p| {
+                context
+                    .as_ref()
+                    .clone()
+                    .with_header_password(Arc::from(p.value.as_str()))
+            },
+        );
+        let mut tried = HashSet::new();
+        let mut proven = Vec::new();
+        let encrypted = |index| {
+            listing
+                .entries
+                .binary_search_by_key(&index, |e| {
+                    e.native.as_ref().map_or(u32::MAX, |n| n.reference.index)
+                })
+                .is_ok_and(|i| {
+                    listing.entries[i]
+                        .native
+                        .as_ref()
+                        .is_some_and(|n| n.encrypted == Some(true))
+                })
+        };
+        let mut pending: HashSet<_> = listing
+            .entries
+            .iter()
+            .filter(|e| !e.is_dir)
+            .filter_map(|e| e.native.as_ref().map(|n| n.reference.index))
+            .collect();
+        for password in header
+            .into_iter()
+            .map(Some)
+            .chain(std::iter::once(None))
+            .chain(passwords.iter().map(Some))
+        {
+            if !tried.insert(password.map(|p| p.value.as_str())) {
+                continue;
+            }
+            self.stage("running", "verifying volume hypothesis");
+            let result = decode_admitted(&self.control, &prepared.input.path, |pause| {
+                self.batch.backend.test_with_context(
+                    smartzip_archive::TestRequest {
+                        archive: prepared.archive_path.clone(),
+                        format: listing.format.clone(),
+                        encoding: encoding.clone(),
+                        password: password.map(|p| p.value.clone()),
+                    },
+                    Arc::new(context.clone().with_pause(pause)),
+                )
+            })
+            .await??;
+            if result.ok {
+                return Ok(password
+                    .filter(|_| result.encrypted == Some(true))
+                    .cloned()
+                    .into_iter()
+                    .collect());
+            }
+            match &result.diagnostics.detail {
+                BackendDiagnosticDetail::Native { report } => {
+                    // Mixed credentials are exceptional. Only combine positive per-item
+                    // evidence across runs with no unrelated or archive-wide error.
+                    if !pending.is_empty()
+                        && report.hresult == 0
+                        && report.flags.errors.unwrap_or(0) == 0
+                        && report.stream_errors.is_empty()
+                        && report.extra_results.is_empty()
+                        && report.items.iter().all(|item| {
+                            item.result == 0
+                                || item.result == 9
+                                || (matches!(item.result, 2 | 3) && encrypted(item.index))
+                        })
+                    {
+                        let mut authenticated = false;
+                        for item in report.items.iter().filter(|i| i.result == 0) {
+                            pending.remove(&item.index);
+                            authenticated |= encrypted(item.index);
+                        }
+                        if let Some(password) = password.filter(|_| authenticated) {
+                            proven.push(password.clone());
+                        }
+                        if pending.is_empty() {
+                            return Ok(proven);
+                        }
+                    }
+                    if let Some(error) = report.stream_errors.first() {
+                        if result.diagnostics.failure != Some(TestFailure::MissingVolume) {
+                            return Err(io_at(
+                                &prepared.input.path,
+                                std::io::Error::other(error.message.clone()),
+                            ));
+                        }
+                    }
+                }
+                _ => {}
+            }
+            if !matches!(
+                result.diagnostics.failure,
+                Some(
+                    TestFailure::PasswordRequired
+                        | TestFailure::PasswordRejected
+                        | TestFailure::PasswordIndeterminate
+                )
+            ) {
+                return Err(SmartZipError::CorruptedArchive {
+                    path: prepared.input.path.clone(),
+                    detail: format!("volume verification: {:?}", result.diagnostics.detail),
+                });
+            }
+        }
+        Err(SmartZipError::PasswordIndeterminate {
+            path: prepared.input.path.clone(),
+        })
     }
 
     async fn list(
@@ -1063,11 +1262,12 @@ impl Lane<'_, '_> {
         let mut current = None;
         let mut attempts = passwords.iter().filter(|p| !p.value.is_empty()).cloned();
         let mut tried = HashSet::new();
+        let mut format = prepared.candidate.detected_format.clone();
         loop {
             self.stage("running", "opening archive catalog");
             let request = ListRequest {
                 archive: prepared.archive_path.clone(),
-                format: prepared.candidate.detected_format.clone(),
+                format: format.clone(),
                 encoding: encoding.clone(),
                 password: current
                     .as_ref()
@@ -1082,7 +1282,10 @@ impl Lane<'_, '_> {
             )
             .await;
             match result {
-                Ok(listing) => return Ok((listing, current)),
+                Ok(listing) => {
+                    let header_password = current.filter(|_| listing.header_password_verified);
+                    return Ok((listing, header_password));
+                }
                 Err(error) if password_error(&error) => {
                     current = attempts.next().or({
                         // The historical empty candidate is an actual empty string; native can distinguish it from no password.
@@ -1101,27 +1304,8 @@ impl Lane<'_, '_> {
                         return Err(error);
                     }
                 }
-                Err(error)
-                    if request.format.is_some()
-                        && matches!(
-                            error,
-                            SmartZipError::UnsupportedContainer { .. }
-                                | SmartZipError::UnsupportedFormat { .. }
-                        ) =>
-                {
-                    let listing = admitted(
-                        &self.control,
-                        &prepared.input.path,
-                        self.batch.backend.list_with_context(
-                            ListRequest {
-                                format: None,
-                                ..request
-                            },
-                            context.clone(),
-                        ),
-                    )
-                    .await?;
-                    return Ok((listing, current));
+                Err(error) if format.is_some() && fallback(&error) => {
+                    format = None;
                 }
                 Err(error) => return Err(error),
             }

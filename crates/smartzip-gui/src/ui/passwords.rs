@@ -443,20 +443,16 @@ impl View {
                                             .text_color(cx.theme().muted_foreground)
                                             .text_ellipsis()
                                             .child(format!(
-                                                "#{} · {} · 成功 {} / 失败 {}",
-                                                id,
-                                                row.source,
-                                                row.success_count,
-                                                row.failure_count
+                                                "#{} · {} · 成功 {}",
+                                                id, row.source, row.success_count
                                             )),
                                     ),
                             )
                             .child(
                                 control(("pw-reveal", id as u64))
                                     .tooltip(format!(
-                                        "最近成功：{}；最近失败：{}",
-                                        row.last_success_at.as_deref().unwrap_or("尚无"),
-                                        row.last_failure_at.as_deref().unwrap_or("尚无")
+                                        "最近成功：{}",
+                                        row.last_success_at.as_deref().unwrap_or("尚无")
                                     ))
                                     .label(if self.password_reveal_request == Some(id) {
                                         "隐藏"

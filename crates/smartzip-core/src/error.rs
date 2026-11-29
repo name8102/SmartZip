@@ -104,10 +104,57 @@ pub enum SmartZipError {
 }
 
 impl SmartZipError {
+    pub fn category(&self) -> &'static str {
+        match self {
+            Self::Io { source, .. } => io_category(source),
+            Self::UnsupportedCodec { .. } => "unsupported_method",
+            Self::UnsupportedFormat { .. } | Self::UnsupportedContainer { .. } => {
+                "unsupported_format"
+            }
+            Self::PasswordRequired { .. } => "password_required",
+            Self::WrongPassword { .. } => "wrong_password",
+            Self::PasswordIndeterminate { .. } | Self::PasswordAttemptsExhausted { .. } => {
+                "password_indeterminate"
+            }
+            Self::UnsafeArchivePath { .. } => "unsafe_path",
+            Self::CorruptedArchive { .. } => "corrupt_archive",
+            Self::ResourceLimit { .. } => "resource_limit",
+            Self::Cancelled => "cancelled",
+            Self::BackendProtocolError { .. } => "backend_protocol",
+            Self::BackendUnavailable { .. } => "backend_unavailable",
+            _ => "backend_error",
+        }
+    }
+
     pub fn io(path: impl Into<Option<PathBuf>>, source: std::io::Error) -> Self {
         Self::Io {
             path: path.into(),
             source,
         }
+    }
+}
+
+/// Categorize real filesystem errors; do not infer from a localized message.
+pub fn io_category(error: &std::io::Error) -> &'static str {
+    if let Some(domain) = error
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<SmartZipError>())
+    {
+        return domain.category();
+    }
+    let code = error.raw_os_error();
+    #[cfg(unix)]
+    if code == Some(libc::ENAMETOOLONG) {
+        return "name_too_long";
+    }
+    #[cfg(windows)]
+    if code == Some(206) {
+        return "name_too_long";
+    }
+    match error.kind() {
+        std::io::ErrorKind::PermissionDenied => "permission_denied",
+        std::io::ErrorKind::StorageFull => "no_space",
+        std::io::ErrorKind::AlreadyExists => "output_conflict",
+        _ => "io",
     }
 }

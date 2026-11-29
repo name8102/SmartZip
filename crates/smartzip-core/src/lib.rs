@@ -11,7 +11,7 @@ pub use embedded::{
     BusinessContainerKind, DetectionAction, DetectionDecision, DetectionKind, EmbeddedScanMode,
     FindingSummary,
 };
-pub use error::{Result, SmartZipError};
+pub use error::{io_category, Result, SmartZipError};
 pub use progress::{
     EncodingCandidate, EncodingDetectionResult, TaskEvent, TaskEventKind, TaskEventSink,
     TaskProgress,

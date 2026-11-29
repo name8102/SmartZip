@@ -1121,6 +1121,7 @@ mod tests {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.fail(&request.archive)?;
             Ok(ArchiveListing {
+                header_password_verified: false,
                 physical: Default::default(),
                 format: request.format,
                 entries: Vec::new(),

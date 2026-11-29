@@ -290,7 +290,7 @@ async fn password_is_saved_only_after_verified_success_and_no_failed_guess_is_pe
             .iter()
             .find(|r| r.value == "wrong")
             .unwrap()
-            .failure_count,
+            .success_count,
         0
     );
     let json = serde_json::to_string(&result).unwrap();
@@ -419,7 +419,6 @@ async fn exhausted_indeterminate_passwords_preserve_uncertainty_without_penaltie
     let repo = PasswordRepository::new(db.connection());
     for id in [wrong_id, correct_id] {
         let password = repo.get_by_id(id).unwrap().unwrap();
-        assert_eq!(password.failure_count, 0);
         assert_eq!(password.success_count, 0);
     }
 }

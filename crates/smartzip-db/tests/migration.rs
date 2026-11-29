@@ -1,4 +1,6 @@
-use smartzip_db::{known_files::KnownFileRepository, task_event::TaskEventRepository, SmartZipDb};
+use smartzip_db::{
+    known_archives::KnownArchiveRepository, task_event::TaskEventRepository, SmartZipDb,
+};
 
 #[test]
 fn v9_migrates_useful_history_without_replaying_execution() {
@@ -27,7 +29,7 @@ fn v9_migrates_useful_history_without_replaying_execution() {
     }
     let db = SmartZipDb::open(&path).unwrap();
     let conn = db.connection();
-    let known = KnownFileRepository::new(conn);
+    let known = KnownArchiveRepository::new(conn);
     assert_eq!(
         known
             .find("abc", 123)
@@ -87,6 +89,40 @@ fn v9_migrates_useful_history_without_replaying_execution() {
     assert_eq!(
         smartzip_db::schema::current_version(SmartZipDb::open(&path).unwrap().connection())
             .unwrap(),
-        10
+        11
     );
+}
+
+#[test]
+fn v10_unifies_primary_and_additional_passwords() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.db");
+    {
+        let conn = rusqlite::Connection::open(&path).unwrap();
+        conn.execute_batch(include_str!("fixtures/schema-v10.sql"))
+            .unwrap();
+        conn.execute_batch("
+            PRAGMA user_version=10;
+            INSERT INTO passwords(id,value,source,success_count) VALUES
+                (1,'head','manual',8),(2,'member','manual',2);
+            INSERT INTO known_archives(sample_hash,size,password_id,confirmed_encoding,last_success_at,output_path)
+                VALUES('abc',22,1,'GBK','2026-09-09','/saved'),('header-only',10,1,NULL,NULL,NULL);
+            INSERT INTO archive_passwords VALUES('abc',22,2);
+        ").unwrap();
+    }
+    let db = SmartZipDb::open(&path).unwrap();
+    let repo = KnownArchiveRepository::new(db.connection());
+    assert_eq!(repo.password_ids("abc", 22).unwrap(), [1, 2]);
+    assert_eq!(repo.password_ids("header-only", 10).unwrap(), [1]);
+    assert!(repo.previous_success("header-only", 10).unwrap().is_none());
+    assert_eq!(
+        repo.previous_success("abc", 22).unwrap().unwrap().0,
+        "2026-09-09"
+    );
+    assert!(!db
+        .connection()
+        .prepare("PRAGMA foreign_key_check")
+        .unwrap()
+        .exists([])
+        .unwrap());
 }

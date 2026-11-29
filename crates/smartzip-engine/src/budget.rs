@@ -45,21 +45,28 @@ impl TaskBudget {
         if limits.max_files == 0 && limits.min_free_bytes == 0 {
             return std::fs::create_dir(path);
         }
-        if let Some(metadata) = crate::member_output::inspect(path)? {
-            return if metadata.is_dir() {
-                Ok(())
-            } else {
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::AlreadyExists,
-                    "target is not a directory",
-                ))
-            };
+        if crate::member_output::inspect(path)?.is_some() {
+            return Err(std::io::ErrorKind::AlreadyExists.into());
         }
-        check_free_space(path.parent().unwrap_or(path), limits).map_err(std::io::Error::other)?;
+        self.create_link(limits, path.parent().unwrap_or(path), || {
+            std::fs::create_dir(path)
+        })
+    }
+
+    pub(crate) fn create_link(
+        &self,
+        limits: &ExtractionLimits,
+        parent: &Path,
+        create: impl FnOnce() -> std::io::Result<()>,
+    ) -> std::io::Result<()> {
+        if limits.max_files == 0 && limits.min_free_bytes == 0 {
+            return create();
+        }
+        check_free_space(parent, limits).map_err(std::io::Error::other)?;
         let mut state = self.state.lock().unwrap();
         check_total(&state, u64::MAX, Usage { files: 1, bytes: 0 }, limits)
             .map_err(std::io::Error::other)?;
-        std::fs::create_dir(path)?;
+        create()?;
         state.committed.files += 1;
         Ok(())
     }

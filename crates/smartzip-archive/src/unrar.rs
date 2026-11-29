@@ -242,6 +242,7 @@ impl ArchiveAdapter for UnrarBackend {
             })
             .collect();
         Ok(ArchiveListing {
+            header_password_verified: false,
             physical: Default::default(),
             format: Some(ArchiveFormat::Rar),
             entries,

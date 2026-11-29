@@ -147,7 +147,7 @@ pub(crate) fn prepare_resolved_archive(
         })
         .unwrap_or_default();
     let known_hit = match (history, sample_hash.as_deref(), sample_size) {
-        (Some(recorder), Some(hash), Some(size)) => recorder.lookup_known_file(hash, size),
+        (Some(recorder), Some(hash), Some(size)) => recorder.lookup_known_archive(hash, size),
         _ => None,
     };
     let confirmed_encoding = if requested_encoding == EncodingMode::Auto
@@ -202,7 +202,7 @@ pub(crate) async fn access_archive_with_password(
     let known_password = resolved
         .known_hit
         .as_ref()
-        .and_then(|hit| hit.password_id)
+        .and_then(|hit| hit.password_ids.first().copied())
         .and_then(|id| passwords.candidate_by_id(id).ok().flatten());
     let ordered_candidates =
         passwords.order_candidates(password_candidates, known_password.as_ref(), &[]);
@@ -253,14 +253,13 @@ pub(crate) async fn access_archive_with_password(
         .await
         {
             Ok(result) => {
-                used_password = pw_value.clone();
+                used_password = result.header_password_verified.then(|| password.clone());
                 listing = Some(result);
                 break;
             }
             Err(error) => {
                 if matches!(&error, smartzip_core::SmartZipError::WrongPassword { .. }) {
                     saw_wrong_password = true;
-                    let _ = passwords.record_failure(password);
                 } else if matches!(
                     &error,
                     smartzip_core::SmartZipError::PasswordIndeterminate { .. }
@@ -319,7 +318,13 @@ pub(crate) async fn access_archive_with_password(
         .await
         {
             Ok(result) => {
-                used_password = Some(password);
+                used_password = result
+                    .header_password_verified
+                    .then_some(PasswordCandidate {
+                        id: None,
+                        value: password,
+                        source: smartzip_passwords::PasswordSource::Manual,
+                    });
                 listing = Some(result);
             }
             Err(
@@ -349,12 +354,12 @@ pub(crate) async fn access_archive_with_password(
         }
     }
 
-    if used_password.is_none() && password_prompt_cancelled {
+    if listing.is_none() && password_prompt_cancelled {
         return Err(smartzip_core::SmartZipError::PasswordRequired {
             path: resolved.candidate.path.clone(),
         });
     }
-    if used_password.is_none() {
+    if listing.is_none() {
         if saw_indeterminate_password {
             return Err(smartzip_core::SmartZipError::PasswordIndeterminate {
                 path: resolved.candidate.path.clone(),
@@ -371,8 +376,20 @@ pub(crate) async fn access_archive_with_password(
         path: resolved.candidate.path.clone(),
     })?;
 
+    let header_password_id = used_password.as_ref().and_then(|password| {
+        passwords.record_success(password).unwrap_or_else(|error| {
+            events.push(TaskEvent {
+                task_id: task_id.clone(),
+                kind: TaskEventKind::Warning {
+                    message: format!("password history: {error}"),
+                },
+            });
+            None
+        })
+    });
     Ok(ArchiveAccessOutcome {
         encoding_mode,
         listing,
+        header_password_id,
     })
 }

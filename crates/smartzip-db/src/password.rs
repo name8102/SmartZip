@@ -10,9 +10,7 @@ pub struct PasswordRecord {
     pub pinned: bool,
     pub disabled: bool,
     pub success_count: i64,
-    pub failure_count: i64,
     pub last_success_at: Option<String>,
-    pub last_failure_at: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,7 +83,7 @@ impl<'a> PasswordRepository<'a> {
     pub fn get_by_value(&self, value: &str) -> Result<Option<PasswordRecord>> {
         self.conn
             .query_row(
-                "SELECT id, value, source, pinned, disabled, success_count, failure_count, last_success_at, last_failure_at FROM passwords WHERE value = ?1",
+                "SELECT id, value, source, pinned, disabled, success_count, last_success_at FROM passwords WHERE value = ?1",
                 params![value],
                 map_password_record,
             )
@@ -96,7 +94,7 @@ impl<'a> PasswordRepository<'a> {
     pub fn get_by_id(&self, id: i64) -> Result<Option<PasswordRecord>> {
         self.conn
             .query_row(
-                "SELECT id, value, source, pinned, disabled, success_count, failure_count, last_success_at, last_failure_at FROM passwords WHERE id = ?1",
+                "SELECT id, value, source, pinned, disabled, success_count, last_success_at FROM passwords WHERE id = ?1",
                 params![id],
                 map_password_record,
             )
@@ -107,7 +105,7 @@ impl<'a> PasswordRepository<'a> {
     pub fn ranked_candidates(&self, limit: usize) -> Result<Vec<PasswordRecord>> {
         let mut stmt = self.conn.prepare(
             r#"
-            SELECT id, value, source, pinned, disabled, success_count, failure_count, last_success_at, last_failure_at
+            SELECT id, value, source, pinned, disabled, success_count, last_success_at
             FROM passwords
             WHERE disabled = 0
             ORDER BY pinned DESC,
@@ -129,20 +127,6 @@ impl<'a> PasswordRepository<'a> {
             UPDATE passwords
             SET success_count = success_count + 1,
                 last_success_at = CURRENT_TIMESTAMP,
-                updated_at = CURRENT_TIMESTAMP
-            WHERE id = ?1
-            "#,
-            params![id],
-        )?;
-        Ok(())
-    }
-
-    pub fn record_failure(&self, id: i64) -> Result<()> {
-        self.conn.execute(
-            r#"
-            UPDATE passwords
-            SET failure_count = failure_count + 1,
-                last_failure_at = CURRENT_TIMESTAMP,
                 updated_at = CURRENT_TIMESTAMP
             WHERE id = ?1
             "#,
@@ -174,9 +158,7 @@ fn map_password_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<PasswordReco
         pinned: row.get::<_, i64>(3)? != 0,
         disabled: row.get::<_, i64>(4)? != 0,
         success_count: row.get(5)?,
-        failure_count: row.get(6)?,
-        last_success_at: row.get(7)?,
-        last_failure_at: row.get(8)?,
+        last_success_at: row.get(6)?,
     })
 }
 
@@ -224,7 +206,7 @@ mod tests {
         let repo = PasswordRepository::new(db.connection());
         repo.import_lines(&b"first\nsecond\nthird\nfourth"[..], "import")
             .unwrap();
-        db.connection().execute_batch("UPDATE passwords SET last_success_at = '' WHERE id = 2; UPDATE passwords SET failure_count = 1 WHERE id = 1; UPDATE passwords SET pinned = 1 WHERE id = 4;").unwrap();
+        db.connection().execute_batch("UPDATE passwords SET last_success_at = '' WHERE id = 2; UPDATE passwords SET pinned = 1 WHERE id = 4;").unwrap();
         assert_eq!(
             repo.ranked_candidates(4)
                 .unwrap()
@@ -265,7 +247,6 @@ mod tests {
             .unwrap();
         repo.record_success(first).unwrap();
         repo.record_success(first).unwrap();
-        repo.record_failure(first).unwrap();
 
         let ranked = repo.ranked_candidates(10).unwrap();
         assert_eq!(ranked[0].id, second);

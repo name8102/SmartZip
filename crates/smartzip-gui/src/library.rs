@@ -50,9 +50,7 @@ pub struct PasswordSummary {
     pub pinned: bool,
     pub disabled: bool,
     pub success_count: i64,
-    pub failure_count: i64,
     pub last_success_at: Option<String>,
-    pub last_failure_at: Option<String>,
 }
 
 fn config_selection(options: &LibraryOptions) -> Result<(Option<PathBuf>, PathBuf)> {

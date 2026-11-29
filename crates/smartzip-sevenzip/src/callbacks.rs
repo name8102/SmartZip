@@ -61,6 +61,7 @@ impl Shared {
             index,
             name,
             kind: format!("{:?}", error.kind()),
+            os_code: error.raw_os_error(),
             message: error.to_string(),
         });
     }

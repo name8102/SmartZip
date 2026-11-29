@@ -846,8 +846,8 @@ fn password(db: &SmartZipDb, cmd: PasswordCmd) -> Result<(), Box<dyn std::error:
                 println!("No passwords in database.");
             } else {
                 println!(
-                    "{:>6} {:>2} {:>4} {:>4} {:20} {:20} {:30}",
-                    "id", "P", "ok", "fail", "last_ok", "last_fail", "value"
+                    "{:>6} {:>2} {:>4} {:20} {:30}",
+                    "id", "P", "ok", "last_ok", "value"
                 );
                 for p in &passwords {
                     let value = if p.value.len() > 30 {
@@ -856,13 +856,11 @@ fn password(db: &SmartZipDb, cmd: PasswordCmd) -> Result<(), Box<dyn std::error:
                         p.value.clone()
                     };
                     println!(
-                        "{:>6} {:>2} {:>4} {:>4} {:20} {:20} {}",
+                        "{:>6} {:>2} {:>4} {:20} {}",
                         p.id,
                         if p.pinned { "*" } else { "" },
                         p.success_count,
-                        p.failure_count,
                         p.last_success_at.as_deref().unwrap_or("-"),
-                        p.last_failure_at.as_deref().unwrap_or("-"),
                         value
                     );
                 }

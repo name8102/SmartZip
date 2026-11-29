@@ -112,6 +112,8 @@ pub(crate) enum Operation {
         report_members: bool,
     },
 }
+pub(crate) type IndexedOutput = (u32, Option<u32>, Option<u64>);
+
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Event {
     Done,
@@ -123,7 +125,14 @@ pub(crate) enum Event {
         physical: smartzip_sevenzip::PhysicalArchive,
         format: String,
         item_count: u32,
+        header_password_requested: bool,
         entries: Vec<Entry>,
+    },
+    Indexed {
+        format: String,
+        encrypted: Option<bool>,
+        encrypted_indices: Vec<u32>,
+        outputs: Vec<IndexedOutput>,
     },
     Progress {
         completed: u64,
@@ -295,6 +304,9 @@ struct StreamSignatures {
 impl StreamSignatures {
     fn new(patterns: Vec<Vec<u8>>) -> Option<Self> {
         let overlap = patterns.iter().map(Vec::len).max()?.saturating_sub(1);
+        if overlap > 16 {
+            return None;
+        }
         Some(Self {
             matcher: aho_corasick::AhoCorasick::new(patterns).ok()?,
             overlap,
@@ -308,7 +320,8 @@ struct DiskStream {
     mode: Option<u32>,
     modified: Option<u64>,
     index: u32,
-    tail: Vec<u8>,
+    tail: [u8; 32],
+    tail_len: usize,
     hit: bool,
 }
 impl Write for DiskStream {
@@ -319,15 +332,18 @@ impl Write for DiskStream {
         };
         let overlap = scanner.overlap;
         let boundary = bytes.len().min(overlap);
-        self.tail.extend_from_slice(&bytes[..boundary]);
-        self.hit = scanner.matcher.is_match(&self.tail) || scanner.matcher.is_match(bytes);
+        self.tail[self.tail_len..self.tail_len + boundary].copy_from_slice(&bytes[..boundary]);
+        let combined = self.tail_len + boundary;
+        self.hit = scanner.matcher.is_match(bytes)
+            || (self.tail_len != 0 && scanner.matcher.is_match(&self.tail[..combined]));
         if self.hit {
             scanner.hits.lock().unwrap().insert(self.index);
         } else if bytes.len() >= overlap {
-            self.tail.clear();
-            self.tail.extend_from_slice(&bytes[bytes.len() - overlap..]);
-        } else if self.tail.len() > overlap {
-            self.tail.drain(..self.tail.len() - overlap);
+            self.tail[..overlap].copy_from_slice(&bytes[bytes.len() - overlap..]);
+            self.tail_len = overlap;
+        } else {
+            self.tail_len = combined.min(overlap);
+            self.tail.copy_within(combined - self.tail_len..combined, 0);
         }
         Ok(bytes.len())
     }
@@ -350,7 +366,8 @@ impl OutputFactory for DiskFactory {
             mode,
             modified,
             index,
-            tail: Vec::new(),
+            tail: [0; 32],
+            tail_len: 0,
             hit: false,
         })))
     }
@@ -479,7 +496,9 @@ fn serve(
         entries: catalog_entries,
         ..
     } = cached.as_mut().unwrap();
-    session.set_control(pipe.clone());
+    if reuse {
+        session.set_control(pipe.clone());
+    }
     let protocol_error = |e: io::Error| Error {
         message: e.to_string(),
         hresult: None,
@@ -515,43 +534,63 @@ fn serve(
     };
     let mut output_indices = std::collections::HashMap::new();
     if !test {
-        let mut entries = match (&indices, catalog_entries.as_ref()) {
-            (Some(indices), Some(entries)) => indices
-                .iter()
-                .map(|&index| {
-                    entries.get(index as usize).cloned().ok_or_else(|| {
-                        protocol_error(io::Error::other("archive index out of range"))
-                    })
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-            (Some(indices), None) => session.entries_at(indices)?,
-            (None, _) => session.entries()?,
+        let load_entries = || match &indices {
+            Some(indices) => session.entries_at(indices),
+            None => session.entries(),
         };
-        if list {
-            *catalog_entries = Some(entries.clone());
+        if pipe.report_members {
+            let mut encrypted_indices = Vec::new();
+            let mut outputs = Vec::new();
+            let mut encrypted = None;
+            let mut collect = |e: &Entry| {
+                if let Some(value) = e.encrypted {
+                    encrypted = Some(encrypted.unwrap_or(false) || value);
+                    if value {
+                        encrypted_indices.push(e.index);
+                    }
+                }
+                if crate::sevenzip::has_indexed_payload(e) {
+                    if direct_output.is_some() {
+                        output_indices.insert(e.index, (e.unix_mode, e.modified));
+                    }
+                    if direct_output.is_none() || e.size.is_none_or(|n| n == 0) {
+                        outputs.push((e.index, e.unix_mode, e.modified));
+                    }
+                }
+            };
+            if let (Some(indices), Some(entries)) = (&indices, catalog_entries.as_ref()) {
+                for &index in indices {
+                    collect(entries.get(index as usize).ok_or_else(|| {
+                        protocol_error(io::Error::other("archive index out of range"))
+                    })?);
+                }
+            } else {
+                for entry in &load_entries()? {
+                    collect(entry);
+                }
+            }
+            pipe.event(&Event::Indexed {
+                format: session.format().to_owned(),
+                encrypted,
+                encrypted_indices,
+                outputs,
+            })
+            .map_err(protocol_error)?;
+        } else {
+            let mut entries = load_entries()?;
+            name_entries(&mut entries);
+            if list {
+                *catalog_entries = Some(entries.clone());
+            }
+            pipe.event(&Event::Catalog {
+                physical: session.physical_archive()?,
+                format: session.format().to_owned(),
+                item_count: session.item_count()?,
+                header_password_requested: list && session.requested_header_password(),
+                entries,
+            })
+            .map_err(protocol_error)?;
         }
-        name_entries(&mut entries);
-        if direct_output.is_some() {
-            output_indices.extend(
-                entries
-                    .iter()
-                    .filter(|e| {
-                        !e.is_dir
-                            && e.link.is_none()
-                            && e.hard_link.is_none()
-                            && e.unix_mode
-                                .is_none_or(|m| matches!(m & 0o170000, 0 | 0o100000))
-                    })
-                    .map(|e| (e.index, (e.unix_mode, e.modified))),
-            );
-        }
-        pipe.event(&Event::Catalog {
-            physical: session.physical_archive()?,
-            format: session.format().to_owned(),
-            item_count: session.item_count()?,
-            entries,
-        })
-        .map_err(protocol_error)?;
         if list {
             return Ok(None);
         }
@@ -569,7 +608,7 @@ fn serve(
         }),
         None => Arc::new(Factory(pipe.clone())),
     };
-    let report = session.run_with_password(
+    let mut report = session.run_with_password(
         indices.as_deref(),
         test,
         factory,
@@ -601,6 +640,9 @@ fn serve(
     } else {
         None
     };
+    if pipe.report_members {
+        report.items.retain(|item| item.result != 0);
+    }
     Ok(Some(Event::Report {
         report,
         verification,

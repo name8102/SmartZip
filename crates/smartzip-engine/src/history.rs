@@ -22,7 +22,7 @@ use smartzip_core::EncodingMode;
 use smartzip_core::{TaskEvent, TaskEventKind, TaskId};
 use smartzip_db::{
     file_extractions::{FileExtractionRepository, NewFileExtraction},
-    known_files::KnownFileRepository,
+    known_archives::KnownArchiveRepository,
     password::PasswordRepository,
     task::{NewTask, TaskFinish, TaskRepository, TaskStatus},
     task_event::{NewTaskEvent, TaskEventLevel, TaskEventRepository},
@@ -180,27 +180,16 @@ impl<'a> FileExtractionRow<'a> {
     }
 }
 
-/// Reuse hints returned by [`TaskHistoryRecorder::lookup_known_file`].
+/// Reuse hints returned by [`TaskHistoryRecorder::lookup_known_archive`].
 #[derive(Debug, Clone, Default)]
-pub struct KnownFileHit {
-    pub password_id: Option<i64>,
+pub struct KnownArchiveHit {
     pub password_ids: Vec<i64>,
     pub confirmed_encoding: Option<String>,
 }
 
-/// Arguments for [`TaskHistoryRecorder::upsert_known_file_extract`], recorded
-/// after a successful extraction.
-#[derive(Debug, Clone)]
-pub struct KnownFileUpsert<'a> {
-    pub sample_hash: &'a str,
-    pub size: i64,
-    pub password_id: Option<i64>,
-    pub confirmed_encoding: Option<&'a str>,
-}
-
 /// A user-confirmed encoding for an exact known file.
 #[derive(Debug, Clone)]
-pub struct KnownFileEncodingUpsert<'a> {
+pub struct KnownArchiveEncoding<'a> {
     pub sample_hash: &'a str,
     pub size: i64,
     pub encoding: &'a str,
@@ -218,14 +207,7 @@ pub trait TaskHistoryRecorder {
     ) -> Option<(String, Option<std::path::PathBuf>)> {
         None
     }
-    fn record_archive_success(
-        &self,
-        _hash: &str,
-        _size: i64,
-        _output: Option<&Path>,
-        _passwords: &[i64],
-    ) {
-    }
+    fn record_archive_success(&self, _hash: &str, _size: i64, _output: Option<&Path>) {}
 
     /// Register a new task. `kind` is one of the CLI/engine operation names
     /// (`extract`, `detect`, `list`, `test`, ...). `output_path` is only
@@ -254,16 +236,15 @@ pub trait TaskHistoryRecorder {
     /// Returns `None` when the file was never seen. Defaults to `None` so
     /// custom recorders that don't back a `known_files` table need not
     /// implement it.
-    fn lookup_known_file(&self, _sample_hash: &str, _size: i64) -> Option<KnownFileHit> {
+    fn lookup_known_archive(&self, _sample_hash: &str, _size: i64) -> Option<KnownArchiveHit> {
         None
     }
 
-    /// Remember password hints in `known_files`; completion lives in history.
-    /// Defaults to a no-op.
-    fn upsert_known_file_extract(&self, _upsert: KnownFileUpsert<'_>) {}
+    /// Persist verified credentials independently of extraction success.
+    fn record_archive_passwords(&self, _hash: &str, _size: i64, _passwords: &[i64]) {}
 
     /// Persist a command-line/user-confirmed encoding for future reuse.
-    fn upsert_known_file_confirmed_encoding(&self, _upsert: KnownFileEncodingUpsert<'_>) {}
+    fn remember_archive_encoding(&self, _upsert: KnownArchiveEncoding<'_>) {}
 
     /// Update the `tasks` row with terminal status and output root.
     fn finish(&self, task_id: &TaskId, outcome: TaskOutcome<'_>);
@@ -305,8 +286,8 @@ impl<'a> DbTaskHistoryRecorder<'a> {
         FileExtractionRepository::new(self.conn)
     }
 
-    fn known_file_store(&self) -> DbKnownFileStore<'a> {
-        DbKnownFileStore {
+    fn known_archive_store(&self) -> DbKnownArchiveStore<'a> {
+        DbKnownArchiveStore {
             connection: self.conn,
             writable: self.writable,
             password_hint: true,
@@ -331,7 +312,7 @@ impl<'a> TaskHistoryRecorder for DbTaskHistoryRecorder<'a> {
         hash: &str,
         size: i64,
     ) -> Option<(String, Option<std::path::PathBuf>)> {
-        KnownFileRepository::new(self.conn)
+        KnownArchiveRepository::new(self.conn)
             .previous_success(hash, size)
             .unwrap_or_else(|error| {
                 DbTaskHistoryRecorder::warn("archive history lookup", error);
@@ -339,16 +320,10 @@ impl<'a> TaskHistoryRecorder for DbTaskHistoryRecorder<'a> {
             })
     }
 
-    fn record_archive_success(
-        &self,
-        hash: &str,
-        size: i64,
-        output: Option<&Path>,
-        passwords: &[i64],
-    ) {
+    fn record_archive_success(&self, hash: &str, size: i64, output: Option<&Path>) {
         if self.writable {
             if let Err(error) =
-                KnownFileRepository::new(self.conn).record_success(hash, size, output, passwords)
+                KnownArchiveRepository::new(self.conn).record_success(hash, size, output)
             {
                 DbTaskHistoryRecorder::warn("archive history update", error);
             }
@@ -423,14 +398,15 @@ impl<'a> TaskHistoryRecorder for DbTaskHistoryRecorder<'a> {
         }
     }
 
-    fn lookup_known_file(&self, hash: &str, size: i64) -> Option<KnownFileHit> {
-        self.known_file_store().lookup(hash, size)
+    fn lookup_known_archive(&self, hash: &str, size: i64) -> Option<KnownArchiveHit> {
+        self.known_archive_store().lookup(hash, size)
     }
-    fn upsert_known_file_extract(&self, upsert: KnownFileUpsert<'_>) {
-        self.known_file_store().remember_extract(upsert);
+    fn record_archive_passwords(&self, hash: &str, size: i64, passwords: &[i64]) {
+        self.known_archive_store()
+            .remember_passwords(hash, size, passwords);
     }
-    fn upsert_known_file_confirmed_encoding(&self, upsert: KnownFileEncodingUpsert<'_>) {
-        self.known_file_store().remember_encoding(upsert);
+    fn remember_archive_encoding(&self, upsert: KnownArchiveEncoding<'_>) {
+        self.known_archive_store().remember_encoding(upsert);
     }
 
     fn finish(&self, task_id: &TaskId, outcome: TaskOutcome<'_>) {
@@ -525,40 +501,19 @@ impl Drop for CompletionGuard<'_> {
     }
 }
 
-/// Independent known-file storage for configuration-driven tasks.
-/// It neither creates task history nor controls whether history is enabled.
-pub trait KnownFileStore {
-    fn previous_success(
-        &self,
-        hash: &str,
-        size: i64,
-    ) -> Option<(String, Option<std::path::PathBuf>)>;
-    fn record_archive_success(
-        &self,
-        hash: &str,
-        size: i64,
-        output: Option<&Path>,
-        passwords: &[i64],
-    );
-
-    fn lookup(&self, hash: &str, size: i64) -> Option<KnownFileHit>;
-    fn remember_extract(&self, upsert: KnownFileUpsert<'_>);
-    fn remember_encoding(&self, upsert: KnownFileEncodingUpsert<'_>);
-}
-
-pub struct DbKnownFileStore<'a> {
+pub struct DbKnownArchiveStore<'a> {
     pub connection: &'a rusqlite::Connection,
     pub writable: bool,
     pub password_hint: bool,
     pub encoding_hint: bool,
 }
-impl KnownFileStore for DbKnownFileStore<'_> {
+impl DbKnownArchiveStore<'_> {
     fn previous_success(
         &self,
         hash: &str,
         size: i64,
     ) -> Option<(String, Option<std::path::PathBuf>)> {
-        KnownFileRepository::new(self.connection)
+        KnownArchiveRepository::new(self.connection)
             .previous_success(hash, size)
             .unwrap_or_else(|error| {
                 DbTaskHistoryRecorder::warn("archive history lookup", error);
@@ -566,32 +521,21 @@ impl KnownFileStore for DbKnownFileStore<'_> {
             })
     }
 
-    fn record_archive_success(
-        &self,
-        hash: &str,
-        size: i64,
-        output: Option<&Path>,
-        passwords: &[i64],
-    ) {
+    fn record_archive_success(&self, hash: &str, size: i64, output: Option<&Path>) {
         if self.writable {
-            if let Err(error) = KnownFileRepository::new(self.connection)
-                .record_success(hash, size, output, passwords)
+            if let Err(error) =
+                KnownArchiveRepository::new(self.connection).record_success(hash, size, output)
             {
                 DbTaskHistoryRecorder::warn("archive history update", error);
             }
         }
     }
 
-    fn lookup(&self, sample_hash: &str, size: i64) -> Option<KnownFileHit> {
-        match KnownFileRepository::new(self.connection).find(sample_hash, size) {
-            Ok(Some(known)) => Some(KnownFileHit {
-                password_id: if self.password_hint {
-                    known.password_id
-                } else {
-                    None
-                },
+    fn lookup(&self, sample_hash: &str, size: i64) -> Option<KnownArchiveHit> {
+        match KnownArchiveRepository::new(self.connection).find(sample_hash, size) {
+            Ok(Some(known)) => Some(KnownArchiveHit {
                 password_ids: if self.password_hint {
-                    KnownFileRepository::new(self.connection)
+                    KnownArchiveRepository::new(self.connection)
                         .password_ids(sample_hash, size)
                         .unwrap_or_default()
                 } else {
@@ -605,37 +549,32 @@ impl KnownFileStore for DbKnownFileStore<'_> {
             }),
             Ok(None) => None,
             Err(error) => {
-                DbTaskHistoryRecorder::warn("known_file lookup", error);
+                DbTaskHistoryRecorder::warn("archive knowledge lookup", error);
                 None
             }
         }
     }
 
-    fn remember_extract(&self, upsert: KnownFileUpsert<'_>) {
-        if !self.writable {
-            return;
-        }
-        if let Err(error) = KnownFileRepository::new(self.connection).upsert_hints(
-            upsert.sample_hash,
-            upsert.size,
-            upsert.password_id,
-            upsert.confirmed_encoding,
-        ) {
-            DbTaskHistoryRecorder::warn("known_file upsert", error);
+    fn remember_passwords(&self, hash: &str, size: i64, passwords: &[i64]) {
+        if self.writable {
+            if let Err(error) = KnownArchiveRepository::new(self.connection)
+                .remember_passwords(hash, size, passwords)
+            {
+                DbTaskHistoryRecorder::warn("archive password association", error);
+            }
         }
     }
 
-    fn remember_encoding(&self, upsert: KnownFileEncodingUpsert<'_>) {
+    fn remember_encoding(&self, upsert: KnownArchiveEncoding<'_>) {
         if !self.writable {
             return;
         }
-        if let Err(error) = KnownFileRepository::new(self.connection).upsert_hints(
+        if let Err(error) = KnownArchiveRepository::new(self.connection).remember_encoding(
             upsert.sample_hash,
             upsert.size,
-            None,
-            Some(upsert.encoding),
+            upsert.encoding,
         ) {
-            DbTaskHistoryRecorder::warn("known_file confirmed encoding upsert", error);
+            DbTaskHistoryRecorder::warn("archive encoding update", error);
         }
     }
 }
@@ -644,7 +583,7 @@ impl KnownFileStore for DbKnownFileStore<'_> {
 /// Disabling history writes does not disable reuse.
 pub struct RunStores<'a> {
     pub history: Option<&'a dyn TaskHistoryRecorder>,
-    pub known_files: Option<&'a dyn KnownFileStore>,
+    pub known_files: Option<&'a DbKnownArchiveStore<'a>>,
 }
 impl TaskHistoryRecorder for RunStores<'_> {
     fn previous_success(
@@ -654,15 +593,9 @@ impl TaskHistoryRecorder for RunStores<'_> {
     ) -> Option<(String, Option<std::path::PathBuf>)> {
         self.known_files?.previous_success(hash, size)
     }
-    fn record_archive_success(
-        &self,
-        hash: &str,
-        size: i64,
-        output: Option<&Path>,
-        passwords: &[i64],
-    ) {
+    fn record_archive_success(&self, hash: &str, size: i64, output: Option<&Path>) {
         if let Some(store) = self.known_files {
-            store.record_archive_success(hash, size, output, passwords);
+            store.record_archive_success(hash, size, output);
         }
     }
 
@@ -686,15 +619,15 @@ impl TaskHistoryRecorder for RunStores<'_> {
             s.finish(id, outcome);
         }
     }
-    fn lookup_known_file(&self, hash: &str, size: i64) -> Option<KnownFileHit> {
+    fn lookup_known_archive(&self, hash: &str, size: i64) -> Option<KnownArchiveHit> {
         self.known_files.and_then(|s| s.lookup(hash, size))
     }
-    fn upsert_known_file_extract(&self, upsert: KnownFileUpsert<'_>) {
+    fn record_archive_passwords(&self, hash: &str, size: i64, passwords: &[i64]) {
         if let Some(s) = self.known_files {
-            s.remember_extract(upsert);
+            s.remember_passwords(hash, size, passwords);
         }
     }
-    fn upsert_known_file_confirmed_encoding(&self, upsert: KnownFileEncodingUpsert<'_>) {
+    fn remember_archive_encoding(&self, upsert: KnownArchiveEncoding<'_>) {
         if let Some(s) = self.known_files {
             s.remember_encoding(upsert);
         }

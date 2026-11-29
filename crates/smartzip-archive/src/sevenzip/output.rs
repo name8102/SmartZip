@@ -54,7 +54,6 @@ struct Metadata {
     modified: Option<u64>,
 }
 struct PlannedFile {
-    expected_size: Option<u64>,
     path: PathBuf,
     metadata: Metadata,
     kind: FileKind,
@@ -69,6 +68,10 @@ enum FileKind {
         bytes: Vec<u8>,
         target: Option<String>,
     },
+}
+
+pub(crate) fn has_indexed_payload(entry: &Entry) -> bool {
+    !entry.is_dir && entry.link.is_none() && entry.hard_link.is_none() && !is_special(entry)
 }
 
 pub(super) fn is_special(entry: &Entry) -> bool {
@@ -103,33 +106,27 @@ impl ControlledOutput {
         matches!(self.target, Target::Extract { .. })
     }
 
+    pub(super) fn prepare_indexed(&mut self, entries: Vec<crate::worker::IndexedOutput>) {
+        for (index, mode, modified) in entries {
+            self.files.insert(
+                index,
+                PlannedFile {
+                    path: index.to_string().into(),
+                    metadata: Metadata { mode, modified },
+                    kind: FileKind::Regular {
+                        handle: None,
+                        size: None,
+                    },
+                },
+            );
+        }
+    }
+
     pub(super) fn prepare(
         &mut self,
         entries: &[Entry],
         name: impl Fn(&Entry) -> Result<String>,
     ) -> Result<()> {
-        if let Target::Extract { indexed: true, .. } = &self.target {
-            for entry in entries {
-                if !entry.is_dir && !is_link(entry) && !is_special(entry) {
-                    self.files.insert(
-                        entry.index,
-                        PlannedFile {
-                            expected_size: entry.size,
-                            path: entry.index.to_string().into(),
-                            metadata: Metadata {
-                                mode: entry.unix_mode,
-                                modified: entry.modified,
-                            },
-                            kind: FileKind::Regular {
-                                handle: None,
-                                size: None,
-                            },
-                        },
-                    );
-                }
-            }
-            return Ok(());
-        }
         let root = match &self.target {
             Target::None => return Ok(()),
             Target::Read { .. } => {
@@ -186,7 +183,6 @@ impl ControlledOutput {
                 self.files.insert(
                     entry.index,
                     PlannedFile {
-                        expected_size: entry.size,
                         path,
                         metadata,
                         kind,
@@ -313,7 +309,6 @@ impl ControlledOutput {
     pub(super) fn publish_member(
         &mut self,
         index: u32,
-        direct: bool,
         context: &smartzip_core::TaskExecutionContext,
     ) -> Result<()> {
         let Target::Extract { root, .. } = &self.target else {
@@ -329,14 +324,7 @@ impl ControlledOutput {
             return Ok(());
         };
         let path = root.join(&file.path);
-        if direct {
-            // Metadata is set by the file writer before reporting success.
-            if file.expected_size.is_none_or(|n| n == 0) && !path.is_file() {
-                let empty = create_file(root, &file.path)?;
-                apply_metadata(&empty, &file.metadata)
-                    .map_err(|e| SmartZipError::io(Some(path.clone()), e))?;
-            }
-        } else if size.is_none() {
+        if size.is_none() {
             admit(&self.budget, 1, 0)?;
             let empty = create_file(root, &file.path)?;
             apply_metadata(&empty, &file.metadata)
@@ -355,7 +343,6 @@ impl ControlledOutput {
     pub(super) fn finish_members(
         &mut self,
         results: &std::collections::BTreeMap<u32, i32>,
-        direct: bool,
     ) -> Result<Vec<u32>> {
         let Target::Extract { root, .. } = &self.target else {
             return Ok(vec![]);
@@ -373,29 +360,16 @@ impl ControlledOutput {
                 if size.is_none() {
                     admit(&self.budget, 1, 0)?;
                     let path = root.join(&file.path);
-                    let handle = if direct {
-                        match std::fs::OpenOptions::new().write(true).open(&path) {
-                            Ok(file) => file,
-                            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                                create_file(root, &file.path)?
-                            }
-                            Err(e) => return Err(SmartZipError::io(Some(path), e)),
-                        }
-                    } else {
-                        create_file(root, &file.path)?
-                    };
-                    if !direct {
-                        apply_metadata(&handle, &file.metadata)
-                            .map_err(|e| SmartZipError::io(Some(root.join(&file.path)), e))?;
-                    }
+                    let handle = create_file(root, &file.path)?;
+                    apply_metadata(&handle, &file.metadata)
+                        .map_err(|e| SmartZipError::io(Some(path), e))?;
                 }
                 verified.push(index);
-            } else if direct || size.is_some() {
+            } else if size.is_some() {
                 drop(handle);
                 let path = root.join(&file.path);
                 match std::fs::remove_file(&path) {
                     Ok(()) => {}
-                    Err(e) if direct && e.kind() == io::ErrorKind::NotFound => {}
                     Err(e) => return Err(SmartZipError::io(Some(path), e)),
                 }
             }
@@ -523,7 +497,7 @@ fn apply_metadata(file: &std::fs::File, metadata: &Metadata) -> io::Result<()> {
     set_file_metadata(file, metadata.mode, metadata.modified)
 }
 
-pub(crate) fn set_file_metadata(
+pub fn set_file_metadata(
     file: &std::fs::File,
     mode: Option<u32>,
     modified: Option<u64>,
@@ -559,7 +533,7 @@ fn duplicate_path(path: &Path, n: usize) -> PathBuf {
         .unwrap_or_default();
     path.with_file_name(format!("{stem} ({n}){ext}"))
 }
-fn link_target(path: &Path, target: &str, hard: bool) -> Option<PathBuf> {
+pub fn link_target(path: &Path, target: &str, hard: bool) -> Option<PathBuf> {
     let target = crate::safety::archive_separators(target);
     if target.is_empty() || target.starts_with('/') || target.contains('\0') {
         return None;
@@ -590,7 +564,7 @@ fn link_target(path: &Path, target: &str, hard: bool) -> Option<PathBuf> {
 
 // Emit only leading parent components. Keeping interior ".." would let a
 // symlink in the target path change the effective meaning of those components.
-fn relative_link_target(link: &Path, resolved: &Path) -> PathBuf {
+pub fn relative_link_target(link: &Path, resolved: &Path) -> PathBuf {
     let parent = link.parent().unwrap();
     let shared = parent
         .components()

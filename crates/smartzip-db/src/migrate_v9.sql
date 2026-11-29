@@ -1,4 +1,5 @@
-INSERT INTO passwords SELECT * FROM old_passwords;
+INSERT INTO passwords(id,value,source,pinned,disabled,success_count,created_at,updated_at,last_success_at)
+SELECT id,value,source,pinned,disabled,success_count,created_at,updated_at,last_success_at FROM old_passwords;
 
 INSERT INTO tasks(id,kind,status,output_path,started_at,finished_at,inputs_json,queue_position,config_snapshot_json,diagnostics)
 SELECT t.id,t.kind,
@@ -35,21 +36,20 @@ SELECT id,task_id,input_path,sample_hash,file_size,offset,output_path,has_passwo
     encoding_corrected,damaged_volumes_json,created_at,test_report_json
 FROM file_extractions WHERE status NOT IN ('pending','running','queued','waiting_resources','waiting_user');
 
-INSERT INTO known_archives(sample_hash,size,password_id,confirmed_encoding)
-SELECT sample_hash,size,password_id,confirmed_encoding FROM known_files;
+INSERT INTO known_archives(sample_hash,size,confirmed_encoding)
+SELECT sample_hash,size,confirmed_encoding FROM known_files;
 
-INSERT INTO known_archives(sample_hash,size,last_success_at,output_path,success_count)
-SELECT sample_hash,file_size,created_at,output_path,total
+INSERT INTO known_archives(sample_hash,size,last_success_at,output_path)
+SELECT sample_hash,file_size,created_at,output_path
 FROM (SELECT sample_hash,file_size,created_at,output_path,
-    count(*) OVER (PARTITION BY sample_hash,file_size) AS total,
     row_number() OVER (PARTITION BY sample_hash,file_size ORDER BY created_at DESC,id DESC) AS rank
     FROM archive_results WHERE status='extracted' AND sample_hash IS NOT NULL AND file_size IS NOT NULL)
 WHERE rank=1
 ON CONFLICT(sample_hash,size) DO UPDATE SET last_success_at=excluded.last_success_at,
-    output_path=excluded.output_path,success_count=excluded.success_count;
+    output_path=excluded.output_path;
 
 INSERT OR IGNORE INTO archive_passwords
-SELECT sample_hash,size,password_id FROM known_archives WHERE password_id IS NOT NULL
+SELECT sample_hash,size,password_id FROM known_files WHERE password_id IS NOT NULL
 UNION
 SELECT a.sample_hash,a.file_size,a.password_id FROM archive_results a
 JOIN known_archives k ON k.sample_hash=a.sample_hash AND k.size=a.file_size

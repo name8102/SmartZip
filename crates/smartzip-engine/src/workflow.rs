@@ -143,7 +143,7 @@ pub(crate) async fn inspect_file_with_listener(
         known_password = resolved
             .known_hit
             .as_ref()
-            .and_then(|hit| hit.password_id)
+            .and_then(|hit| hit.password_ids.first().copied())
             .is_some();
         known_encoding = resolved
             .known_hit
@@ -395,6 +395,13 @@ pub(crate) async fn list_archive_with_listener_interactive(
     );
 
     if let Some(recorder) = history {
+        if let (Some(hash), Some(size), Some(password)) = (
+            resolved.sample_hash.as_deref(),
+            resolved.sample_size,
+            outcome.header_password_id,
+        ) {
+            recorder.record_archive_passwords(hash, size, &[password]);
+        }
         // History follows the logical candidate/request identity, never the
         // logical volume names passed to the backend.
         let history_input_path = &request.path;
@@ -404,6 +411,8 @@ pub(crate) async fn list_archive_with_listener_interactive(
                 sample_hash: resolved.sample_hash.as_deref(),
                 file_size: resolved.sample_size,
                 encoding: Some(&encoding),
+                has_password: listing.header_password_verified,
+                password_id: outcome.header_password_id,
                 encoding_corrected: resolved.reused_confirmed_encoding
                     || matches!(request.encoding_mode, EncodingMode::Override(_)),
                 ..crate::history::FileExtractionRow::detected(
@@ -417,13 +426,11 @@ pub(crate) async fn list_archive_with_listener_interactive(
             resolved.sample_size,
             &request.encoding_mode,
         ) {
-            recorder.upsert_known_file_confirmed_encoding(
-                crate::history::KnownFileEncodingUpsert {
-                    sample_hash: hash,
-                    size,
-                    encoding,
-                },
-            );
+            recorder.remember_archive_encoding(crate::history::KnownArchiveEncoding {
+                sample_hash: hash,
+                size,
+                encoding,
+            });
         }
     }
 
@@ -455,9 +462,9 @@ pub(crate) async fn list_archive_with_listener_interactive(
         entries: listing.entries,
         encrypted: None,
         encoding,
-        // Listing alone never authenticates a content password.
-        password_id: None,
-        used_password: false,
+        // An ordinary catalog can open without authenticating a data password.
+        password_id: outcome.header_password_id,
+        used_password: listing.header_password_verified,
         embedded_offset: candidate.embedded_offset,
         events: snapshot,
     })

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Real backend regressions for history reuse, credential evidence and CLI prompts."""
 import argparse
+import io
 import json
 import os
 from pathlib import Path
@@ -10,7 +11,9 @@ import shutil
 import signal
 import sqlite3
 import subprocess
+import stat
 import sys
+import tarfile
 import tempfile
 import time
 import zipfile
@@ -51,7 +54,7 @@ def main():
         on = ['extraction.reuse.history="skip"']
         run(['list', archive, '--password', 'not-a-password', '--json'])
         with sqlite3.connect(db) as connection:
-            assert connection.execute('SELECT COUNT(*) FROM known_archives WHERE password_id IS NOT NULL').fetchone()[0] == 0
+            assert connection.execute('SELECT COUNT(*) FROM archive_passwords').fetchone()[0] == 0
         first = root/'first'
         report = run(['extract', archive, '--output', first, '--json'])
         assert report['processed_count'] == 1, report
@@ -82,9 +85,72 @@ def main():
             connection.execute("INSERT INTO passwords(value, source) VALUES ('wrong-library-password', 'test')")
         run(['list', encrypted_zip, '--no-empty', '--json'])
         with sqlite3.connect(db) as connection:
-            assert connection.execute('SELECT COUNT(*) FROM known_archives WHERE password_id IS NOT NULL').fetchone()[0] == 0
+            assert connection.execute('SELECT COUNT(*) FROM archive_passwords').fetchone()[0] == 0
             assert connection.execute("SELECT COUNT(*) FROM archive_results f JOIN tasks t ON f.task_id=t.id WHERE t.kind='list' AND (f.password_id IS NOT NULL OR f.has_password != 0)").fetchone()[0] == 0
         checks.append('listing a visible encrypted ZIP does not bind a wrong library password')
+
+        tar = root/'links.tar'
+        with tarfile.open(tar, 'w') as archive:
+            for name, kind, link, payload, mode in [
+                ('docs', tarfile.DIRTYPE, '', b'', 0o750),
+                ('docs/item', tarfile.REGTYPE, '', b'verified', 0o644),
+                ('alias', tarfile.SYMTYPE, 'docs/item', b'', 0o777),
+                ('same', tarfile.LNKTYPE, 'docs/item', b'', 0o644),
+                ('escape', tarfile.SYMTYPE, '../../outside', b'', 0o777),
+            ]:
+                member = tarfile.TarInfo(name)
+                member.type, member.linkname, member.size, member.mode = kind, link, len(payload), mode
+                member.mtime = 1234567890
+                archive.addfile(member, io.BytesIO(payload))
+        out = root/'links'
+        report = run(['extract', tar, '--output', out, '--layout', 'raw', '--manifest', '--json'], expected=2)
+        target = out/'links'
+        assert (target/'alias').readlink() == Path('docs/item')
+        assert (target/'same').stat().st_ino == (target/'docs/item').stat().st_ino
+        assert stat.S_IMODE((target/'docs').stat().st_mode) == 0o750
+        assert (target/'docs').stat().st_mtime == 1234567890
+        assert not os.path.lexists(target/'escape')
+        failures = report['archive_results'][0]['member_failures']
+        assert [(f['index'], f['category']) for f in failures] == [(4, 'unsafe_path')], failures
+
+        zip_links = root/'zip-links.zip'
+        with zipfile.ZipFile(zip_links, 'w') as archive:
+            archive.writestr('target', b'verified')
+            symlink = zipfile.ZipInfo('alias')
+            symlink.create_system = 3
+            symlink.external_attr = (stat.S_IFLNK | 0o777) << 16
+            archive.writestr(symlink, b'target')
+        run(['extract', zip_links, '--output', out, '--layout', 'raw', '--json'])
+        assert (out/'zip-links/alias').readlink() == Path('target')
+        checks.append('verified TAR and ZIP links, TAR directory attributes, and per-member escape errors')
+
+        # A component is shortened earlier; this exercises the actual platform
+        # whole-path limit instead of treating all large archive names as errors.
+        long_zip = root/'long-path.zip'
+        with zipfile.ZipFile(long_zip, 'w') as archive:
+            archive.writestr('verified.txt', b'kept')
+            archive.writestr('/'.join(['d'*220]*22 + ['leaf']), b'not allowed')
+        report = run(['extract', long_zip, '--output', out, '--layout', 'raw', '--manifest', '--json'], expected=2)
+        assert (out/'long-path/verified.txt').read_bytes() == b'kept'
+        failures = report['archive_results'][0]['member_failures']
+        assert any(f['index'] == 1 and f['category'] == 'name_too_long' for f in failures), failures
+        checks.append('real path limit reports name_too_long with a member index and retains verified neighbors')
+
+        solid = root/'selected.7z'
+        solid_inputs = root/'solid-inputs'
+        solid_inputs.mkdir()
+        for name in ('a.txt', 'b.txt', 'c.txt'):
+            (solid_inputs/name).write_text((name + ' solid contents ') * 500)
+        subprocess.run([seven, 'a', '-ms=on', str(solid), 'a.txt', 'b.txt', 'c.txt'],
+                       cwd=solid_inputs, check=True, stdout=subprocess.DEVNULL)
+        selected = root/'selected-output'
+        report = run(['extract', solid, '--output', selected, '--layout', 'raw',
+                      '--member', '2', '--manifest', '--json'])
+        manifest = report['archive_results'][0]['manifest']
+        assert [(m['index'], m['original']) for m in manifest] == [(2, 'c.txt')], manifest
+        assert (selected/'selected/c.txt').read_bytes() == (solid_inputs/'c.txt').read_bytes()
+        assert not (selected/'selected/a.txt').exists()
+        checks.append('selective solid decoding does not publish preceding members')
 
         legacy = root/'legacy.zip'
         raw_name = '测试文件.txt'.encode('gbk')
@@ -104,6 +170,30 @@ def main():
         data.write_text('encrypted content')
         protected = root/'secret.7z'
         subprocess.run([seven, 'a', '-pfixture-secret', '-mhe=on', str(protected), str(data)], check=True, stdout=subprocess.DEVNULL)
+
+        # The header password is valid even if no data needs to be written.
+        header_only = root/'headers'
+        (header_only/'secret').mkdir(parents=True)
+        shutil.copyfile(data, header_only/'secret'/data.name)
+        report = run(['extract', protected, '--password', 'fixture-secret',
+                      '--layout', 'raw', '--output', header_only, '--manifest', '--json'])
+        assert report['archive_results'][0]['incremental'] == 1, report
+        # A different, valid header is learned even when root output conflicts
+        # prevent any member from being extracted.
+        blocked = root/'blocked.7z'
+        subprocess.run([seven, 'a', '-pblocked-secret', '-mhe=on', str(blocked), str(data)],
+                       check=True, stdout=subprocess.DEVNULL)
+        (header_only/'blocked').mkdir()
+        (header_only/'blocked'/data.name).write_text('conflict')
+        report = run(['extract', blocked, '--password', 'blocked-secret', '--layout', 'raw',
+                      '--output', header_only, '--on-conflict', 'skip', '--json'], expected=1)
+        assert report['archive_results'][0]['written'] == 0, report
+        with sqlite3.connect(db) as connection:
+            row = connection.execute("SELECT k.last_success_at FROM archive_passwords a "
+                "JOIN known_archives k USING (sample_hash,size) JOIN passwords p ON p.id=a.password_id "
+                "WHERE p.value='blocked-secret'").fetchone()
+            assert row == (None,), row
+        checks.append('opening encrypted headers records a credential even when publication is skipped')
 
         def interactive(command, replies, cancel=False):
             master, slave = pty.openpty()
@@ -144,7 +234,7 @@ def main():
         assert code == 0 and sent == 2, (code, sent)
         code, _, _ = interactive(['list', protected], [], cancel=True)
         assert code == 130, code
-        code, stdout, sent = interactive(['extract', protected, '--output', root/'interactive'], ['wrong-first', 'fixture-secret'])
+        code, stdout, sent = interactive(['extract', protected, '--force', '--output', root/'interactive'], ['wrong-first', 'fixture-secret'])
         assert code == 0 and sent == 2, (code, sent, stdout)
         assert 'Password' not in stdout and 'Extracting' not in stdout, stdout
         code, _, sent = interactive(['test', protected, '--diagnose', 'off'], ['wrong-first', 'fixture-secret'])

@@ -1,13 +1,13 @@
 //! Database-backed services derived from one immutable run policy.
 
-use crate::history::{DbKnownFileStore, DbTaskHistoryRecorder, RunStores};
+use crate::history::{DbKnownArchiveStore, DbTaskHistoryRecorder, RunStores};
 use smartzip_config::{PasswordMode, PasswordSource, StateMode};
 use smartzip_passwords::PasswordService;
 
 pub struct RunServices<'a> {
     pub passwords: PasswordService<'a>,
     pub history: Option<DbTaskHistoryRecorder<'a>>,
-    pub known: Option<DbKnownFileStore<'a>>,
+    pub known: Option<DbKnownArchiveStore<'a>>,
 }
 
 impl RunServices<'_> {
@@ -21,10 +21,7 @@ impl RunServices<'_> {
                 .history
                 .as_ref()
                 .map(|s| s as &dyn crate::history::TaskHistoryRecorder),
-            known_files: self
-                .known
-                .as_ref()
-                .map(|s| s as &dyn crate::history::KnownFileStore),
+            known_files: self.known.as_ref(),
         }
     }
 }
@@ -47,7 +44,7 @@ impl crate::CompiledRunPolicy {
                 }),
             known: connection
                 .filter(|_| c.state.mode != StateMode::Off && c.state.known_files != StateMode::Off)
-                .map(|connection| DbKnownFileStore {
+                .map(|connection| DbKnownArchiveStore {
                     connection,
                     writable: c.state.mode == StateMode::ReadWrite
                         && c.state.known_files == StateMode::ReadWrite,

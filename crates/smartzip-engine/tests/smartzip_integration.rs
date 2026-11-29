@@ -1794,7 +1794,11 @@ async fn ambiguous_volume_groups_use_first_successful_extraction() {
             );
             assert_eq!(std::fs::read_dir(output.path()).unwrap().count(), 1);
         } else {
-            assert_eq!(result.failed_count, 1);
+            assert_eq!(
+                result.failed_count, 1,
+                "{first_good:?} {second_good:?} {prompt:?} {limited:?} {:?} {warnings:?}",
+                result.archive_results
+            );
             if limited {
                 assert!(!warnings.iter().any(|w| w.contains("trying next grouping")));
             }
@@ -1804,4 +1808,93 @@ async fn ambiguous_volume_groups_use_first_successful_extraction() {
         // Source volumes remain unchanged and failed output staging is removed.
         assert_eq!(std::fs::read_dir(&volumes).unwrap().count(), 3);
     }
+}
+
+/// The directory of each hypothesis opens, but only one set can verify data.
+/// Both history and an equal-size existing file misleadingly favor the bad group.
+#[tokio::test]
+async fn ambiguous_volume_verification_precedes_history_and_incremental() {
+    let root = TempDir::new().unwrap();
+    let file = root.path().join("payload.bin");
+    let payload = (0..30_000u32)
+        .flat_map(|n| n.wrapping_mul(2654435761).to_le_bytes())
+        .collect::<Vec<_>>();
+    std::fs::write(&file, &payload).unwrap();
+    assert!(std::process::Command::new("7z")
+        .args(["a", "-t7z", "-mx=0", "-v80k"])
+        .arg(root.path().join("original.7z"))
+        .arg(&file)
+        .output()
+        .unwrap()
+        .status
+        .success());
+    let volumes = root.path().join("volumes");
+    std::fs::create_dir(&volumes).unwrap();
+    let seed = volumes.join("a1b1.bin");
+    std::fs::copy(root.path().join("original.7z.001"), &seed).unwrap();
+    let good = volumes.join("a1b2.bin");
+    let bad = volumes.join("a2b1.bin");
+    let mut tail = std::fs::read(root.path().join("original.7z.002")).unwrap();
+    std::fs::write(&good, &tail).unwrap();
+    tail[127] ^= 0xA5;
+    std::fs::write(&bad, &tail).unwrap();
+
+    let output = TempDir::new().unwrap();
+    let db = SmartZipDb::in_memory().unwrap();
+    let history = smartzip_engine::history::DbTaskHistoryRecorder::new(db.connection());
+    let known = smartzip_db::known_archives::KnownArchiveRepository::new(db.connection());
+    let (hash, size) =
+        smartzip_db::sample_hash::sample_hash_volumes(&[seed.clone(), bad.clone()]).unwrap();
+    known
+        .record_success(&hash, size as i64, Some(output.path()))
+        .unwrap();
+    let passwords = PasswordService::new(PasswordRepository::new(db.connection()));
+    let run = |force| {
+        let seed = seed.clone();
+        let history = &history;
+        let passwords = &passwords;
+        let output = &output;
+        async move {
+            SmartZipEngine::default()
+                .extract(
+                    &router(),
+                    passwords,
+                    ExtractWorkflowRequest {
+                        inputs: vec![seed],
+                        output_dir: output.path().into(),
+                        recursion_limit: Some(0),
+                        force,
+                        encoding_mode: EncodingMode::Auto,
+                        scanner: Default::default(),
+                        password_candidates: Default::default(),
+                        layout_policy: Default::default(),
+                        single_root_name_policy: Default::default(),
+                        embedded_scan_mode: Default::default(),
+                        limits: Default::default(),
+                    },
+                    smartzip_engine::ExtractInteraction::default(),
+                    smartzip_engine::ExtractObserver {
+                        history: Some(history),
+                        listener: None,
+                    },
+                )
+                .await
+                .unwrap()
+        }
+    };
+    let first = run(false).await;
+    assert!(first.duplicates.is_empty(), "{:?}", first.archive_results);
+    assert!(first.archive_results[0].volumes.ends_with(&[good.clone()]));
+    assert_eq!(
+        std::fs::read(find_file(output.path(), "payload.bin").unwrap()).unwrap(),
+        payload
+    );
+    let second = run(true).await;
+    assert_eq!(
+        second.archive_results[0].incremental, 1,
+        "{:?}",
+        second.archive_results
+    );
+    assert!(second.archive_results[0].volumes.ends_with(&[good]));
+    assert!(!second.archive_results[0].volumes.contains(&bad));
 }

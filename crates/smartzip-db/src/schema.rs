@@ -1,7 +1,7 @@
 use rusqlite::{Connection, TransactionBehavior};
 
 /// The only supported database schema version.
-pub const LATEST_VERSION: u32 = 10;
+pub const LATEST_VERSION: u32 = 11;
 
 const SCHEMA: &str = r#"
 CREATE TABLE passwords (
@@ -11,11 +11,9 @@ CREATE TABLE passwords (
             pinned INTEGER NOT NULL DEFAULT 0,
             disabled INTEGER NOT NULL DEFAULT 0,
             success_count INTEGER NOT NULL DEFAULT 0,
-            failure_count INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            last_success_at TEXT,
-            last_failure_at TEXT
+            last_success_at TEXT
         );
 
 CREATE TABLE tasks (
@@ -54,11 +52,9 @@ CREATE TABLE archive_results (
 CREATE TABLE known_archives (
             sample_hash        TEXT NOT NULL,
             size               INTEGER NOT NULL,
-            password_id        INTEGER REFERENCES passwords(id) ON DELETE SET NULL,
             confirmed_encoding TEXT,
             last_success_at TEXT,
             output_path TEXT,
-            success_count INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (sample_hash, size)
         );
 
@@ -106,6 +102,9 @@ pub fn initialize(conn: &mut Connection) -> crate::Result<()> {
         tx.pragma_update(None, "user_version", LATEST_VERSION)?;
     } else if version == 9 {
         migrate_v9(&tx)?;
+        tx.pragma_update(None, "user_version", LATEST_VERSION)?;
+    } else if version == 10 {
+        tx.execute_batch(include_str!("migrate_v10.sql"))?;
         tx.pragma_update(None, "user_version", LATEST_VERSION)?;
     } else if version != LATEST_VERSION {
         return Err(crate::DbError::UnsupportedSchema(version));
@@ -197,7 +196,7 @@ mod tests {
 
     #[test]
     fn rejects_old_and_unknown_databases_without_modification() {
-        for version in [0, 5, 7, 8, 11] {
+        for version in [0, 5, 7, 8, 12] {
             let mut conn = Connection::open_in_memory().unwrap();
             conn.execute_batch(
                 "CREATE TABLE keep_data(value TEXT); INSERT INTO keep_data VALUES ('preserved');",

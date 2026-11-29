@@ -103,6 +103,8 @@ pub struct StreamError {
     pub index: Option<u32>,
     pub name: Option<String>,
     pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os_code: Option<i32>,
     pub message: String,
 }
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -404,7 +406,7 @@ impl Library {
         options: OpenOptions,
         control: Arc<dyn Control>,
     ) -> Result<Session, Error> {
-        let shared = Arc::new(Shared::new(control));
+        let shared = Arc::new(Shared::new(control.clone()));
         let source = Arc::new(Mutex::new(input));
         let extension = Path::new(&options.name)
             .extension()
@@ -451,7 +453,7 @@ impl Library {
                     }
                 }
             }
-            if !hinted && !ext && handler.format.flags & ((1 << 12) | (1 << 13)) != 0 {
+            if !matched && !hinted && !ext && handler.format.flags & ((1 << 12) | (1 << 13)) != 0 {
                 continue;
             }
             candidates.push((
@@ -473,6 +475,7 @@ impl Library {
             if shared.cancelled() {
                 return Err(shared.error("Archive open cancelled", ABORT, ArchiveFlags::default()));
             }
+            shared.reset(control.clone());
             source
                 .lock()
                 .map_err(|_| Error::message("Input lock poisoned"))?
@@ -522,14 +525,28 @@ impl Library {
                 hr,
                 flags,
             );
-            if error.password_requested || !error.stream_errors.is_empty() || shared.cancelled() {
+            if shared.cancelled()
+                || error
+                    .stream_errors
+                    .iter()
+                    .any(|e| e.operation != "volume" || e.kind != "NotFound")
+                || (priority <= 1 && error.password_requested)
+            {
                 return Err(error);
             }
-            if best.is_none() || priority < 3 {
-                best = Some(error);
+            // A weak opener may ask for a sibling or a credential. Continue with
+            // other handlers, retaining the strongest error if none opens.
+            let rank = (
+                priority,
+                !(error.password_requested || !error.stream_errors.is_empty()),
+            );
+            if best.as_ref().is_none_or(|(previous, _)| rank < *previous) {
+                best = Some((rank, error));
             }
         }
-        Err(best.unwrap_or_else(|| Error::message("No matching archive handler")))
+        Err(best
+            .map(|(_, error)| error)
+            .unwrap_or_else(|| Error::message("No matching archive handler")))
     }
 }
 fn signatures(handler: &Handler) -> Vec<&[u8]> {
@@ -570,6 +587,10 @@ impl Drop for Session {
     }
 }
 impl Session {
+    pub fn requested_header_password(&self) -> bool {
+        self.shared.password_requested()
+    }
+
     pub fn format(&self) -> &str {
         &self.format
     }

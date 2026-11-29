@@ -65,7 +65,7 @@ pub fn history_page(options: &LibraryOptions, query: &Query) -> Result<Page<Hist
 pub fn password_page(options: &LibraryOptions, query: &Query) -> Result<Page<PasswordSummary>> {
     let db = database(options, false)?;
     let mut statement = db.connection().prepare(
-        "SELECT id,source,pinned,disabled,success_count,failure_count,last_success_at,last_failure_at FROM passwords
+        "SELECT id,source,pinned,disabled,success_count,last_success_at FROM passwords
          WHERE (?1='' OR (?1='enabled' AND disabled=0) OR (?1='disabled' AND disabled=1) OR (?1='pinned' AND pinned=1))
          AND (?2='' OR instr(lower(source),lower(?2))>0 OR CAST(id AS TEXT)=?2)
          ORDER BY pinned DESC,success_count DESC,COALESCE(last_success_at,'') DESC,id ASC LIMIT ?3 OFFSET ?4"
@@ -86,9 +86,7 @@ pub fn password_page(options: &LibraryOptions, query: &Query) -> Result<Page<Pas
                     pinned: row.get(2)?,
                     disabled: row.get(3)?,
                     success_count: row.get(4)?,
-                    failure_count: row.get(5)?,
-                    last_success_at: row.get(6)?,
-                    last_failure_at: row.get(7)?,
+                    last_success_at: row.get(5)?,
                 })
             },
         )

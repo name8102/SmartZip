@@ -1,7 +1,7 @@
 //! SQLite persistence layer for SmartZip.
 
 pub mod file_extractions;
-pub mod known_files;
+pub mod known_archives;
 pub mod password;
 pub mod sample_hash;
 pub mod schema;

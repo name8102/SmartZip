@@ -8,7 +8,7 @@
 use smartzip_archive::{AdapterRegistration, BackendRouter, SevenZipBackend, SevenZipLocator};
 use smartzip_core::EncodingMode;
 use smartzip_db::{
-    file_extractions::FileExtractionRepository, known_files::KnownFileRepository,
+    file_extractions::FileExtractionRepository, known_archives::KnownArchiveRepository,
     password::PasswordRepository, task::TaskRepository, task_event::TaskEventRepository,
     SmartZipDb,
 };
@@ -126,7 +126,7 @@ async fn extract_records_task_events_and_file_row() {
         "an extracted row records where it landed"
     );
 
-    let memory = KnownFileRepository::new(db.connection());
+    let memory = KnownArchiveRepository::new(db.connection());
     let hit = memory
         .previous_success(
             root.sample_hash.as_deref().unwrap(),
@@ -185,13 +185,12 @@ async fn successful_password_is_recorded_on_file_row_and_known_files() {
     );
 
     // known_files remembers the password for reuse on the next run.
-    let known_repo = KnownFileRepository::new(db.connection());
+    let known_repo = KnownArchiveRepository::new(db.connection());
     let hash = unlocked.sample_hash.as_deref().unwrap();
     let size = unlocked.file_size.unwrap();
-    let known = known_repo.find(hash, size).unwrap().unwrap();
     assert_eq!(
-        known.password_id,
-        Some(password_id),
+        known_repo.password_ids(hash, size).unwrap(),
+        vec![password_id],
         "known_files caches the unlocking password for reuse"
     );
 }
@@ -366,7 +365,7 @@ async fn explicit_encoding_is_saved_for_future_known_file_reuse() {
         .find(|row| row.status == "extracted")
         .unwrap();
     assert!(row.encoding_corrected);
-    let known = KnownFileRepository::new(db.connection())
+    let known = KnownArchiveRepository::new(db.connection())
         .find(row.sample_hash.as_deref().unwrap(), row.file_size.unwrap())
         .unwrap()
         .unwrap();

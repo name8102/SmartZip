@@ -1,6 +1,6 @@
 # 后端精简与性能优化方案
 
-状态：本轮设计基线。实际契约见[任务、输出与历史](task-system.md)，测量和未完成项见[验收记录](../.trellis/tasks/11-29-backend-refactor/implement.md)。基线：`bdec034579645dc90490c15977b488d4116d86f9`。
+状态：历史设计基线。实际契约见[任务、输出与历史](task-system.md)，两轮实测见[重构验收](../.trellis/tasks/11-29-backend-refactor/implement.md)及[定向收尾](../.trellis/tasks/11-29-backend-followup/implement.md)。原始基线：`bdec034579645dc90490c15977b488d4116d86f9`。
 
 ## 1. 目标与范围
 

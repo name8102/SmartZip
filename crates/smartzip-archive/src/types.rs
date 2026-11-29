@@ -35,6 +35,8 @@ pub struct ArchiveListing {
     #[serde(default)]
     pub physical: smartzip_sevenzip::PhysicalArchive,
     pub format: Option<ArchiveFormat>,
+    #[serde(default)]
+    pub header_password_verified: bool,
     pub entries: Vec<ArchiveEntry>,
 }
 
@@ -83,10 +85,18 @@ pub struct MemberAttempt {
     pub verified: Vec<u32>,
     /// Native result codes for unsuccessful members; missing indices were not completed.
     pub failures: std::collections::BTreeMap<u32, i32>,
-    pub error: Option<String>,
+    pub error: Option<BackendFailure>,
     pub retry_password: bool,
     /// None means that this attempt did not inspect the byte stream.
     pub signature_hits: Option<std::collections::BTreeSet<u32>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackendFailure {
+    pub category: String,
+    pub detail: String,
+    pub hresult: i32,
+    pub stream_errors: Vec<smartzip_sevenzip::StreamError>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,6 +124,12 @@ pub enum EntryKind {
 pub struct NativeEntry {
     pub reference: EntryRef,
     pub kind: EntryKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link_target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unix_mode: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub modified: Option<u64>,
     pub encrypted: Option<bool>,
     pub method: Option<String>,
     pub crc: Option<u32>,

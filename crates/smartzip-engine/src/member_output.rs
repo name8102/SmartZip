@@ -16,7 +16,7 @@ pub(crate) fn usable(entry: &ArchiveEntry) -> Option<PathBuf> {
     if entry
         .native
         .as_ref()
-        .is_some_and(|n| !matches!(n.kind, EntryKind::File | EntryKind::Directory))
+        .is_some_and(|n| n.kind == EntryKind::Special)
     {
         return None;
     }
@@ -68,13 +68,17 @@ impl Names {
 
     fn key(&self, path: &Path) -> String {
         let name = path.to_string_lossy();
-        let mut value = if self.normalize {
+        let mut value = if self.normalize && !name.is_ascii() {
             name.nfc().collect()
         } else {
             name.into_owned()
         };
         if self.fold {
-            value = value.to_lowercase();
+            if value.is_ascii() {
+                value.make_ascii_lowercase();
+            } else {
+                value = value.to_lowercase();
+            }
         }
         value
     }
@@ -88,6 +92,9 @@ impl Names {
     }
 
     pub fn name(&self, name: &str, suffix: &str) -> String {
+        if !cfg!(windows) && suffix.is_empty() && name.len() <= self.max {
+            return name.to_owned();
+        }
         let mut clean = name.to_owned();
         if cfg!(windows) {
             clean = clean.replace(['<', '>', ':', '"', '/', '\\', '|', '?', '*'], "_");
@@ -135,6 +142,9 @@ impl Names {
     }
 
     pub fn directory(&mut self, path: &Path) -> PathBuf {
+        if let Some(mapped) = self.directories.get(path) {
+            return mapped.clone();
+        }
         let mut original = PathBuf::new();
         let mut target = PathBuf::new();
         for component in path.components() {
@@ -207,26 +217,6 @@ fn windows_reserved(name: &str) -> bool {
             })
 }
 
-/// Do not follow links within the archive-controlled part of the output path.
-pub(crate) fn directory(
-    root: &Path,
-    path: &Path,
-    create: impl Fn(&Path) -> io::Result<()>,
-) -> io::Result<()> {
-    let mut target = root.to_path_buf();
-    for component in path.components() {
-        target.push(component.as_os_str());
-        match create(&target) {
-            Ok(()) => {}
-            Err(error)
-                if error.kind() == io::ErrorKind::AlreadyExists
-                    && fs::symlink_metadata(&target)?.is_dir() => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
-}
-
 pub(crate) fn inspect(path: &Path) -> io::Result<Option<fs::Metadata>> {
     match fs::symlink_metadata(path) {
         Ok(metadata) => Ok(Some(metadata)),
@@ -235,10 +225,12 @@ pub(crate) fn inspect(path: &Path) -> io::Result<Option<fs::Metadata>> {
     }
 }
 
-pub(crate) fn already_present(path: &Path, entry: &ArchiveEntry, crc: bool) -> io::Result<bool> {
-    let Some(metadata) = inspect(path)? else {
-        return Ok(false);
-    };
+pub(crate) fn already_present(
+    path: &Path,
+    metadata: &fs::Metadata,
+    entry: &ArchiveEntry,
+    crc: bool,
+) -> io::Result<bool> {
     if !metadata.is_file() || entry.uncompressed_size != Some(metadata.len()) {
         return Ok(false);
     }
