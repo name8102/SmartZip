@@ -21,6 +21,7 @@ pub enum TaskStatus {
     Partial,
     Failed,
     Cancelled,
+    PendingDecision,
 }
 
 impl TaskStatus {
@@ -31,6 +32,7 @@ impl TaskStatus {
             Self::Partial => "partial",
             Self::Failed => "failed",
             Self::Cancelled => "cancelled",
+            Self::PendingDecision => "pending_decision",
         }
     }
 }
@@ -78,6 +80,9 @@ impl<'a> TaskRepository<'a> {
             r#"
             INSERT INTO tasks(id, kind, status, output_path, started_at)
             VALUES (?1, ?2, ?3, ?4, ?5)
+            ON CONFLICT(id) DO UPDATE SET status=excluded.status, started_at=excluded.started_at,
+                output_path=excluded.output_path, config_snapshot_json=NULL, queue_position=NULL
+            WHERE tasks.status='queued_gui' AND tasks.finished_at IS NULL
             "#,
             params![
                 new_task.id,

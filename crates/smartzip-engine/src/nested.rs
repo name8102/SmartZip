@@ -1,133 +1,29 @@
-//! Nested candidate discovery, carve, recycle, volume helpers.
-
-use smartzip_core::{ArchiveFormat, TaskId};
-use smartzip_scanner::{EmbeddedArchiveFinding, EmbeddedScanner};
+//! Shared archive identity and simple filename handling.
+use smartzip_core::{ArchiveFormat, ArchiveInput};
 use std::path::{Path, PathBuf};
 
-use crate::name_score;
-use crate::policy::{finding_meets_min_size, is_business_container};
-use crate::types::{ArchiveRecycleHandler, CandidateSource, ExtractionCandidate};
-
-pub(crate) fn record_skip(
-    history: Option<&dyn crate::history::TaskHistoryRecorder>,
-    task_id: &TaskId,
-    candidate: &ExtractionCandidate,
-    reason: &str,
-) {
-    if let Some(recorder) = history {
-        recorder.record_file_extraction(
-            task_id,
-            crate::history::FileExtractionRow::skipped(
-                &candidate.path,
-                candidate.embedded_offset,
-                reason,
-            ),
-        );
-    }
-}
+use crate::ExtractionCandidate;
 
 pub(crate) fn archive_output_name(path: &Path) -> PathBuf {
-    PathBuf::from(archive_stem(path))
-}
-
-pub(crate) fn archive_stem(path: &Path) -> std::ffi::OsString {
-    std::ffi::OsString::from(name_score::archive_display_stem(path))
-}
-
-pub(crate) fn candidate_key(candidate: &ExtractionCandidate) -> (PathBuf, u64, CandidateSource) {
-    (
-        candidate.path.clone(),
-        candidate.embedded_offset.unwrap_or(0),
-        candidate.source.clone(),
-    )
-}
-
-pub(crate) fn root_embedded_candidates(
-    root: &ExtractionCandidate,
-    findings: &[EmbeddedArchiveFinding],
-) -> Vec<ExtractionCandidate> {
-    if root.source != CandidateSource::RootInput
-        || root.embedded_offset.is_some()
-        || (findings.len() == 1 && findings[0].offset == 0)
-    {
-        return Vec::new();
-    }
-
-    findings
-        .iter()
-        .enumerate()
-        .map(|(index, finding)| {
-            let mut relative_path = root.relative_path.clone();
-            let base_name = relative_path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy();
-            if findings.len() > 1 {
-                relative_path.set_file_name(format!("{base_name}-{}", index + 1));
-            }
-            ExtractionCandidate {
-                path: root.path.clone(),
-                relative_path,
-                depth: root.depth,
-                source: CandidateSource::EmbeddedFinding,
-                detected_format: Some(finding.format.clone()),
-                embedded_offset: Some(finding.offset),
-                embedded_size: finding.size,
-            }
-        })
-        .collect()
-}
-
-pub(crate) fn output_dir_for_candidate(base: &Path, candidate: &ExtractionCandidate) -> PathBuf {
-    match candidate.source {
-        CandidateSource::RootInput => base.join(&candidate.relative_path),
-        CandidateSource::EmbeddedFinding if candidate.depth == 0 => {
-            base.join(&candidate.relative_path)
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let lower = name.to_ascii_lowercase();
+    for suffix in [
+        ".tar.gz", ".tar.bz2", ".tar.xz", ".tar.zst", ".7z.001", ".zip.001",
+    ] {
+        if lower.ends_with(suffix) && name.len() > suffix.len() {
+            return PathBuf::from(&name[..name.len() - suffix.len()]);
         }
-        CandidateSource::ExtractedFile | CandidateSource::EmbeddedFinding => candidate
-            .path
-            .parent()
-            .unwrap_or(base)
-            .join(archive_output_name(&candidate.path)),
     }
+    path.file_stem()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(std::ffi::OsStr::new("archive"))
+        .into()
 }
 
-pub(crate) fn recyclable_nested_archive_path(
-    candidate: &ExtractionCandidate,
-    managed_output_root: &Path,
-) -> Option<PathBuf> {
-    if candidate.source != CandidateSource::ExtractedFile
-        || candidate.embedded_offset.is_some_and(|offset| offset > 0)
-    {
-        return None;
-    }
-
-    let metadata = std::fs::symlink_metadata(&candidate.path).ok()?;
-    if !metadata.file_type().is_file() {
-        return None;
-    }
-
-    let canonical_output_root = managed_output_root.canonicalize().ok()?;
-    let canonical_path = candidate.path.canonicalize().ok()?;
-    canonical_path
-        .starts_with(&canonical_output_root)
-        .then_some(candidate.path.clone())
-}
-
-pub(crate) async fn recycle_archive(
-    archive_recycler: ArchiveRecycleHandler,
-    path: PathBuf,
-) -> std::io::Result<()> {
-    tokio::task::spawn_blocking(move || archive_recycler(path))
-        .await
-        .map_err(std::io::Error::other)?
-}
-
-pub(crate) fn archive_input(candidate: &ExtractionCandidate) -> smartzip_core::ArchiveInput {
+pub(crate) fn archive_input(candidate: &ExtractionCandidate) -> ArchiveInput {
     let offset = candidate.embedded_offset.unwrap_or(0);
     let length = candidate.embedded_size.or_else(|| {
-        (candidate.detected_format == Some(ArchiveFormat::Zip)
-            && (offset > 0 || candidate.source == CandidateSource::EmbeddedFinding))
+        (offset > 0 && candidate.detected_format == Some(ArchiveFormat::Zip))
             .then(|| {
                 crate::embedded_zip::detect_zip_end(&candidate.path, offset)
                     .ok()
@@ -136,266 +32,13 @@ pub(crate) fn archive_input(candidate: &ExtractionCandidate) -> smartzip_core::A
             .flatten()
             .map(|end| end - offset)
     });
-    smartzip_core::ArchiveInput {
+    ArchiveInput {
         path: candidate.path.clone(),
         offset,
         length,
         volumes: Default::default(),
     }
 }
-
-pub(crate) fn output_relative_path_for(base: &Path, output_dir: &Path) -> PathBuf {
-    output_dir
-        .strip_prefix(base)
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| {
-            output_dir
-                .file_name()
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from("archive"))
-        })
-}
-
-#[derive(Clone, Copy)]
-struct NestedDiscoveryPolicy<'a> {
-    cancellation: &'a tokio_util::sync::CancellationToken,
-    embedded: &'a smartzip_core::EmbeddedScanPolicy,
-    nested_embedded_enabled: bool,
-    scan_unrecognized: bool,
-}
-
-pub(crate) fn discover_nested_candidates(
-    scanner: &EmbeddedScanner,
-    root: &Path,
-    depth: usize,
-    prefix: &Path,
-    policy: &smartzip_core::EmbeddedScanPolicy,
-    nested_embedded_enabled: bool,
-    scan_unrecognized: bool,
-    cancellation: &tokio_util::sync::CancellationToken,
-) -> Vec<ExtractionCandidate> {
-    let policy = NestedDiscoveryPolicy {
-        cancellation,
-        embedded: policy,
-        nested_embedded_enabled,
-        scan_unrecognized,
-    };
-    // Links are archive contents, not additional archives to follow outside output.
-    if root.is_symlink() {
-        return Vec::new();
-    }
-    // Preserve the collapsed single-output contract: header/extension only.
-    if root.is_file() {
-        return classify_nested_file(
-            None,
-            root,
-            prefix.join(archive_stem(root)),
-            depth,
-            None,
-            &policy,
-        );
-    }
-    let mut candidates = Vec::new();
-    for entry in walkdir::WalkDir::new(root)
-        .follow_links(false)
-        .min_depth(1)
-        .into_iter()
-        .filter_map(|entry| entry.ok())
-    {
-        if cancellation.is_cancelled() {
-            break;
-        }
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        let path = entry.path();
-        let mut relative_path = prefix.join(path.strip_prefix(root).unwrap_or(path));
-        relative_path.set_file_name(archive_stem(path));
-        candidates.extend(classify_nested_file(
-            Some(scanner),
-            path,
-            relative_path,
-            depth,
-            None,
-            &policy,
-        ));
-    }
-    candidates
-}
-
-pub(crate) fn discover_nested_candidates_from_inventory(
-    scanner: &EmbeddedScanner,
-    root: &Path,
-    files: &[crate::budget::InventoryFile],
-    depth: usize,
-    prefix: &Path,
-    policy: &smartzip_core::EmbeddedScanPolicy,
-    nested_embedded_enabled: bool,
-    scan_unrecognized: bool,
-    cancellation: &tokio_util::sync::CancellationToken,
-) -> Vec<ExtractionCandidate> {
-    let policy = NestedDiscoveryPolicy {
-        cancellation,
-        embedded: policy,
-        nested_embedded_enabled,
-        scan_unrecognized,
-    };
-    let mut candidates = Vec::new();
-    for file in files {
-        if cancellation.is_cancelled() {
-            break;
-        }
-        let path = if file.relative_path.as_os_str().is_empty() {
-            root.to_path_buf()
-        } else {
-            root.join(&file.relative_path)
-        };
-        let mut relative_path = if file.relative_path.as_os_str().is_empty() {
-            prefix.join(archive_stem(&path))
-        } else {
-            prefix.join(&file.relative_path)
-        };
-        relative_path.set_file_name(archive_stem(&path));
-        candidates.extend(classify_nested_file(
-            (!file.relative_path.as_os_str().is_empty()).then_some(scanner),
-            &path,
-            relative_path,
-            depth,
-            Some(file.size),
-            &policy,
-        ));
-    }
-    candidates
-}
-
-fn classify_nested_file(
-    scanner: Option<&EmbeddedScanner>,
-    path: &Path,
-    relative_path: PathBuf,
-    depth: usize,
-    known_size: Option<u64>,
-    discovery: &NestedDiscoveryPolicy<'_>,
-) -> Vec<ExtractionCandidate> {
-    let NestedDiscoveryPolicy {
-        embedded: policy,
-        nested_embedded_enabled,
-        scan_unrecognized,
-        cancellation,
-    } = *discovery;
-    let path = path.to_path_buf();
-    let detected_format = format_from_extension(&path);
-    let mut candidates = Vec::new();
-    let unrecognized_size = (scan_unrecognized && detected_format.is_none())
-        .then(|| {
-            known_size.or_else(|| std::fs::metadata(&path).ok().map(|metadata| metadata.len()))
-        })
-        .flatten();
-    let scan_unrecognized_header = scan_unrecognized
-        && unrecognized_size.is_some_and(|size| size >= policy.min_finding_size_bytes);
-    let header_result = (nested_embedded_enabled
-        && (detected_format.is_some() || scan_unrecognized_header))
-        .then(|| crate::detect::probe_file_header(&path).ok().flatten())
-        .flatten();
-    if let Some((fmt, offset)) = header_result {
-        if is_business_container(&path) {
-            return candidates;
-        }
-        candidates.push(ExtractionCandidate {
-            path: path.clone(),
-            relative_path,
-            depth,
-            source: CandidateSource::ExtractedFile,
-            detected_format: Some(fmt),
-            embedded_offset: if offset > 0 { Some(offset) } else { None },
-            embedded_size: None,
-        });
-        return candidates;
-    }
-
-    if detected_format.is_some() {
-        if is_business_container(&path) {
-            return candidates;
-        }
-        candidates.push(ExtractionCandidate {
-            path: path.clone(),
-            relative_path,
-            depth,
-            source: CandidateSource::ExtractedFile,
-            detected_format,
-            embedded_offset: None,
-            embedded_size: None,
-        });
-        return candidates;
-    }
-
-    let Some(scanner) = scanner else {
-        return candidates;
-    };
-    if !nested_embedded_enabled || !scan_unrecognized {
-        return candidates;
-    }
-    let file_size = unrecognized_size.unwrap_or(0);
-    if file_size < policy.min_finding_size_bytes {
-        return candidates;
-    }
-    if policy
-        .inner_scan_max_bytes
-        .is_some_and(|max_bytes| file_size > max_bytes)
-    {
-        return candidates;
-    }
-    let findings: Vec<_> = scanner
-        .scan_path_cancellable(&path, &|| cancellation.is_cancelled())
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|finding| finding_meets_min_size(finding, policy))
-        .collect();
-    if findings.is_empty() {
-        return candidates;
-    }
-    if matches!(
-        policy.mode,
-        smartzip_core::EmbeddedScanMode::Auto
-            | smartzip_core::EmbeddedScanMode::Ask
-            | smartzip_core::EmbeddedScanMode::Aggressive
-            | smartzip_core::EmbeddedScanMode::All
-    ) {
-        for finding in findings {
-            candidates.push(ExtractionCandidate {
-                path: path.clone(),
-                relative_path: relative_path.clone(),
-                depth,
-                source: CandidateSource::EmbeddedFinding,
-                detected_format: Some(finding.format),
-                embedded_offset: Some(finding.offset),
-                embedded_size: finding.size,
-            });
-        }
-        return candidates;
-    }
-
-    let decision = crate::embedded::select_embedded_action(file_size, &findings, policy, false);
-    if let Some(idx) = decision.selected_index {
-        let finding = &findings[idx];
-        if matches!(
-            decision.action,
-            smartzip_core::DetectionAction::ExtractDirect
-                | smartzip_core::DetectionAction::CarveAndExtract
-        ) {
-            candidates.push(ExtractionCandidate {
-                path: path.clone(),
-                relative_path: relative_path.clone(),
-                depth,
-                source: CandidateSource::EmbeddedFinding,
-                detected_format: Some(finding.format.clone()),
-                embedded_offset: Some(finding.offset),
-                embedded_size: finding.size,
-            });
-        }
-    }
-    candidates
-}
-
 pub fn format_from_extension(path: impl AsRef<std::path::Path>) -> Option<ArchiveFormat> {
     let extension = path
         .as_ref()
@@ -418,25 +61,5 @@ pub fn format_from_extension(path: impl AsRef<std::path::Path>) -> Option<Archiv
         "lz4" => Some(ArchiveFormat::Lz4),
         "lzma" => Some(ArchiveFormat::Lzma),
         _ => None,
-    }
-}
-
-#[cfg(test)]
-mod input_tests {
-    use super::*;
-
-    #[test]
-    fn native_embedded_input_carries_a_range_without_creating_staging_files() {
-        let source = tempfile::tempdir().unwrap();
-        let path = source.path().join("carrier.bin");
-        std::fs::write(&path, b"prefixPAYLOADsuffix").unwrap();
-        let mut candidate = ExtractionCandidate::root(path.clone());
-        candidate.embedded_offset = Some(6);
-        candidate.embedded_size = Some(7);
-        let input = archive_input(&candidate);
-        assert_eq!(input.path, path);
-        assert_eq!((input.offset, input.length), (6, Some(7)));
-        assert!(input.volumes.is_empty());
-        assert_eq!(std::fs::read_dir(source.path()).unwrap().count(), 1);
     }
 }

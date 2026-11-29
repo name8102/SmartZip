@@ -187,7 +187,7 @@ fn history_and_known_files_are_independent_and_read_only_really_stays_read_only(
             .unwrap()
     };
     assert_eq!(count("tasks"), 0);
-    assert_eq!(count("known_files"), 1);
+    assert_eq!(count("known_archives"), 1);
     drop(db);
     let before = fs::read(w.path("db.sqlite")).unwrap();
     w.run(
@@ -201,7 +201,7 @@ fn history_and_known_files_are_independent_and_read_only_really_stays_read_only(
             "--set",
             "state.mode='read-only'",
         ],
-        0,
+        3,
     );
     assert_eq!(fs::read(w.path("db.sqlite")).unwrap(), before);
     w.run(
@@ -229,7 +229,7 @@ fn history_and_known_files_are_independent_and_read_only_really_stays_read_only(
     assert_eq!(
         db.connection()
             .query_row(
-                "SELECT COUNT(*) FROM file_extractions WHERE node_id IS NOT NULL",
+                "SELECT COUNT(*) FROM archive_results WHERE status='extracted'",
                 [],
                 |r| r.get::<_, i64>(0),
             )
@@ -238,7 +238,7 @@ fn history_and_known_files_are_independent_and_read_only_really_stays_read_only(
     );
     assert_eq!(
         db.connection()
-            .query_row("SELECT COUNT(*) FROM known_files", [], |r| r
+            .query_row("SELECT COUNT(*) FROM known_archives", [], |r| r
                 .get::<_, i64>(0))
             .unwrap(),
         1

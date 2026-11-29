@@ -1,15 +1,4 @@
-//! Persistence for the `file_extractions` history table (v3).
-//!
-//! One row = **one extraction action**, not one file. The root input, each
-//! nested archive, each carved embedded archive, and each skipped input all
-//! get their own append-only row. This is the file-grain replacement for the
-//! v2 `encoding_detections` / `embedded_archive_detections` tables: encoding
-//! collapses into the `encoding` / `encoding_corrected` columns and carved
-//! archives are ordinary rows disambiguated by `offset`.
-//!
-//! The table is write-once — there is no update path. Deduplication queries successful actions in this same history.
-//! Password and encoding hints live in `known_files`. Callers treat repo errors as
-//! non-fatal (see the engine's best-effort recorder).
+//! Query compact logical archive results. Long-term duplicate memory lives in known_archives.
 
 use crate::Result;
 use rusqlite::{params, Connection};
@@ -32,6 +21,7 @@ pub struct NewFileExtraction<'a> {
     pub encoding_corrected: bool,
     pub damaged_volumes_json: Option<&'a str>,
     pub test_report_json: Option<&'a str>,
+    pub details_json: Option<&'a str>,
     pub created_at: &'a str,
 }
 
@@ -53,6 +43,7 @@ pub struct FileExtractionRecord {
     pub encoding_corrected: bool,
     pub damaged_volumes_json: Option<String>,
     pub test_report_json: Option<String>,
+    pub details_json: Option<String>,
     pub created_at: String,
 }
 
@@ -65,27 +56,15 @@ impl<'a> FileExtractionRepository<'a> {
         Self { conn }
     }
 
-    /// Whether this identity has a successful extraction in the existing history.
-    /// Listing/testing and the location or existence of outputs do not count.
-    pub fn was_extracted(&self, hash: &str, size: i64) -> Result<bool> {
-        Ok(self.conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM file_extractions f JOIN tasks t ON t.id = f.task_id
-             WHERE f.sample_hash = ?1 AND f.file_size = ?2
-             AND f.status = 'extracted' AND t.kind = 'extract')",
-            params![hash, size],
-            |row| row.get(0),
-        )?)
-    }
-
     /// Append one extraction action. No update path exists by design.
     pub fn insert(&self, row: NewFileExtraction<'_>) -> Result<i64> {
         self.conn.execute(
             r#"
-            INSERT INTO file_extractions(
+            INSERT INTO archive_results(
                 task_id, input_path, sample_hash, file_size, offset, output_path,
                 has_password, password_id, status, reason, encoding,
-                encoding_corrected, damaged_volumes_json, created_at, test_report_json
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                encoding_corrected, damaged_volumes_json, created_at, test_report_json, details_json
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
             "#,
             params![
                 row.task_id,
@@ -103,6 +82,7 @@ impl<'a> FileExtractionRepository<'a> {
                 row.damaged_volumes_json,
                 row.created_at,
                 row.test_report_json,
+                row.details_json,
             ],
         )?;
         Ok(self.conn.last_insert_rowid())
@@ -114,8 +94,8 @@ impl<'a> FileExtractionRepository<'a> {
             r#"
             SELECT id, task_id, input_path, sample_hash, file_size, offset,
                    output_path, has_password, password_id, status, reason,
-                   encoding, encoding_corrected, damaged_volumes_json, created_at, test_report_json
-            FROM file_extractions
+                   encoding, encoding_corrected, damaged_volumes_json, created_at, test_report_json, details_json
+            FROM archive_results
             WHERE task_id = ?1
             ORDER BY id ASC
             "#,
@@ -129,8 +109,8 @@ impl<'a> FileExtractionRepository<'a> {
             r#"
             SELECT id, task_id, input_path, sample_hash, file_size, offset,
                    output_path, has_password, password_id, status, reason,
-                   encoding, encoding_corrected, damaged_volumes_json, created_at, test_report_json
-            FROM file_extractions
+                   encoding, encoding_corrected, damaged_volumes_json, created_at, test_report_json, details_json
+            FROM archive_results
             ORDER BY id DESC
             LIMIT ?1
             "#,
@@ -144,8 +124,8 @@ impl<'a> FileExtractionRepository<'a> {
             r#"
             SELECT id, task_id, input_path, sample_hash, file_size, offset,
                    output_path, has_password, password_id, status, reason,
-                   encoding, encoding_corrected, damaged_volumes_json, created_at, test_report_json
-            FROM file_extractions
+                   encoding, encoding_corrected, damaged_volumes_json, created_at, test_report_json, details_json
+            FROM archive_results
             WHERE status = ?1
             ORDER BY id DESC
             LIMIT ?2
@@ -160,8 +140,8 @@ impl<'a> FileExtractionRepository<'a> {
             r#"
             SELECT id, task_id, input_path, sample_hash, file_size, offset,
                    output_path, has_password, password_id, status, reason,
-                   encoding, encoding_corrected, damaged_volumes_json, created_at, test_report_json
-            FROM file_extractions
+                   encoding, encoding_corrected, damaged_volumes_json, created_at, test_report_json, details_json
+            FROM archive_results
             WHERE reason = ?1
             ORDER BY id DESC
             LIMIT ?2
@@ -181,8 +161,8 @@ impl<'a> FileExtractionRepository<'a> {
             r#"
             SELECT id, task_id, input_path, sample_hash, file_size, offset,
                    output_path, has_password, password_id, status, reason,
-                   encoding, encoding_corrected, damaged_volumes_json, created_at, test_report_json
-            FROM file_extractions
+                   encoding, encoding_corrected, damaged_volumes_json, created_at, test_report_json, details_json
+            FROM archive_results
             WHERE status = ?1 AND reason = ?2
             ORDER BY id DESC
             LIMIT ?3
@@ -216,6 +196,7 @@ fn map_record(row: &rusqlite::Row<'_>) -> rusqlite::Result<FileExtractionRecord>
         encoding_corrected: row.get::<_, i64>(12)? != 0,
         damaged_volumes_json: row.get(13)?,
         test_report_json: row.get(15)?,
+        details_json: row.get(16)?,
         created_at: row.get(14)?,
     })
 }
@@ -253,50 +234,9 @@ mod tests {
             encoding_corrected: false,
             damaged_volumes_json: None,
             test_report_json: None,
+            details_json: None,
             created_at: "2026-07-02T00:00:01Z",
         }
-    }
-
-    #[test]
-    fn reuse_uses_only_successful_extraction_history_without_output_checks() {
-        let db = SmartZipDb::in_memory().unwrap();
-        seed_task(&db, "extract");
-        TaskRepository::new(db.connection())
-            .insert(NewTask {
-                id: "list",
-                kind: "list",
-                output_path: None,
-                started_at: "2026-07-02T00:00:00Z",
-            })
-            .unwrap();
-        let repo = FileExtractionRepository::new(db.connection());
-        for (task, status) in [
-            ("list", "extracted"),
-            ("extract", "failed"),
-            ("extract", "skipped"),
-        ] {
-            repo.insert(NewFileExtraction {
-                sample_hash: Some("h"),
-                file_size: Some(42),
-                ..base(task, "/a.zip", status)
-            })
-            .unwrap();
-        }
-        assert!(!repo.was_extracted("h", 42).unwrap());
-        repo.insert(NewFileExtraction {
-            sample_hash: Some("h"),
-            file_size: Some(42),
-            output_path: Some("/missing/moved-output"),
-            ..base("extract", "/a.zip", "extracted")
-        })
-        .unwrap();
-        assert!(repo.was_extracted("h", 42).unwrap());
-        assert!(!repo.was_extracted("other", 42).unwrap());
-        assert!(!repo.was_extracted("h", 43).unwrap());
-        db.connection()
-            .execute("DELETE FROM tasks WHERE id = 'extract'", [])
-            .unwrap();
-        assert!(!repo.was_extracted("h", 42).unwrap());
     }
 
     #[test]

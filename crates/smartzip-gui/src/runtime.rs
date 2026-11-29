@@ -1,6 +1,4 @@
 //! Archive workers own their runtime and database; only messages cross the UI boundary.
-#[path = "runtime/recovery.rs"]
-mod recovery;
 use async_trait::async_trait;
 use smartzip_core::{TaskEvent, TaskEventKind};
 use smartzip_engine::{
@@ -10,9 +8,9 @@ use smartzip_engine::{
     SmartZipEngine,
 };
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::VecDeque,
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock, Weak},
+    sync::{Arc, Mutex},
 };
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
@@ -23,12 +21,10 @@ pub enum TaskOperation {
     Detect,
     List,
     Test,
-    Recover,
 }
 #[derive(Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct TaskSettings {
-    pub recovery_task_id: Option<String>,
     pub queued_task_id: Option<String>,
     pub force: bool,
     pub output: Option<PathBuf>,
@@ -48,6 +44,10 @@ pub struct JobRequest {
     pub resolved: Option<smartzip_config::ResolvedConfig>,
 }
 pub enum InteractionRequest {
+    Duplicate {
+        duplicate: smartzip_engine::DuplicateArchive,
+        respond: oneshot::Sender<smartzip_engine::DuplicateChoice>,
+    },
     Password {
         path: PathBuf,
         respond: oneshot::Sender<Option<String>>,
@@ -71,6 +71,7 @@ pub enum InteractionRequest {
 impl InteractionRequest {
     pub fn is_closed(&self) -> bool {
         match self {
+            Self::Duplicate { respond, .. } => respond.is_closed(),
             Self::Password { respond, .. } => respond.is_closed(),
             Self::Output { respond, .. } => respond.is_closed(),
             Self::Embedded { respond, .. } => respond.is_closed(),
@@ -103,6 +104,26 @@ impl JobDetail {
                 lines
             }
             Self::Test(result) => integrity_report(&result.files),
+            Self::Extract(result) => result
+                .duplicates
+                .iter()
+                .map(|duplicate| {
+                    format!(
+                        "{} · {} · 上次成功：{} · 输出：{}",
+                        if duplicate.pending {
+                            "待决定"
+                        } else {
+                            "历史跳过"
+                        },
+                        duplicate.path.display(),
+                        duplicate.last_success_at,
+                        duplicate
+                            .output
+                            .as_deref()
+                            .map_or_else(|| "未知".into(), |path| path.display().to_string())
+                    )
+                })
+                .collect(),
             _ => Vec::new(),
         }
     }
@@ -126,6 +147,7 @@ fn status_from_exit_code(code: i32) -> String {
         0 => "completed",
         2 => "partial",
         130 => "cancelled",
+        3 => "pending_decision",
         _ => "failed",
     }
     .into()
@@ -209,7 +231,7 @@ impl Mailbox {
     }
 }
 pub struct JobHandle {
-    pub roots: Arc<smartzip_engine::root_management::RootManagement>,
+    pub roots: Arc<smartzip_engine::task_manager::TaskManager>,
     mailbox: Mailbox,
     cancellation: CancellationToken,
     root_revision: u64,
@@ -217,7 +239,7 @@ pub struct JobHandle {
 impl JobHandle {
     pub fn snapshot_if_changed(
         &mut self,
-    ) -> Option<Vec<smartzip_engine::root_management::FileTaskSnapshot>> {
+    ) -> Option<Vec<smartzip_engine::task_manager::FileTaskSnapshot>> {
         let revision = self.roots.revision();
         if self.root_revision == revision {
             return None;
@@ -251,7 +273,7 @@ pub fn spawn_job_at(request: JobRequest, queue_position: i64) -> Result<JobHandl
     }
     let mailbox = Mailbox::default();
     let cancellation = CancellationToken::new();
-    let roots = Arc::new(smartzip_engine::root_management::RootManagement::default());
+    let roots = Arc::new(smartzip_engine::task_manager::TaskManager::default());
     let worker_roots = roots.clone();
     let worker_mailbox = mailbox.clone();
     let worker_token = cancellation.clone();
@@ -471,58 +493,27 @@ fn open_database(
     Ok(Some(db))
 }
 
-fn shared_state_store(
-    path: &Path,
-) -> Result<Arc<smartzip_engine::execution_runtime::ExecutionCoordinator>, Box<dyn std::error::Error>>
-{
-    static STORES: OnceLock<
-        Mutex<HashMap<PathBuf, Weak<smartzip_engine::execution_runtime::ExecutionCoordinator>>>,
-    > = OnceLock::new();
-    let stores = STORES.get_or_init(|| Mutex::new(HashMap::new()));
-    let mut stores = stores.lock().unwrap();
-    if let Some(store) = stores.get(path).and_then(Weak::upgrade) {
-        return Ok(store);
-    }
-    let store = Arc::new(smartzip_engine::state_store::StateStore::start(path)?);
-    let execution =
-        Arc::new(smartzip_engine::execution_runtime::ExecutionCoordinator::for_host(store)?);
-    stores.insert(path.to_path_buf(), Arc::downgrade(&execution));
-    Ok(execution)
-}
 async fn run_job(
     request: JobRequest,
-    queue_position: i64,
+    _queue_position: i64,
     mailbox: Mailbox,
     cancellation: CancellationToken,
-    roots: Arc<smartzip_engine::root_management::RootManagement>,
+    roots: Arc<smartzip_engine::task_manager::TaskManager>,
 ) -> Result<JobOutcome, String> {
-    run_job_inner(request, queue_position, mailbox, cancellation, roots)
+    run_job_inner(request, mailbox, cancellation, roots)
         .await
         .map_err(|e| e.to_string())
 }
 async fn run_job_inner(
     request: JobRequest,
-    queue_position: i64,
     mailbox: Mailbox,
     cancellation: CancellationToken,
-    roots: Arc<smartzip_engine::root_management::RootManagement>,
+    roots: Arc<smartzip_engine::task_manager::TaskManager>,
 ) -> Result<JobOutcome, Box<dyn std::error::Error>> {
-    if request.operation == TaskOperation::Recover {
-        return recovery::run(request, mailbox, cancellation, roots).await;
-    }
-    use smartzip_config::StateMode;
     use smartzip_engine::history::TaskHistoryRecorder;
     let policy = load_policy(&request)?;
     let c = policy.values();
     let db = open_database(&policy)?;
-    let execution_store = if c.state.mode == StateMode::ReadWrite && c.state.history {
-        db.as_ref()
-            .and_then(smartzip_db::SmartZipDb::db_path)
-            .map(shared_state_store)
-            .transpose()?
-    } else {
-        None
-    };
     let services = policy.services(db.as_ref().map(smartzip_db::SmartZipDb::connection));
     let passwords = &services.passwords;
     let stores = services.stores();
@@ -534,7 +525,7 @@ async fn run_job_inner(
     warnings.extend(backend.warnings().iter().cloned());
     let engine = SmartZipEngine::default()
         .with_cancellation_token(cancellation.clone())
-        .with_root_management(roots.clone())
+        .with_task_manager(roots.clone())
         .with_source_recycling(request.settings.delete_source)
         .with_run_policy(policy.clone());
     let prompts = Prompter {
@@ -579,14 +570,6 @@ async fn run_job_inner(
                         .expect("absolute input path has a parent")
                         .to_path_buf()
                 });
-            let groups = smartzip_engine::root_inputs::group_root_inputs(
-                &inputs,
-                c.extraction.volumes.auto_discover,
-            );
-            let inputs: Vec<_> = groups
-                .iter()
-                .flat_map(|group| group.inputs.iter().cloned())
-                .collect();
             let workflow_request = smartzip_engine::ExtractWorkflowRequest {
                 inputs: inputs.clone(),
                 output_dir: output_dir.clone(),
@@ -597,7 +580,6 @@ async fn run_job_inner(
                 layout_policy: smartzip_engine::layout::OutputLayoutPolicy::Conservative,
                 single_root_name_policy: smartzip_engine::layout::SingleRootNamePolicy::Auto,
                 embedded_scan_mode: smartzip_core::EmbeddedScanMode::Auto,
-                dominant_min_ratio: c.extraction.embedded.dominant_min_ratio,
                 force: request.settings.force,
                 limits: c.limits.clone(),
             };
@@ -605,13 +587,6 @@ async fn run_job_inner(
                 smartzip_engine::PreparedExtractTask::new(policy.clone(), workflow_request)?;
             if let Some(id) = &request.settings.queued_task_id {
                 prepared = prepared.with_task_id(smartzip_core::TaskId::from_stored(id.clone()));
-            }
-            prepared.configure_groups(&roots, groups)?;
-            let task_id = prepared.identity().task_id.clone();
-            if let Some(execution) = &execution_store {
-                execution
-                    .submit(prepared.submission(queue_position)?)
-                    .await?;
             }
             let current_work = prepared.run(
                 engine,
@@ -622,41 +597,15 @@ async fn run_job_inner(
                     output: Some(&prompts),
                     embedded: Some(&prompts),
                     encoding: Some(&prompts),
+                    duplicate: interactive
+                        .then_some(&prompts as &dyn smartzip_engine::InteractiveDuplicatePrompter),
                 },
                 smartzip_engine::ExtractObserver {
                     listener: listener.clone(),
                     history: None,
-                    execution: execution_store
-                        .as_deref()
-                        .map(|execution| execution as &dyn smartzip_engine::ExecutionControl),
                 },
             );
-            let result = current_work.await;
-            let result = match result {
-                Ok(result) => {
-                    if let Some(execution) = &execution_store {
-                        execution.release_task(&task_id);
-                    }
-                    result
-                }
-                Err(error) => {
-                    if let Some(execution) = &execution_store {
-                        let cancelled = matches!(error, smartzip_core::SmartZipError::Cancelled);
-                        execution
-                            .stop_task(
-                                &task_id,
-                                if cancelled { "cancelled" } else { "failed" },
-                                if cancelled {
-                                    "cancelled"
-                                } else {
-                                    "workflow_failed"
-                                },
-                            )
-                            .await?;
-                    }
-                    return Err(error.into());
-                }
-            };
+            let result = current_work.await?;
             warnings.extend(result.events.iter().filter_map(|event| match &event.kind {
                 TaskEventKind::Warning { message } => Some(message.clone()),
                 _ => None,
@@ -732,7 +681,6 @@ async fn run_job_inner(
                 JobDetail::Test(Box::new(result)),
             )
         }
-        TaskOperation::Recover => unreachable!("recovery is dispatched before new work"),
     };
     Ok(JobOutcome {
         status,
@@ -927,131 +875,22 @@ mod tests {
             smartzip_config::PasswordMode::Off;
         assert!(load_policy(&disabled).is_err());
     }
-    #[tokio::test]
-    async fn recovery_prompts_from_saved_policy_when_new_task_disables_interaction() {
-        let temp = tempfile::tempdir().unwrap();
-        let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures");
-        let encrypted = temp.path().join("recover.zip");
-        let current = temp.path().join("current.zip");
-        std::fs::copy(fixtures.join("pass_cn.zip"), &encrypted).unwrap();
-        std::fs::copy(fixtures.join("enc_utf8.zip"), &current).unwrap();
-        let db_path = temp.path().join("state.db");
-        let mut resolved = smartzip_config::ResolvedConfig::load(None).unwrap();
-        resolved.values.state.database = Some(db_path.clone());
-        resolved.values.extraction.recursion.enabled = false;
-        resolved.values.extraction.embedded.root = smartzip_config::RootScan::Off;
-        resolved.values.extraction.embedded.nested = smartzip_config::NestedScan::Off;
-        resolved.values.passwords.sources = vec![
-            smartzip_config::PasswordSource::Manual,
-            smartzip_config::PasswordSource::Empty,
-        ];
-        resolved.values.passwords.save_success = false;
-        resolved.values.passwords.record_statistics = false;
-        let prepared = smartzip_engine::PreparedExtractTask::new(
-            CompiledRunPolicy::compile(resolved.clone()).unwrap(),
-            smartzip_engine::ExtractWorkflowRequest {
-                inputs: vec![encrypted.clone()],
-                output_dir: temp.path().join("recovered-output"),
-                recursion_limit: Some(0),
-                encoding_mode: smartzip_core::EncodingMode::Auto,
-                scanner: Default::default(),
-                password_candidates: Default::default(),
-                layout_policy: Default::default(),
-                single_root_name_policy: Default::default(),
-                embedded_scan_mode: smartzip_core::EmbeddedScanMode::Ignore,
-                dominant_min_ratio: 0.7,
-                force: false,
-                limits: Default::default(),
-            },
-        )
-        .unwrap();
-        let recovered_id = prepared.identity().task_id.to_string();
-        {
-            let store = smartzip_engine::state_store::StateStore::start(&db_path).unwrap();
-            store.submit(prepared.submission(0).unwrap()).await.unwrap();
-        }
-        resolved.values.interaction.mode = smartzip_config::InteractionMode::Never;
-        run_job_inner(
-            JobRequest {
-                operation: TaskOperation::Extract,
-                paths: vec![current],
-                resolved: Some(resolved.clone()),
-                settings: TaskSettings {
-                    output: Some(temp.path().join("current-output")),
-                    ..Default::default()
-                },
-            },
-            1,
-            Mailbox::default(),
-            CancellationToken::new(),
-            Default::default(),
-        )
-        .await
-        .unwrap();
-        assert!(!temp.path().join("recovered-output").exists());
-        let mailbox = Mailbox::default();
-        let worker = run_job_inner(
-            JobRequest {
-                operation: TaskOperation::Recover,
-                paths: vec![encrypted.clone()],
-                resolved: Some(resolved),
-                settings: TaskSettings {
-                    recovery_task_id: Some(recovered_id.clone()),
-                    ..Default::default()
-                },
-            },
-            1,
-            mailbox.clone(),
-            CancellationToken::new(),
-            Default::default(),
-        );
-        tokio::pin!(worker);
-        let mut password_prompts = 0;
-        tokio::time::timeout(std::time::Duration::from_secs(30), async {
-            loop {
-                tokio::select! {
-                    result = &mut worker => { result.unwrap(); break; }
-                    _ = tokio::time::sleep(std::time::Duration::from_millis(10)) => {
-                        for message in mailbox.drain() {
-                            if let JobMessage::Prompt(prompt) = message {
-                                match prompt {
-                                    InteractionRequest::Password { path, respond } => {
-                                        assert_eq!(path, encrypted);
-                                        password_prompts += 1;
-                                        respond.send(Some("中文密码123".into())).unwrap();
-                                    }
-                                    _ => panic!("unexpected non-password interaction"),
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        })
-        .await
-        .unwrap();
-        assert_eq!(password_prompts, 1);
-        let db = smartzip_db::SmartZipDb::open(&db_path).unwrap();
-        let status: String = db
-            .connection()
-            .query_row(
-                "SELECT status FROM tasks WHERE id=?1",
-                [&recovered_id],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(status, "completed");
-        assert!(temp
-            .path()
-            .join("recovered-output/recover/文档.txt")
-            .exists());
-        let mut statement = db.connection().prepare("SELECT status FROM tasks").unwrap();
-        let statuses = statement
-            .query_map([], |row| row.get::<_, String>(0))
-            .unwrap()
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap();
-        assert_eq!(statuses.len(), 2);
-        assert!(statuses.iter().all(|status| status == "completed"));
+}
+
+#[async_trait]
+impl smartzip_engine::InteractiveDuplicatePrompter for Prompter {
+    async fn prompt(
+        &self,
+        duplicate: &smartzip_engine::DuplicateArchive,
+    ) -> smartzip_engine::DuplicateChoice {
+        let _guard = self.gate.lock().await;
+        let (respond, receiver) = oneshot::channel();
+        self.mailbox
+            .push(JobMessage::Prompt(InteractionRequest::Duplicate {
+                duplicate: duplicate.clone(),
+                respond,
+            }));
+        self.receive(receiver, smartzip_engine::DuplicateChoice::Skip)
+            .await
     }
 }

@@ -1,5 +1,5 @@
 //! Password and confirmed-encoding hints keyed by file identity.
-//! Successful extraction and deduplication use `file_extractions` history.
+//! Successful extraction and deduplication use `archive_results` history.
 
 use crate::Result;
 use rusqlite::{params, Connection, OptionalExtension};
@@ -26,7 +26,7 @@ impl<'a> KnownFileRepository<'a> {
         self.conn
             .query_row(
                 "SELECT sample_hash, size, password_id, confirmed_encoding \
-                 FROM known_files WHERE sample_hash = ?1 AND size = ?2",
+                 FROM known_archives WHERE sample_hash = ?1 AND size = ?2",
                 params![sample_hash, size],
                 |row| {
                     Ok(KnownFile {
@@ -39,6 +39,53 @@ impl<'a> KnownFileRepository<'a> {
             )
             .optional()
             .map_err(Into::into)
+    }
+
+    pub fn password_ids(&self, hash: &str, size: i64) -> Result<Vec<i64>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT ap.password_id FROM archive_passwords ap JOIN passwords p ON p.id=ap.password_id
+             WHERE sample_hash=?1 AND size=?2 AND p.disabled=0
+             ORDER BY p.pinned DESC,p.success_count DESC,p.last_success_at DESC,p.id"
+        )?;
+        let list = stmt.query_map((hash, size), |r| r.get(0))?;
+        list.collect::<rusqlite::Result<_>>().map_err(Into::into)
+    }
+
+    pub fn previous_success(
+        &self,
+        hash: &str,
+        size: i64,
+    ) -> Result<Option<(String, Option<std::path::PathBuf>)>> {
+        self.conn.query_row(
+            "SELECT last_success_at,output_path FROM known_archives WHERE sample_hash=?1 AND size=?2 AND last_success_at IS NOT NULL",
+            (hash, size), |r| Ok((r.get(0)?, r.get::<_, Option<String>>(1)?.map(Into::into))),
+        ).optional().map_err(Into::into)
+    }
+
+    pub fn record_success(
+        &self,
+        hash: &str,
+        size: i64,
+        output: Option<&std::path::Path>,
+        passwords: &[i64],
+    ) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO known_archives(sample_hash,size,last_success_at,output_path,success_count)
+             VALUES (?1,?2,?3,?4,1) ON CONFLICT(sample_hash,size) DO UPDATE SET
+             last_success_at=excluded.last_success_at, output_path=excluded.output_path, success_count=success_count+1",
+            (hash, size, crate::timestamp::now_utc_iso8601(), output.map(|p| p.to_string_lossy())),
+        )?;
+        let mut insert = tx.prepare(
+            "INSERT OR IGNORE INTO archive_passwords(sample_hash,size,password_id)
+            SELECT ?1,?2,id FROM passwords WHERE id=?3",
+        )?;
+        for id in passwords {
+            insert.execute((hash, size, id))?;
+        }
+        drop(insert);
+        tx.commit()?;
+        Ok(())
     }
 
     /// Update verified hints together, keeping a prior hint when no replacement is supplied.
@@ -54,11 +101,11 @@ impl<'a> KnownFileRepository<'a> {
             return Ok(());
         }
         self.conn.execute(
-            "INSERT INTO known_files(sample_hash, size, password_id, confirmed_encoding) \
+            "INSERT INTO known_archives(sample_hash, size, password_id, confirmed_encoding) \
              VALUES (?1, ?2, ?3, ?4) \
              ON CONFLICT(sample_hash, size) DO UPDATE SET \
-             password_id = COALESCE(excluded.password_id, known_files.password_id), \
-             confirmed_encoding = COALESCE(excluded.confirmed_encoding, known_files.confirmed_encoding)",
+             password_id = COALESCE(excluded.password_id, known_archives.password_id), \
+             confirmed_encoding = COALESCE(excluded.confirmed_encoding, known_archives.confirmed_encoding)",
             params![sample_hash, size, password_id, confirmed_encoding],
         )?;
         Ok(())

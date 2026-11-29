@@ -1,24 +1,13 @@
 ## History Model
 
-| Term | Definition |
-|------|------------|
-| **TaskHistoryRecorder** | 调用方注入的历史记录接口，保存任务、事件和 per-file 解压动作，并更新 `known_files`。写库失败降级为 Warning，不中断解压。 |
-| **DbTaskHistoryRecorder** | `TaskHistoryRecorder` 的 SQLite 实现，借用 `&rusqlite::Connection`。`Connection` 是 `!Sync`，因此 trait 不加 `Send + Sync` 约束——与已有的 `&PasswordService` 一样，解压 future 本就是 non-Send，仅 `.await` 不 spawn。 |
-| **PreparedExtractTask** | CLI/GUI 新建与恢复解压共用的准备入口：持有只读 `CompiledRunPolicy`、规范化请求与任务身份，生成脱敏提交快照，并按该任务策略构造密码、历史与已知文件服务。恢复保留节点代次和累计预算。 |
-| **ExecutionControl** | 主动执行控制接口，负责阶段准入、用户决定与持久化提交。与 best-effort 历史观察职责分开。 |
-| **TaskOutcome** | 任务结束时交给 `finish()` 的聚合值。v3 精简为终态（completed/partial/failed/cancelled）+ 输出根路径；`encoding_selected` / `embedded_found` 等明细下沉到 `file_extractions`，不再作为 task 级聚合累积。 |
-| **sample_hash** | 内容采样指纹：`BLAKE3(前 64KB ‖ 后 64KB)` 与 `file_size` 联合判等；文件小于 128KB 时全量哈希。内嵌归档按其范围采样，范围未知时不参与去重。 |
-| **known_files** | `UNIQUE(sample_hash, size)` 复用索引，只保存精确密码记忆、人工确认编码；成功解压事实只在 `file_extractions`。自动猜测不覆盖人工确认编码。 |
+- **TaskHistoryRecorder**：任务摘要、重要诊断和逻辑归档结果的 best-effort 记录接口。执行和资源准入不依赖写库成功。
+- **PreparedExtractTask**：CLI 与 GUI 的共用入口；解析一次配置和请求，按该任务的策略装配密码、历史与已知归档服务。
+- **Known archive**：采样哈希与逻辑大小相同的归档记忆。小于等于 128 KiB 时全量取样，其他文件取首尾各 64 KiB；内嵌范围和按逻辑卷序组合的分卷分别计算。匹配是近似证据。
+- **Archive result**：一个逻辑归档或物理内嵌范围的结果，包含输出、该次实际卷组、成员成功/跳过计数、失败信息及改名映射。默认不存每个普通成员。
+- **Task outcome**：批次的终态和摘要；有历史待决策项时，非交互解压返回 `pending_decision`。它与失败、显式跳过不同。
 
 ### 完整性校验（2026-09-05）
 
-- **VolumeSet**：只读收集同组卷、数值排序、入口、缺失/不可读与 identity/size/mtime 快照。RAR/字节切分从首卷开始，原生 split ZIP 从末段 `.zip` 开始。
-- **TestArchiveReport**：一组一个报告，分开 integrity、coverage、password_status、confirmed_volumes、suspect_groups、missing/unreadable/unchecked 和带物理范围的依据。局部通过不代表整卷健康，候选组不能求交集得出确认坏卷。
-- **Diagnostic pass**：engine 在失败主测试后发起的独立只读阶段，ArchiveExecutor 至多选择一个不同实现家族的后端；仍尊重强制 `--backend`，普通 corruption fallback 规则保持不变。本地格式校验不经过外部后端路由。
-- `file_extractions.test_report_json` 保存完整报告；`damaged_volumes_json` 只投影 confirmed 路径。test 不更新 known_files，也不用首片 hash 表示整组。
-- 密码排名索引完整匹配含 COALESCE 的排序。导入和批量禁用使用单事务；导入保留重复行计数、pin 和重新启用规则，输入/SQL 错误回滚整批。
-- 数据库只维护 v9 的 tasks/file_extractions/task_events、known_files、passwords 与 execution_owner 现行结构，直接建库；执行状态、节点身份、提交对账与累计资源预算使用同一模型。历史迁移链已删除。
-- 解压预算默认不启用运行中检查，只在结束时做一次产出统计。显式限额才启动全树/磁盘检查，在阻塞工作线程运行且每个 monitor 仅一个检查在途；取消或后端结束先等待检查与后端回收，成功后做全新终检并返回累计 Usage。轮询是检查点预算，不是逐字节硬配额。
-- 外部 test 非零退出可返回 `TestResult { ok: false, diagnostics }` 保留证据；调用者必须检查 ok。解压直接尝试隔离输出，不额外进行完整 test 预检；密码/损坏歧义不记密码失败统计。
-
-- `task_events.id` 是唯一事件顺序，不再维护任务内 sequence 或按时间戳重排。`known_files` 只在有密码/确认编码提示时写入，一次 UPSERT 合并两种提示；无提示的成功只记录在 `file_extractions`。
+- 一个逻辑卷组一份 `TestArchiveReport`，区分完整性、执行覆盖范围和密码验证。没有覆盖的卷不能视为健康；多个疑似坏卷集合的交集不能当成确认坏卷。
+- 追加诊断至多使用一个额外实现家族，并尊重强制后端及预算。独立 ZIP、RAR、7z 物理证据不会被原生聚合状态覆盖。
+- `archive_results.test_report_json` 保存完整报告。`test` 和 `list` 都不增加成功解压记忆。

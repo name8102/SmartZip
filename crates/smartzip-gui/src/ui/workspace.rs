@@ -39,8 +39,6 @@ pub(super) struct Workspace {
     pub(super) exit_prompt_open: bool,
     pub(super) settings_form: Option<Entity<crate::config_form::ConfigForm>>,
     pub(super) settings_form_revision: u64,
-    pub(super) recoveries: Vec<library::RecoverySummary>,
-    pub(super) recovery_loading: bool,
     pub(super) requested_page: Option<Page>,
 }
 pub(super) enum LibraryMessage {
@@ -51,7 +49,6 @@ pub(super) enum LibraryMessage {
     History(u64, Result<library::Page<library::HistorySummary>, String>),
     Passwords(u64, Result<library::Page<PasswordSummary>, String>),
     TaskDetail(String, Result<library::TaskDetail, String>),
-    Recovery(Result<Vec<library::RecoverySummary>, String>),
     Mutation(Result<String, String>),
 }
 impl Workspace {
@@ -145,7 +142,6 @@ impl Workspace {
                                 | LibraryMessage::History(..)
                                 | LibraryMessage::Passwords(..)
                                 | LibraryMessage::TaskDetail(..)
-                                | LibraryMessage::Recovery(..)
                         ) {
                             state.library_busy = false;
                         }
@@ -166,7 +162,6 @@ impl Workspace {
                                     }
                                     state.config = Some(*config);
                                     state.config_revision += 1;
-                                    state.reload_recovery();
                                 }
                                 Err(e) => {
                                     state.config = None;
@@ -220,13 +215,7 @@ impl Workspace {
                                     }
                                 }
                             }
-                            LibraryMessage::Recovery(result) => {
-                                state.recovery_loading = false;
-                                match result {
-                                    Ok(rows) => state.recoveries = rows,
-                                    Err(error) => state.message = error,
-                                }
-                            }
+
                             LibraryMessage::TaskDetail(id, result) => {
                                 if state.history_detail_request.as_ref() == Some(&id) {
                                     match result {
@@ -302,8 +291,6 @@ impl Workspace {
             exit_prompt_open: false,
             settings_form: None,
             settings_form_revision: 0,
-            recoveries: vec![],
-            recovery_loading: false,
             requested_page: None,
         }
     }

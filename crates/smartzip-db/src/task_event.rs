@@ -63,8 +63,9 @@ impl<'a> TaskEventRepository<'a> {
     pub fn insert(&self, event: NewTaskEvent<'_>) -> Result<i64> {
         self.conn.execute(
             r#"
-            INSERT INTO task_events(task_id, level, event_type, message, data_json, created_at)
-            VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+            UPDATE tasks SET diagnostics = json_insert(diagnostics, '$[#]',
+                json_object('level', ?2, 'event_type', ?3, 'message', ?4, 'data_json', ?5, 'created_at', ?6))
+            WHERE id = ?1
             "#,
             params![
                 event.task_id,
@@ -82,10 +83,11 @@ impl<'a> TaskEventRepository<'a> {
     pub fn list_by_task(&self, task_id: &str) -> Result<Vec<TaskEventRecord>> {
         let mut stmt = self.conn.prepare(
             r#"
-            SELECT id, task_id, level, event_type, message, data_json, created_at
-            FROM task_events
-            WHERE task_id = ?1
-            ORDER BY id ASC
+            SELECT j.key, t.id, j.value ->> 'level', j.value ->> 'event_type',
+                j.value ->> 'message', j.value ->> 'data_json', j.value ->> 'created_at'
+            FROM tasks t, json_each(t.diagnostics) j
+            WHERE t.id = ?1
+            ORDER BY j.key ASC
             "#,
         )?;
         let rows = stmt.query_map(params![task_id], map_event)?;

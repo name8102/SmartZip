@@ -23,8 +23,9 @@ pub use backend::{ArchiveAdapter, ArchiveExecutor};
 pub use member::{MemberReadRequest, MemberReadResult, ReadExtent};
 pub use router::{AdapterRegistration, BackendRouter};
 pub use sevenzip::{SevenZipBackend, SevenZipLocator};
+pub use smartzip_sevenzip::PhysicalArchive;
 pub use types::*;
 pub use unrar::{UnrarBackend, UnrarLocator};
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, target_os = "linux"))]
 mod process_contract_tests;

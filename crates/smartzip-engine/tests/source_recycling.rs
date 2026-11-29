@@ -81,6 +81,7 @@ async fn successful_source_recycling_handles_single_first_middle_and_all_volumes
                     &passwords,
                     limited,
                     smartzip_engine::ExtractInteraction {
+                        duplicate: None,
                         password: None,
                         output: None,
                         ..Default::default()
@@ -100,6 +101,7 @@ async fn successful_source_recycling_handles_single_first_middle_and_all_volumes
                     &passwords,
                     request,
                     smartzip_engine::ExtractInteraction {
+                        duplicate: None,
                         password: None,
                         output: None,
                         ..Default::default()
@@ -144,7 +146,6 @@ fn request(inputs: Vec<PathBuf>, output_dir: PathBuf) -> ExtractWorkflowRequest 
         layout_policy: Default::default(),
         single_root_name_policy: Default::default(),
         embedded_scan_mode: Default::default(),
-        dominant_min_ratio: 0.7,
         force: false,
         limits: Default::default(),
     }
@@ -186,6 +187,7 @@ async fn discarded_volume_hypothesis_is_not_recycled() {
             &passwords,
             request(vec![seed.clone()], root.path().join("out")),
             smartzip_engine::ExtractInteraction {
+                duplicate: None,
                 password: None,
                 output: None,
                 ..Default::default()

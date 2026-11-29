@@ -665,7 +665,9 @@ unsafe extern "system" fn result(this: *mut c_void, result: i32) -> Hr {
             }
         }
         if let Some(index) = index {
+            let result = if hr == OK { result } else { -1 };
             lock(&s.state).items.push(ItemResult { index, result });
+            lock(&s.shared.control).item_result(index, result);
         }
         if hr != OK {
             hr

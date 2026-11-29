@@ -80,7 +80,7 @@ pub fn sample_hash_segment(path: &Path, offset: u64, size: Option<u64>) -> Optio
         file.read_exact(&mut head).ok()?;
         hasher.update(&head);
 
-        file.seek(SeekFrom::Start(offset + size - SAMPLE_LEN))
+        file.seek(SeekFrom::Start(offset.checked_add(size)? - SAMPLE_LEN))
             .ok()?;
         let mut tail = vec![0u8; SAMPLE_LEN as usize];
         file.read_exact(&mut tail).ok()?;
@@ -168,4 +168,17 @@ mod tests {
         assert_eq!(ha, hb);
         assert_eq!(sa, 5);
     }
+}
+
+/// The input order is the resolved logical order, not an alphabetical path order.
+pub fn sample_hash_volumes(paths: &[std::path::PathBuf]) -> Option<(String, u64)> {
+    let mut hasher = blake3::Hasher::new_derive_key("SmartZip logical volume fingerprint v1");
+    let mut size = 0u64;
+    for path in paths {
+        let (part, bytes) = sample_hash(path)?;
+        size = size.checked_add(bytes)?;
+        hasher.update(&bytes.to_le_bytes());
+        hasher.update(part.as_bytes());
+    }
+    Some((hasher.finalize().to_hex().to_string(), size))
 }

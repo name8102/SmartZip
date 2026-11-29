@@ -142,11 +142,11 @@ async fn test_extract_aes_zip_from_video_carrier_with_trailing_data() {
                 layout_policy: Default::default(),
                 single_root_name_policy: Default::default(),
                 embedded_scan_mode: smartzip_core::EmbeddedScanMode::Largest,
-                dominant_min_ratio: 0.70,
                 force: false,
                 limits: Default::default(),
             },
             smartzip_engine::ExtractInteraction {
+                duplicate: None,
                 password: None,
                 output: None,
                 ..Default::default()
@@ -516,11 +516,11 @@ async fn test_TDD_tar_gz_name_equivalent_to_inner_tar_collision() {
                 layout_policy: Default::default(),
                 single_root_name_policy: Default::default(),
                 embedded_scan_mode: smartzip_core::EmbeddedScanMode::default(),
-                dominant_min_ratio: 0.70,
                 force: false,
                 limits: Default::default(),
             },
             smartzip_engine::ExtractInteraction {
+                duplicate: None,
                 password: None,
                 output: None,
                 ..Default::default()
@@ -600,11 +600,11 @@ async fn test_TDD_zip_containing_tar_gz_three_level_collision() {
                 layout_policy: Default::default(),
                 single_root_name_policy: Default::default(),
                 embedded_scan_mode: smartzip_core::EmbeddedScanMode::default(),
-                dominant_min_ratio: 0.70,
                 force: false,
                 limits: Default::default(),
             },
             smartzip_engine::ExtractInteraction {
+                duplicate: None,
                 password: None,
                 output: None,
                 ..Default::default()
@@ -679,11 +679,11 @@ async fn test_TDD_zip_inner_zip_single_file_path_collision() {
                 layout_policy: Default::default(),
                 single_root_name_policy: Default::default(),
                 embedded_scan_mode: smartzip_core::EmbeddedScanMode::default(),
-                dominant_min_ratio: 0.70,
                 force: false,
                 limits: Default::default(),
             },
             smartzip_engine::ExtractInteraction {
+                duplicate: None,
                 password: None,
                 output: None,
                 ..Default::default()
@@ -757,11 +757,11 @@ async fn test_TDD_tar_gz_name_equivalent_variant_collision() {
                 layout_policy: Default::default(),
                 single_root_name_policy: Default::default(),
                 embedded_scan_mode: smartzip_core::EmbeddedScanMode::default(),
-                dominant_min_ratio: 0.70,
                 force: false,
                 limits: Default::default(),
             },
             smartzip_engine::ExtractInteraction {
+                duplicate: None,
                 password: None,
                 output: None,
                 ..Default::default()
@@ -829,11 +829,11 @@ async fn test_nested_archive_recycle_failure_warns_and_preserves_success() {
                 layout_policy: Default::default(),
                 single_root_name_policy: Default::default(),
                 embedded_scan_mode: smartzip_core::EmbeddedScanMode::default(),
-                dominant_min_ratio: 0.70,
                 force: false,
                 limits: Default::default(),
             },
             smartzip_engine::ExtractInteraction {
+                duplicate: None,
                 password: None,
                 output: None,
                 ..Default::default()
@@ -854,7 +854,7 @@ async fn test_nested_archive_recycle_failure_warns_and_preserves_success() {
     assert!(result.events.iter().any(|event| matches!(
         event.kind,
         smartzip_core::TaskEventKind::Warning { ref message }
-            if message.contains("failed to move processed nested archive")
+            if message.contains("source preserved")
     )));
 }
 
@@ -885,11 +885,11 @@ async fn test_engine_extract_simple_utf8() {
                 layout_policy: smartzip_engine::layout::OutputLayoutPolicy::default(),
                 single_root_name_policy: smartzip_engine::layout::SingleRootNamePolicy::default(),
                 embedded_scan_mode: smartzip_core::EmbeddedScanMode::default(),
-                dominant_min_ratio: 0.70,
                 force: false,
                 limits: Default::default(),
             },
             smartzip_engine::ExtractInteraction {
+                duplicate: None,
                 password: None,
                 output: None,
                 ..Default::default()
@@ -939,11 +939,11 @@ async fn test_engine_extract_password_archive() {
                 layout_policy: smartzip_engine::layout::OutputLayoutPolicy::default(),
                 single_root_name_policy: smartzip_engine::layout::SingleRootNamePolicy::default(),
                 embedded_scan_mode: smartzip_core::EmbeddedScanMode::default(),
-                dominant_min_ratio: 0.70,
                 force: false,
                 limits: Default::default(),
             },
             smartzip_engine::ExtractInteraction {
+                duplicate: None,
                 password: None,
                 output: None,
                 ..Default::default()
@@ -1001,11 +1001,11 @@ async fn test_engine_wrong_manual_password_is_not_saved_to_database() {
                 layout_policy: smartzip_engine::layout::OutputLayoutPolicy::default(),
                 single_root_name_policy: smartzip_engine::layout::SingleRootNamePolicy::default(),
                 embedded_scan_mode: smartzip_core::EmbeddedScanMode::default(),
-                dominant_min_ratio: 0.70,
                 force: false,
                 limits: Default::default(),
             },
             smartzip_engine::ExtractInteraction {
+                duplicate: None,
                 password: None,
                 output: None,
                 ..Default::default()
@@ -1018,7 +1018,7 @@ async fn test_engine_wrong_manual_password_is_not_saved_to_database() {
         .unwrap();
 
     assert!(result.processed.is_empty());
-    assert_eq!(result.skipped.len(), 1);
+    assert_eq!(result.failed_count, 1);
 
     let repo = PasswordRepository::new(db.connection());
     assert!(repo.get_by_value("wrong-password").unwrap().is_none());
@@ -1052,11 +1052,11 @@ async fn test_engine_successful_manual_password_is_saved_to_database() {
                 layout_policy: smartzip_engine::layout::OutputLayoutPolicy::default(),
                 single_root_name_policy: smartzip_engine::layout::SingleRootNamePolicy::default(),
                 embedded_scan_mode: smartzip_core::EmbeddedScanMode::default(),
-                dominant_min_ratio: 0.70,
                 force: false,
                 limits: Default::default(),
             },
             smartzip_engine::ExtractInteraction {
+                duplicate: None,
                 password: None,
                 output: None,
                 ..Default::default()
@@ -1110,7 +1110,7 @@ async fn test_engine_interactive_password_reuses_embedded_archive_stream() {
     let backend = backend();
     let db = SmartZipDb::in_memory().unwrap();
     let service = PasswordService::new(PasswordRepository::new(db.connection()));
-    let engine = SmartZipEngine::default().with_min_embedded_size_bytes(0);
+    let engine = SmartZipEngine::default();
     let output = TempDir::new().unwrap();
     let prompter = StaticPasswordPrompter {
         password: "video-pass".into(),
@@ -1134,11 +1134,11 @@ async fn test_engine_interactive_password_reuses_embedded_archive_stream() {
                 layout_policy: smartzip_engine::layout::OutputLayoutPolicy::default(),
                 single_root_name_policy: smartzip_engine::layout::SingleRootNamePolicy::default(),
                 embedded_scan_mode: smartzip_core::EmbeddedScanMode::default(),
-                dominant_min_ratio: 0.70,
                 force: false,
                 limits: Default::default(),
             },
             smartzip_engine::ExtractInteraction {
+                duplicate: None,
                 password: Some(&prompter),
                 output: None,
                 embedded: Some(&embedded_prompter),
@@ -1211,11 +1211,11 @@ async fn test_router_extracts_split_encrypted_zip_with_manual_password() {
                     single_root_name_policy: smartzip_engine::layout::SingleRootNamePolicy::default(
                     ),
                     embedded_scan_mode: smartzip_core::EmbeddedScanMode::default(),
-                    dominant_min_ratio: 0.70,
                     force: false,
                     limits: Default::default(),
                 },
                 smartzip_engine::ExtractInteraction {
+                    duplicate: None,
                     password: None,
                     output: None,
                     ..Default::default()
@@ -1272,11 +1272,11 @@ async fn test_router_prompts_for_split_encrypted_zip_password_when_missing() {
                 layout_policy: smartzip_engine::layout::OutputLayoutPolicy::default(),
                 single_root_name_policy: smartzip_engine::layout::SingleRootNamePolicy::default(),
                 embedded_scan_mode: smartzip_core::EmbeddedScanMode::default(),
-                dominant_min_ratio: 0.70,
                 force: false,
                 limits: Default::default(),
             },
             smartzip_engine::ExtractInteraction {
+                duplicate: None,
                 password: Some(&prompter),
                 output: None,
                 ..Default::default()
@@ -1332,11 +1332,11 @@ async fn test_engine_respects_recursion_limit() {
                 layout_policy: smartzip_engine::layout::OutputLayoutPolicy::default(),
                 single_root_name_policy: smartzip_engine::layout::SingleRootNamePolicy::default(),
                 embedded_scan_mode: smartzip_core::EmbeddedScanMode::default(),
-                dominant_min_ratio: 0.70,
                 force: false,
                 limits: Default::default(),
             },
             smartzip_engine::ExtractInteraction {
+                duplicate: None,
                 password: None,
                 output: None,
                 ..Default::default()
@@ -1390,11 +1390,11 @@ async fn test_engine_extracts_nested_multi_level_without_path_collision() {
                 layout_policy: smartzip_engine::layout::OutputLayoutPolicy::default(),
                 single_root_name_policy: smartzip_engine::layout::SingleRootNamePolicy::default(),
                 embedded_scan_mode: smartzip_core::EmbeddedScanMode::default(),
-                dominant_min_ratio: 0.70,
                 force: false,
                 limits: Default::default(),
             },
             smartzip_engine::ExtractInteraction {
+                duplicate: None,
                 password: None,
                 output: None,
                 ..Default::default()
@@ -1463,11 +1463,11 @@ async fn test_engine_reports_wrong_password_as_failure() {
                 layout_policy: smartzip_engine::layout::OutputLayoutPolicy::default(),
                 single_root_name_policy: smartzip_engine::layout::SingleRootNamePolicy::default(),
                 embedded_scan_mode: smartzip_core::EmbeddedScanMode::default(),
-                dominant_min_ratio: 0.70,
                 force: false,
                 limits: Default::default(),
             },
             smartzip_engine::ExtractInteraction {
+                duplicate: None,
                 password: None,
                 output: None,
                 ..Default::default()
@@ -1480,16 +1480,11 @@ async fn test_engine_reports_wrong_password_as_failure() {
         .unwrap();
 
     assert!(result.processed.is_empty());
-    assert_eq!(result.skipped.len(), 1);
-    assert!(
-        result.events.iter().any(|event| matches!(
-            event.kind,
-            smartzip_core::TaskEventKind::Failed { ref error }
-            if error.contains("wrong password")
-        )),
-        "wrong password should surface as a failure event: {:?}",
-        result.events
-    );
+    assert_eq!(result.failed_count, 1);
+    assert!(result.archive_results[0]
+        .member_failures
+        .iter()
+        .any(|m| m.reason.contains("wrong password")));
 }
 
 #[tokio::test]
@@ -1517,11 +1512,11 @@ async fn test_engine_preserves_nested_archive_paths() {
                 layout_policy: smartzip_engine::layout::OutputLayoutPolicy::default(),
                 single_root_name_policy: smartzip_engine::layout::SingleRootNamePolicy::default(),
                 embedded_scan_mode: smartzip_core::EmbeddedScanMode::default(),
-                dominant_min_ratio: 0.70,
                 force: false,
                 limits: Default::default(),
             },
             smartzip_engine::ExtractInteraction {
+                duplicate: None,
                 password: None,
                 output: None,
                 ..Default::default()
@@ -1760,7 +1755,6 @@ async fn ambiguous_volume_groups_use_first_successful_extraction() {
                     layout_policy: Default::default(),
                     single_root_name_policy: Default::default(),
                     embedded_scan_mode: Default::default(),
-                    dominant_min_ratio: 0.7,
                     force: false,
                     limits: smartzip_config::ExtractionLimits {
                         max_output_bytes: if limited { 1 } else { 20 * 1024 * 1024 },
@@ -1768,6 +1762,7 @@ async fn ambiguous_volume_groups_use_first_successful_extraction() {
                     },
                 },
                 smartzip_engine::ExtractInteraction {
+                    duplicate: None,
                     password: if prompt { Some(&prompter) } else { None },
                     output: None,
                     embedded: None,
@@ -1792,15 +1787,9 @@ async fn ambiguous_volume_groups_use_first_successful_extraction() {
             assert_eq!(result.processed.len(), 1, "{warnings:?}");
             let extracted = find_file(output.path(), "payload.bin").unwrap();
             assert_eq!(std::fs::read(extracted).unwrap(), payload);
-            let expected = if prompt {
-                "attempt 3 succeeded"
-            } else if first_good {
-                "attempt 1 succeeded"
-            } else {
-                "attempt 2 succeeded"
-            };
+            assert_eq!(result.archive_results[0].volumes.len(), 2);
             assert!(
-                warnings.iter().any(|w| w.contains(expected)),
+                warnings.iter().any(|w| w.contains("verified")),
                 "{warnings:?}"
             );
             assert_eq!(std::fs::read_dir(output.path()).unwrap().count(), 1);

@@ -30,11 +30,24 @@ pub(crate) async fn scan_file(
     config: ScannerConfig,
     cancellation: tokio_util::sync::CancellationToken,
 ) -> smartzip_core::Result<Vec<EmbeddedArchiveFinding>> {
+    scan_with(
+        path,
+        std::sync::Arc::new(EmbeddedScanner::new(config)),
+        cancellation,
+    )
+    .await
+}
+
+pub(crate) async fn scan_with(
+    path: &Path,
+    scanner: std::sync::Arc<EmbeddedScanner>,
+    cancellation: tokio_util::sync::CancellationToken,
+) -> smartzip_core::Result<Vec<EmbeddedArchiveFinding>> {
     let path = path.to_owned();
     let token = cancellation.child_token();
     let _cancel_on_drop = token.clone().drop_guard();
     let result = tokio::task::spawn_blocking(move || {
-        EmbeddedScanner::new(config).scan_path_cancellable(path, &|| token.is_cancelled())
+        scanner.scan_path_cancellable(path, &|| token.is_cancelled())
     })
     .await
     .map_err(|e| smartzip_core::SmartZipError::io(None, std::io::Error::other(e)))?;
@@ -46,7 +59,7 @@ pub(crate) async fn scan_file(
     {
         return Err(smartzip_core::SmartZipError::Cancelled);
     }
-    Ok(result.unwrap_or_default())
+    result.map_err(|e| smartzip_core::SmartZipError::io(None, e))
 }
 
 pub(crate) fn resolve_root_candidate(
@@ -68,15 +81,11 @@ pub(crate) fn resolve_root_candidate(
 
     // Detect/list resolve one archive; an explicit root selects the largest
     // finding regardless of the nested minimum size or carrier ratio.
-    let policy = smartzip_core::EmbeddedScanPolicy {
-        mode: smartzip_core::EmbeddedScanMode::Largest,
-        ..Default::default()
-    };
     let file_size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
     let decision = crate::embedded::select_embedded_action(
         file_size,
         findings,
-        &policy,
+        smartzip_core::EmbeddedScanMode::Largest,
         crate::nested::format_from_extension(path).is_some(),
     );
     if let Some(finding) = decision
@@ -114,28 +123,29 @@ pub(crate) fn resolve_root_candidate(
 pub(crate) fn prepare_resolved_archive(
     candidate: &ExtractionCandidate,
     volume_input: Option<(PathBuf, smartzip_core::ArchiveInput)>,
+    logical_volumes: &[PathBuf],
     requested_encoding: EncodingMode,
     history: Option<&dyn crate::history::TaskHistoryRecorder>,
     run_policy: Option<&crate::CompiledRunPolicy>,
 ) -> smartzip_core::Result<PreparedArchive> {
     let (archive_path, input) =
         volume_input.unwrap_or_else(|| (candidate.path.clone(), archive_input(candidate)));
-    let (sample_hash, sample_size) = if history.is_none() {
-        (None, None)
+    let fingerprint = if history.is_none() {
+        None
+    } else if logical_volumes.len() > 1 {
+        smartzip_db::sample_hash::sample_hash_volumes(logical_volumes)
+    } else if input.offset != 0 || input.length.is_some() {
+        smartzip_db::sample_hash::sample_hash_segment(&input.path, input.offset, input.length)
     } else {
-        match candidate.embedded_offset {
-            Some(offset) if offset > 0 => smartzip_db::sample_hash::sample_hash_segment(
-                &candidate.path,
-                offset,
-                candidate.embedded_size,
-            )
-            .map(|(h, s)| (Some(h), Some(s as i64)))
-            .unwrap_or((None, None)),
-            _ => smartzip_db::sample_hash::sample_hash(&input.path)
-                .map(|(h, s)| (Some(h), Some(s as i64)))
-                .unwrap_or((None, None)),
-        }
+        smartzip_db::sample_hash::sample_hash(&input.path)
     };
+    let (sample_hash, sample_size) = fingerprint
+        .and_then(|(hash, size)| {
+            i64::try_from(size)
+                .ok()
+                .map(|size| (Some(hash), Some(size)))
+        })
+        .unwrap_or_default();
     let known_hit = match (history, sample_hash.as_deref(), sample_size) {
         (Some(recorder), Some(hash), Some(size)) => recorder.lookup_known_file(hash, size),
         _ => None,

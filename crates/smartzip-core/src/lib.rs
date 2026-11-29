@@ -9,7 +9,7 @@ pub mod task;
 
 pub use embedded::{
     BusinessContainerKind, DetectionAction, DetectionDecision, DetectionKind, EmbeddedScanMode,
-    EmbeddedScanPolicy, FindingSummary, DEFAULT_MIN_EMBEDDED_FINDING_SIZE,
+    FindingSummary,
 };
 pub use error::{Result, SmartZipError};
 pub use progress::{
@@ -22,4 +22,4 @@ pub use routing::{
     TaskExecutionContext, TaskRouteContext,
 };
 pub use source::{ArchiveInput, OutputBudget};
-pub use task::{ArchiveFormat, AttemptId, DecisionId, EncodingMode, NodeId, TaskId};
+pub use task::{ArchiveFormat, EncodingMode, NodeId, TaskId};

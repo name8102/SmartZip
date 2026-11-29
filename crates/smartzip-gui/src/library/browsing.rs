@@ -20,57 +20,15 @@ pub struct HistorySummary {
     pub files: usize,
 }
 
-#[derive(Clone, Debug)]
-pub struct RecoverySummary {
-    pub id: String,
-    pub inputs: Vec<PathBuf>,
-    pub status: String,
-    pub paused: bool,
-    pub pending: usize,
-    pub completed: usize,
-}
-/// Startup inspection is read-only: it neither claims execution ownership nor reconciles output.
-pub fn recoverable_tasks(options: &LibraryOptions) -> Result<Vec<RecoverySummary>> {
-    let snapshot = load_config(options)?;
-    if snapshot.resolved.values.state.mode == StateMode::Off {
-        return Ok(vec![]);
-    }
-    let db = database(options, false)?;
-    let mut statement = db.connection().prepare(
-        "SELECT t.id,t.inputs_json,t.status,t.paused,
-        (SELECT count(*) FROM file_extractions f WHERE f.task_id=t.id AND f.status='pending'),
-        (SELECT count(*) FROM file_extractions f WHERE f.task_id=t.id AND f.status='extracted')
-        FROM tasks t WHERE recoverable=1 AND finished_at IS NULL ORDER BY queue_position,started_at"
-    ).map_err(|e| e.to_string())?;
-    let rows = statement
-        .query_map([], |row| {
-            let inputs: Option<String> = row.get(1)?;
-            Ok(RecoverySummary {
-                id: row.get(0)?,
-                inputs: inputs
-                    .and_then(|s| serde_json::from_str(&s).ok())
-                    .unwrap_or_default(),
-                status: row.get(2)?,
-                paused: row.get(3)?,
-                pending: row.get::<_, i64>(4)? as usize,
-                completed: row.get::<_, i64>(5)? as usize,
-            })
-        })
-        .map_err(|e| e.to_string())?
-        .collect::<std::result::Result<Vec<_>, _>>()
-        .map_err(|e| e.to_string());
-    rows
-}
-
 pub fn history_page(options: &LibraryOptions, query: &Query) -> Result<Page<HistorySummary>> {
     let db = database(options, false)?;
     let mut statement = db.connection().prepare(
         "SELECT t.id,t.kind,t.status,t.output_path,t.started_at,t.finished_at,
-         COALESCE((SELECT f.input_path FROM file_extractions f WHERE f.task_id=t.id ORDER BY f.id LIMIT 1), ''),
-         (SELECT count(*) FROM file_extractions f WHERE f.task_id=t.id)
+         COALESCE((SELECT f.input_path FROM archive_results f WHERE f.task_id=t.id ORDER BY f.id LIMIT 1), ''),
+         (SELECT count(*) FROM archive_results f WHERE f.task_id=t.id)
          FROM tasks t WHERE (?1='' OR t.status=?1)
          AND (?2='' OR instr(lower(COALESCE(t.output_path,'')),lower(?2))>0 OR instr(t.started_at,?2)>0
-         OR EXISTS(SELECT 1 FROM file_extractions f WHERE f.task_id=t.id AND instr(lower(f.input_path),lower(?2))>0))
+         OR EXISTS(SELECT 1 FROM archive_results f WHERE f.task_id=t.id AND instr(lower(f.input_path),lower(?2))>0))
          ORDER BY t.started_at DESC,t.id DESC LIMIT ?3 OFFSET ?4"
     ).map_err(|e| e.to_string())?;
     let mut rows = statement
@@ -110,7 +68,7 @@ pub fn password_page(options: &LibraryOptions, query: &Query) -> Result<Page<Pas
         "SELECT id,source,pinned,disabled,success_count,failure_count,last_success_at,last_failure_at FROM passwords
          WHERE (?1='' OR (?1='enabled' AND disabled=0) OR (?1='disabled' AND disabled=1) OR (?1='pinned' AND pinned=1))
          AND (?2='' OR instr(lower(source),lower(?2))>0 OR CAST(id AS TEXT)=?2)
-         ORDER BY pinned DESC,success_count DESC,COALESCE(last_success_at,'') DESC,failure_count ASC,id ASC LIMIT ?3 OFFSET ?4"
+         ORDER BY pinned DESC,success_count DESC,COALESCE(last_success_at,'') DESC,id ASC LIMIT ?3 OFFSET ?4"
     ).map_err(|_| "无法读取密码库".to_owned())?;
     let mut rows = statement
         .query_map(

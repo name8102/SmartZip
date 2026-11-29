@@ -45,6 +45,8 @@ def main():
         db = root / "history.db"
         config = root / "backend.toml"
         config.write_text('[backends]\nauto_discover = false\n[[backends.installations]]\nid = "required-7z"\nfamily = "seven-zip-library"\npath = ' + json.dumps(str(library)) + '\n')
+        with config.open("a") as stream:
+            stream.write('\n[extraction.reuse]\nhistory = "extract"\n')
         env = dict(os.environ, XDG_DATA_HOME=str(root / "data"), XDG_CONFIG_HOME=str(root / "config"))
         base = [str(binary), "--config", str(config), "--db", str(db)]
 
@@ -89,13 +91,12 @@ def main():
         assert report["processed_count"] == 1 and report["skipped_count"] == 0
         assert (root / "tar-output/tar/hello.txt").read_text() == "hello from tar"
         checks.append("ZIP and TAR renamed to JPG; harmless TAR root directory accepted")
-        # Explicit roots ignore nested minimum-size/ratio/window gates. Finding
-        # a header at offset zero must not hide a later concatenated archive.
+        # A header at offset zero must not hide a later concatenated archive.
         for name, prefix in [("carrier.jpg", b"\xff\xd8\xff" + bytes(100_000)), ("joined.jpg", b"")]:
             joined = root / name
             joined.write_bytes(prefix + archive.read_bytes() + bytes(100) + archive.read_bytes())
             output = root / (name + "-output")
-            report = run(["extract", joined, "--max-scan-bytes", "1024", "--recursion-limit", "0", "--output", output, "--layout", "raw", "--json"])
+            report = run(["extract", joined, "--embedded", "all", "--recursion-limit", "0", "--output", output, "--layout", "raw", "--json"])
             assert report["processed_count"] == 2 and report["skipped_count"] == 0, report
             stem = joined.stem
             assert sorted(path.name for path in output.iterdir()) == [stem + "-1", stem + "-2"]
@@ -133,15 +134,14 @@ def main():
         with zipfile.ZipFile(nested_carrier, "w", zipfile.ZIP_DEFLATED) as z:
             z.write(root / "carrier.jpg", "carrier.jpg")
         report = run(["extract", nested_carrier, "--output", root / "nested-carrier-output", "--json"])
-        assert report["processed_count"] == 1, report
+        assert report["processed_count"] == 3, report
         assert list((root / "nested-carrier-output").rglob("carrier.jpg"))
-        checks.append("explicit business-container extension attempts extraction; nested small carriers retain efficiency gates")
+        checks.append("disguised business extension and small embedded payloads in a collapsed recursive output")
         report = run(["extract", archive, archive, "--output", root / "duplicate", "--json"])
         assert report["status"] == "completed" and report["processed_count"] == 1 and report["skipped_count"] == 1
         with sqlite3.connect(db) as conn:
-            rows = conn.execute("SELECT status, reason FROM file_extractions WHERE task_id=?", (report["task_id"],)).fetchall()
-        assert sorted(status for status, _ in rows) == ["extracted", "skipped"], rows
-        assert ("skipped", "duplicate") in rows, rows
+            rows = conn.execute("SELECT status, reason FROM archive_results WHERE task_id=?", (report["task_id"],)).fetchall()
+        assert sorted(status for status, _ in rows) == ["batch_duplicate", "extracted"], rows
         report = run(["extract", archive, "--output", root / "first", "--layout", "raw", "--json"])
         assert report["status"] == "completed" and report["skipped_count"] == 1
         checks.append("benign duplicate and collision skip remain successful")
@@ -149,20 +149,20 @@ def main():
         assert report["failed_count"] == 1 and report["processed_count"] == 1
         checks.append("mixed batch, JSON, history and exit status agree")
         run(["detect", root / "missing.zip", "--json"], 1)
-        run(["encoding-preview", root / "missing.zip", "--json"], 1)
+        run(["enc", root / "missing.zip", "--json"], 1)
         checks.append("unreadable detect and all-failed encoding preview return failure")
         ambiguous = root / "ambiguous.zip"
         with zipfile.ZipFile(ambiguous, "w") as z:
             z.writestr("bad.txt", "hello")
         ambiguous.write_bytes(ambiguous.read_bytes().replace(b"bad.txt", b"\xff\xff\xff.txt"))
-        report = run(["extract", ambiguous, archive, "--output", root / "encoding-batch", "--json"])
+        report = run(["extract", ambiguous, archive, "--suspicious-encoding", "skip", "--output", root / "encoding-batch", "--json"])
         assert report["processed_count"] == 1 and report["skipped_count"] == 1 and report["failed_count"] == 0
         checks.append("suspicious encoding skip continues the remaining batch")
-        for limit in [["--max-output-bytes", "1"], ["--max-files", "1"], ["--min-free-bytes", str(2**63)]]:
-            report = run(["extract", archive, "--output", root / "first", "--layout", "raw", "--on-conflict", "overwrite", "--json"] + limit, 1)
+        for limit in [["--max-output-bytes", "1"], ["--min-free-bytes", str(2**63)]]:
+            report = run(["--set", 'extraction.output.incremental="off"', "extract", archive, "--output", root / "first", "--layout", "raw", "--on-conflict", "overwrite", "--json"] + limit, 1)
             assert (root / "first/ordinary/one.txt").read_text() == "hello"
             assert not list((root / "first").glob(".smartzip-*"))
-        checks.append("file/byte/free-space limits roll back staging and retain old output")
+        checks.append("byte/free-space limits retain the old member and clean staging")
         for name, entry in [("traversal", "../escaped.txt"), ("absolute", str(root / "escaped.txt"))]:
             bad = root / f"{name}.zip"
             with zipfile.ZipFile(bad, "w") as z:
@@ -176,7 +176,7 @@ def main():
             info.external_attr = (stat.S_IFLNK | 0o777) << 16
             z.writestr(info, str(root))
             z.writestr("link/escaped.txt", "do not write")
-        run(["extract", link_archive, "--output", root / "links", "--json"], 1)
+        run(["extract", link_archive, "--output", root / "links", "--json"], 2)
         assert not (root / "escaped.txt").exists()
         checks.append("dangerous paths and link traversal rejected before commit")
         payload = root / "payload.bin"
@@ -185,7 +185,7 @@ def main():
         subprocess.run([seven, "a", "-psecret", "-mhe=on", str(protected), str(payload)], check=True, stdout=subprocess.DEVNULL)
         run(["test", protected, "-psecret", "--json"])
         run(["extract", protected, "-psecret", "--output", root / "protected-out", "--json"])
-        run(["test", protected, "-pwrong", "--password-limit", "0", "--json"], 1)
+        run(["--set", 'passwords.sources=["manual"]', "test", protected, "-pwrong", "--json"], 1)
         no_password_db = root / "no-password.db"
         run(["extract", protected, "--password-limit", "0", "--output", root / "no-password", "--json"], 1,
             [str(binary), "--config", str(config), "--db", str(no_password_db)], no_password_db)
@@ -204,7 +204,9 @@ def main():
         errors = [event["kind"]["Failed"]["error"] for event in report["events"] if isinstance(event["kind"], dict) and "Failed" in event["kind"]]
         assert any("wrong password or damaged encrypted data" in error for error in errors), report
         with sqlite3.connect(exhausted_db) as conn:
-            assert conn.execute("SELECT reason FROM file_extractions WHERE task_id=?", (report["task_id"],)).fetchone()[0] == "password_indeterminate"
+            assert "wrong password or damaged encrypted data" in conn.execute(
+                "SELECT reason FROM archive_results WHERE task_id=?", (report["task_id"],)
+            ).fetchone()[0]
             assert conn.execute("SELECT COUNT(*) FROM passwords").fetchone()[0] == 0
         checks.append("exhausted ambiguous passwords retain the diagnostic and history reason without penalties")
         # Real terminal: echo disabled, whitespace preserved, Ctrl+C restores it.

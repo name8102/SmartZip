@@ -2,6 +2,8 @@
 
 SmartZip 的归档 worker 使用官方 7-Zip **26.06** 的 `Format7zF` 全格式动态库，包含 RAR 解码器；运行时不调用 `7z`、`7zz` 或 p7zip。版本、官方源码 URL 与 SHA-256 统一固定在 [`nix/sevenzip-source.json`](../nix/sevenzip-source.json)。版本依据：[7-Zip 官方下载页](https://www.7-zip.org/download.html)（26.06，2026-11-06）。
 
+解压 worker 只在当前任务的后端生命周期内复用，不是常驻服务。列过的目录通过源身份和成员索引复用，原生回调通过独立控制通道响应暂停与取消。默认仅回传目录、进度和验证结果；产出字节直接写到同盘私有暂存。启用写入预算时，产出经主进程逐段准入。
+
 ## Linux / macOS 本地开发
 
 需要 Python 3.12+、GNU make、C/C++ 编译器；macOS 使用 Xcode Command Line Tools。示例使用 release；自定义 `CARGO_TARGET_DIR` 时把输出路径换成 Cargo 实际报告的目录。

@@ -11,6 +11,7 @@ pub enum Phase {
     Queued,
     Running,
     Waiting,
+    PendingDecision,
     Cancelling,
     Completed,
     Partial,
@@ -23,6 +24,7 @@ impl Phase {
             Self::Queued => "排队",
             Self::Running => "处理中",
             Self::Waiting => "需要处理",
+            Self::PendingDecision => "有重复归档待决定",
             Self::Cancelling => "正在停止并清理",
             Self::Completed => "已完成",
             Self::Partial => "部分完成",
@@ -35,7 +37,7 @@ impl Phase {
     }
 }
 pub struct Job {
-    pub files: Vec<smartzip_engine::root_management::FileTaskSnapshot>,
+    pub files: Vec<smartzip_engine::task_manager::FileTaskSnapshot>,
     pub id: u64,
     pub request: JobRequest,
     pub phase: Phase,
@@ -48,7 +50,6 @@ pub struct Job {
     pub prompt: Option<InteractionRequest>,
     pub prompt_revision: u64,
     pub dismiss_requested: bool,
-    pub persistence_pending: bool,
     pub request_revision: u64,
     pub task_id: Option<String>,
     /// A configured draft stays queued until the user explicitly starts it.
@@ -175,6 +176,7 @@ impl Job {
         self.phase = match outcome.status.as_str() {
             "completed" => Phase::Completed,
             "partial" => Phase::Partial,
+            "pending_decision" => Phase::PendingDecision,
             "cancelled" => Phase::Cancelled,
             _ => Phase::Failed,
         };
@@ -264,7 +266,6 @@ impl Queue {
             prompt: None,
             prompt_revision: 0,
             dismiss_requested: false,
-            persistence_pending: false,
             request_revision: 0,
             task_id: None,
             held,
@@ -453,6 +454,17 @@ impl Queue {
             }
         }
     }
+    pub fn prioritize_root(&self, id: u64, root: &smartzip_core::NodeId) {
+        if let Some(handle) = self
+            .jobs
+            .iter()
+            .find(|j| j.id == id)
+            .and_then(|j| j.handle.as_ref())
+        {
+            handle.roots.prioritize(root);
+        }
+    }
+
     pub fn pause_root(&mut self, id: u64, root: &smartzip_core::NodeId, paused: bool) {
         if let Some(handle) = self
             .jobs
@@ -502,7 +514,6 @@ impl Queue {
                 .and_then(|p| p.parent().map(std::path::Path::to_path_buf));
         }
         request.operation = TaskOperation::Extract;
-        request.settings.recovery_task_id = None;
         request.settings.queued_task_id = None;
         request.settings.force = true;
         request.settings.passwords.clear();
@@ -594,9 +605,7 @@ impl Queue {
         self.jobs
             .retain(|job| !job.dismiss_requested || job.phase.active());
         for (position, job) in self.jobs.iter_mut().enumerate().filter(|(_, job)| {
-            job.phase == Phase::Queued
-                && !job.persistence_pending
-                && (job.start_requested || (!self.paused && !job.held))
+            job.phase == Phase::Queued && (job.start_requested || (!self.paused && !job.held))
         }) {
             changed = true;
             job.start_requested = false;
@@ -631,15 +640,11 @@ mod tests {
         }
     }
     #[test]
-    fn pending_persistence_blocks_even_explicit_start_and_restored_settings_are_frozen() {
+    fn restored_settings_are_frozen() {
         let mut queue = Queue::default();
         let mut req = request("held.zip");
         req.settings.recursive = Some(false);
         let id = queue.restore(req);
-        queue.jobs[0].persistence_pending = true;
-        queue.start(id);
-        queue.tick();
-        assert_eq!(queue.jobs[0].phase, Phase::Queued);
         queue.apply_global_settings(&TaskSettings {
             recursive: Some(true),
             ..Default::default()
@@ -651,7 +656,7 @@ mod tests {
     }
     #[test]
     fn root_retry_preserves_ambiguous_inputs_and_waits_for_batch_cleanup() {
-        use smartzip_engine::{root_inputs::VolumeGroupDetails, root_management::FileTaskSnapshot};
+        use smartzip_engine::{root_inputs::VolumeGroupDetails, task_manager::FileTaskSnapshot};
         let mut queue = Queue::default();
         let id = queue.enqueue(request("first.zip"));
         let root = smartzip_core::NodeId::new();

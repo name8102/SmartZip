@@ -25,6 +25,7 @@ pub trait Control: Send + Sync {
         false
     }
     fn progress(&self, _completed: u64, _total: Option<u64>) {}
+    fn item_result(&self, _index: u32, _result: i32) {}
 }
 pub trait OutputFactory: Send + Sync {
     fn open(&self, index: u32) -> io::Result<Option<Box<dyn Write + Send>>>;
@@ -72,6 +73,14 @@ pub struct Entry {
     pub crc: Option<u32>,
     pub block: Option<u64>,
 }
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PhysicalArchive {
+    pub offset: Option<u64>,
+    pub size: Option<u64>,
+    pub tail_size: Option<u64>,
+    pub volumes: Option<u64>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArchiveFlags {
     pub errors: Option<u32>,
@@ -582,6 +591,23 @@ impl Session {
             warnings: get(72)?,
         })
     }
+    /// Public kpidOffset, kpidPhySize, kpidTailSize, and kpidNumVolumes.
+    pub fn physical_archive(&self) -> Result<PhysicalArchive, Error> {
+        let number = |id| {
+            self.api
+                .property(|v| unsafe {
+                    (self.archive.table::<ArchiveVtable>().archive_property)(self.archive.0, id, v)
+                })
+                .map(|p| p.number())
+        };
+        Ok(PhysicalArchive {
+            offset: number(36)?,
+            size: number(44)?,
+            tail_size: number(87)?,
+            volumes: number(39)?,
+        })
+    }
+
     pub fn item_count(&self) -> Result<u32, Error> {
         let mut count = 0;
         let hr =
@@ -663,6 +689,28 @@ impl Session {
         factory: Arc<dyn OutputFactory>,
         control: Arc<dyn Control>,
     ) -> Result<RunReport, Error> {
+        self.run_with_password(
+            indices,
+            test,
+            factory,
+            control,
+            self.options.password.clone(),
+        )
+    }
+
+    /// Set the control before reading selected members of a reused catalog.
+    pub fn set_control(&self, control: Arc<dyn Control>) {
+        self.shared.reset(control);
+    }
+
+    pub fn run_with_password(
+        &mut self,
+        indices: Option<&[u32]>,
+        test: bool,
+        factory: Arc<dyn OutputFactory>,
+        control: Arc<dyn Control>,
+        password: Option<String>,
+    ) -> Result<RunReport, Error> {
         if let Some(indices) = indices {
             if indices.windows(2).any(|pair| pair[0] >= pair[1]) {
                 return Err(Error::message(
@@ -676,7 +724,10 @@ impl Session {
         self.shared.reset(control);
         let (callback, state) = Callback::new(
             self.api.clone(),
-            self.options.clone(),
+            OpenOptions {
+                password,
+                ..self.options.clone()
+            },
             self.shared.clone(),
             Some(factory),
         );

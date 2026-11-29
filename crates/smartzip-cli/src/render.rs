@@ -293,6 +293,11 @@ pub(super) fn build_extract_json_output(
         "skipped": result.skipped,
         "enqueued": result.enqueued,
         "events": result.events,
+        "archive_results": result.archive_results,
+        "duplicates": result.duplicates,
+        "history_duplicate_skipped_count": result.duplicates.iter().filter(|d| !d.pending).count(),
+        "pending_decision_count": result.duplicates.iter().filter(|d| d.pending).count(),
+        "not_executed": result.not_executed,
         "exit_code": result.status.exit_code(),
     })
 }
@@ -373,6 +378,22 @@ pub(super) fn print_extract_result(
             for skipped in &result.skipped {
                 println!("  - {} (depth {})", skipped.path.display(), skipped.depth);
             }
+        }
+        for duplicate in &result.duplicates {
+            println!(
+                "history duplicate {}: {} ({}; previous output: {})",
+                if duplicate.pending {
+                    "requires decision"
+                } else {
+                    "skipped"
+                },
+                duplicate.path.display(),
+                duplicate.last_success_at,
+                duplicate
+                    .output
+                    .as_deref()
+                    .map_or_else(|| "-".into(), |p| p.display().to_string())
+            );
         }
         if show_task_id {
             println!("task-id: {}", result.task_id);

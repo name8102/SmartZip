@@ -46,7 +46,6 @@ fn request(inputs: Vec<PathBuf>, output_dir: PathBuf) -> ExtractWorkflowRequest 
         layout_policy: smartzip_engine::layout::OutputLayoutPolicy::default(),
         single_root_name_policy: smartzip_engine::layout::SingleRootNamePolicy::default(),
         embedded_scan_mode: smartzip_core::EmbeddedScanMode::default(),
-        dominant_min_ratio: 0.70,
         force: false,
         limits: Default::default(),
     }
@@ -70,6 +69,7 @@ async fn extract_records_task_events_and_file_row() {
             &service,
             request(vec![archive.clone()], output.path().to_path_buf()),
             smartzip_engine::ExtractInteraction {
+                duplicate: None,
                 password: None,
                 output: None,
                 embedded: None,
@@ -97,32 +97,17 @@ async fn extract_records_task_events_and_file_row() {
         "completed task should have a finished_at timestamp"
     );
 
-    // The event timeline was persisted, including terminal states.
-    let event_repo = TaskEventRepository::new(db.connection());
-    let events = event_repo.list_by_task(result.task_id.as_str()).unwrap();
-    assert!(
-        events.iter().any(|e| e.event_type == "Started"),
-        "timeline should include a Started event"
-    );
-    assert!(
-        events.iter().any(|e| e.event_type == "OutputCreated"),
-        "timeline should include an OutputCreated event"
-    );
-    assert_eq!(
-        events
-            .iter()
-            .filter(|e| e.event_type == "OutputCreated")
-            .count(),
-        1,
-        "events should be persisted once when the final snapshot is replayed",
-    );
-    assert!(
-        events
-            .iter()
-            .any(|e| e.event_type == "Finished" && e.message == "completed"),
-        "timeline should include the completed Finished event"
-    );
-
+    // Live progress is not persisted; terminal archive rows are queryable.
+    let events = TaskEventRepository::new(db.connection())
+        .list_by_task(result.task_id.as_str())
+        .unwrap();
+    assert!(events
+        .iter()
+        .all(|e| matches!(e.level.as_str(), "warn" | "error")));
+    assert!(result.events.iter().any(|event| matches!(
+        event.kind,
+        smartzip_core::TaskEventKind::OutputCreated { .. }
+    )));
     // A per-file extraction row was logged for the root input.
     let file_repo = FileExtractionRepository::new(db.connection());
     let rows = file_repo.list_by_task(result.task_id.as_str()).unwrap();
@@ -141,20 +126,15 @@ async fn extract_records_task_events_and_file_row() {
         "an extracted row records where it landed"
     );
 
-    assert!(FileExtractionRepository::new(db.connection())
-        .was_extracted(
+    let memory = KnownFileRepository::new(db.connection());
+    let hit = memory
+        .previous_success(
             root.sample_hash.as_deref().unwrap(),
-            root.file_size.unwrap()
-        )
-        .unwrap());
-    // Success without a password or confirmed encoding needs only canonical history.
-    assert!(KnownFileRepository::new(db.connection())
-        .find(
-            root.sample_hash.as_deref().unwrap(),
-            root.file_size.unwrap()
+            root.file_size.unwrap(),
         )
         .unwrap()
-        .is_none());
+        .unwrap();
+    assert!(hit.1.is_some());
 }
 
 #[tokio::test]
@@ -176,6 +156,7 @@ async fn successful_password_is_recorded_on_file_row_and_known_files() {
             &service,
             request(vec![archive.clone()], output.path().to_path_buf()),
             smartzip_engine::ExtractInteraction {
+                duplicate: None,
                 password: None,
                 output: None,
                 embedded: None,
@@ -232,6 +213,7 @@ async fn extraction_without_recorder_writes_no_history() {
             &service,
             request(vec![archive], output.path().to_path_buf()),
             smartzip_engine::ExtractInteraction {
+                duplicate: None,
                 password: None,
                 output: None,
                 ..Default::default()
@@ -251,7 +233,7 @@ async fn extraction_without_recorder_writes_no_history() {
 }
 
 #[tokio::test]
-async fn history_does_not_skip_a_new_destination() {
+async fn history_requires_a_decision_even_after_output_is_moved() {
     let archive = fixture_path("enc_utf8.zip");
     let backend = backend();
     let db = SmartZipDb::in_memory().unwrap();
@@ -266,6 +248,7 @@ async fn history_does_not_skip_a_new_destination() {
             &service,
             request(vec![archive.clone()], first_output.path().to_path_buf()),
             smartzip_engine::ExtractInteraction {
+                duplicate: None,
                 password: None,
                 output: None,
                 embedded: None,
@@ -280,6 +263,7 @@ async fn history_does_not_skip_a_new_destination() {
         .await
         .unwrap();
     assert_eq!(first.processed.len(), 1);
+    first_output.close().unwrap();
 
     let second_output = TempDir::new().unwrap();
     let second = engine
@@ -288,6 +272,7 @@ async fn history_does_not_skip_a_new_destination() {
             &service,
             request(vec![archive.clone()], second_output.path().to_path_buf()),
             smartzip_engine::ExtractInteraction {
+                duplicate: None,
                 password: None,
                 output: None,
                 embedded: None,
@@ -301,13 +286,19 @@ async fn history_does_not_skip_a_new_destination() {
         )
         .await
         .unwrap();
-    assert_eq!(second.processed.len(), 1);
+    assert_eq!(second.processed.len(), 0);
+    assert_eq!(
+        second.status,
+        smartzip_engine::history::TaskCompletionStatus::PendingDecision
+    );
+    assert_eq!(second.duplicates.len(), 1);
+    assert!(second.duplicates[0].output.is_some());
     let duplicate_rows = FileExtractionRepository::new(db.connection())
         .list_by_task(second.task_id.as_str())
         .unwrap();
     assert!(duplicate_rows
         .iter()
-        .any(|row| row.status == "extracted" && row.output_path.is_some()));
+        .any(|row| row.status == "waiting_user" && row.output_path.is_none()));
 
     let forced_output = TempDir::new().unwrap();
     let mut forced_request = request(vec![archive], forced_output.path().to_path_buf());
@@ -318,6 +309,7 @@ async fn history_does_not_skip_a_new_destination() {
             &service,
             forced_request,
             smartzip_engine::ExtractInteraction {
+                duplicate: None,
                 password: None,
                 output: None,
                 embedded: None,
@@ -352,6 +344,7 @@ async fn explicit_encoding_is_saved_for_future_known_file_reuse() {
             &service,
             extract_request,
             smartzip_engine::ExtractInteraction {
+                duplicate: None,
                 password: None,
                 output: None,
                 embedded: None,
@@ -388,6 +381,7 @@ async fn explicit_encoding_is_saved_for_future_known_file_reuse() {
             &service,
             reused_request,
             smartzip_engine::ExtractInteraction {
+                duplicate: None,
                 password: None,
                 output: None,
                 embedded: None,

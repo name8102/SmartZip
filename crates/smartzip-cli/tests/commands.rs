@@ -130,6 +130,7 @@ fn history_dispatch_and_combined_filters_return_only_matching_actions() {
                 encoding_corrected: false,
                 damaged_volumes_json: None,
                 test_report_json: None,
+                details_json: None,
                 created_at: "2026-01-01 00:00:00",
             })
             .unwrap();

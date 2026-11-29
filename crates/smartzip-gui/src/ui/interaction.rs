@@ -42,6 +42,22 @@ impl View {
         .unwrap();
         let mut encodings = vec![];
         let (title, kind, details) = match job.prompt.as_ref().unwrap() {
+            InteractionRequest::Duplicate { duplicate, .. } => (
+                "历史重复",
+                4,
+                format!(
+                    "{}
+上次成功：{}
+输出：{}
+依据：采样指纹和大小",
+                    duplicate.path.display(),
+                    duplicate.last_success_at,
+                    duplicate
+                        .output
+                        .as_deref()
+                        .map_or_else(|| "未知".into(), |p| p.display().to_string())
+                ),
+            ),
             InteractionRequest::Password { path, .. } => {
                 ("需要归档密码", 0, path.display().to_string())
             }
@@ -111,6 +127,12 @@ impl View {
                 ("全部提取".into(), 1),
                 ("跳过".into(), 2),
             ],
+            4 => vec![
+                ("重新解压".into(), 0),
+                ("跳过".into(), 1),
+                ("全部重新解压".into(), 2),
+                ("全部跳过".into(), 3),
+            ],
             _ => vec![("接受检测结果".into(), 0), ("跳过归档".into(), 1)],
         };
         let view = cx.entity();
@@ -150,6 +172,10 @@ impl View {
                         let q=if is_preview{&mut s.previews}else{&mut s.queue};
                         let Some(job)=q.jobs.iter_mut().find(|j|j.id==id&&j.prompt_revision==revision)else{return;};
                         if let Some(prompt)=job.prompt.take(){match prompt{
+                            InteractionRequest::Duplicate{respond,..}=>{
+                                use smartzip_engine::DuplicateChoice;
+                                let _=respond.send(match choice{0=>DuplicateChoice::Extract,2=>DuplicateChoice::ExtractAll,3=>DuplicateChoice::SkipAll,_=>DuplicateChoice::Skip});
+                            },
                             InteractionRequest::Password{respond,..}=>{let _=respond.send(if choice==0{Some(password)}else{None});},
                             InteractionRequest::Output{respond,..}=>{let _=respond.send(match choice{0=>smartzip_engine::OutputCollisionStrategy::Rename,1=>smartzip_engine::OutputCollisionStrategy::Overwrite,_=>smartzip_engine::OutputCollisionStrategy::Skip});},
                             InteractionRequest::Embedded{respond,..}=>{let _=respond.send(match choice{0=>smartzip_engine::EmbeddedSelectionChoice::Extract,1=>smartzip_engine::EmbeddedSelectionChoice::ExtractAll,_=>smartzip_engine::EmbeddedSelectionChoice::Skip});},

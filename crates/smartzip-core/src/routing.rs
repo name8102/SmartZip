@@ -117,6 +117,11 @@ pub struct TaskExecutionContext {
     cancellation: tokio_util::sync::CancellationToken,
     archive_input: Option<crate::ArchiveInput>,
     output_budget: Option<Arc<dyn crate::OutputBudget>>,
+    member_results: bool,
+    verified_member: Option<Arc<dyn Fn(u32, &std::path::Path) + Send + Sync>>,
+    header_password: Option<Arc<str>>,
+    signature_patterns: Option<Arc<Vec<Vec<u8>>>>,
+    pause: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
 struct DiscardingTaskEventSink;
@@ -138,6 +143,11 @@ impl TaskExecutionContext {
             cancellation: tokio_util::sync::CancellationToken::new(),
             archive_input: None,
             output_budget: None,
+            member_results: false,
+            verified_member: None,
+            header_password: None,
+            signature_patterns: None,
+            pause: None,
         }
     }
 
@@ -160,6 +170,64 @@ impl TaskExecutionContext {
         self
     }
 
+    /// Return verified output by index rather than failing the entire attempt.
+    pub fn with_member_results(mut self) -> Self {
+        self.member_results = true;
+        self
+    }
+
+    pub fn member_results(&self) -> bool {
+        self.member_results
+    }
+
+    pub fn with_pause(mut self, pause: tokio::sync::watch::Receiver<bool>) -> Self {
+        self.pause = Some(pause);
+        self
+    }
+
+    pub fn pause(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
+        self.pause.clone()
+    }
+
+    pub fn on_verified_member(
+        mut self,
+        publish: Arc<dyn Fn(u32, &std::path::Path) + Send + Sync>,
+    ) -> Self {
+        self.verified_member = Some(publish);
+        self
+    }
+
+    pub fn publish_verified_member(&self, index: u32, staged: &std::path::Path) -> bool {
+        if let Some(publish) = &self.verified_member {
+            publish(index, staged);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn publishes_members(&self) -> bool {
+        self.verified_member.is_some()
+    }
+
+    pub fn with_header_password(mut self, password: Arc<str>) -> Self {
+        self.header_password = Some(password);
+        self
+    }
+
+    pub fn header_password(&self) -> Option<&str> {
+        self.header_password.as_deref()
+    }
+
+    pub fn with_signature_patterns(mut self, patterns: Arc<Vec<Vec<u8>>>) -> Self {
+        self.signature_patterns = Some(patterns);
+        self
+    }
+
+    pub fn signature_patterns(&self) -> Option<&[Vec<u8>]> {
+        self.signature_patterns.as_deref().map(Vec::as_slice)
+    }
+
     pub fn output_budget(&self) -> Option<Arc<dyn crate::OutputBudget>> {
         self.output_budget.clone()
     }
@@ -178,6 +246,11 @@ impl TaskExecutionContext {
             cancellation,
             archive_input: self.archive_input.clone(),
             output_budget: self.output_budget.clone(),
+            member_results: self.member_results,
+            verified_member: self.verified_member.clone(),
+            header_password: self.header_password.clone(),
+            signature_patterns: self.signature_patterns.clone(),
+            pause: self.pause.clone(),
         }
     }
 
@@ -186,6 +259,10 @@ impl TaskExecutionContext {
             task_id: self.task_id.clone(),
             kind: TaskEventKind::Progress(progress),
         });
+    }
+
+    pub fn task_id(&self) -> &TaskId {
+        &self.task_id
     }
 
     pub fn cancellation_token(&self) -> tokio_util::sync::CancellationToken {

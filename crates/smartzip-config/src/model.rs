@@ -132,12 +132,14 @@ pub enum LogLevel {
 #[serde(default, deny_unknown_fields)]
 pub struct Recursion {
     pub enabled: bool,
+    pub extract_business_containers: bool,
     pub max_depth: Option<usize>,
 }
 impl Default for Recursion {
     fn default() -> Self {
         Self {
             enabled: true,
+            extract_business_containers: false,
             max_depth: None,
         }
     }
@@ -148,14 +150,12 @@ impl Default for Recursion {
 pub struct Embedded {
     pub root: RootScan,
     pub nested: NestedScan,
-    pub dominant_min_ratio: f32,
 }
 impl Default for Embedded {
     fn default() -> Self {
         Self {
             root: RootScan::Auto,
             nested: NestedScan::Auto,
-            dominant_min_ratio: 0.70,
         }
     }
 }
@@ -183,7 +183,7 @@ impl Default for Encoding {
     fn default() -> Self {
         Self {
             mode: "auto".into(),
-            on_suspicious: SuspiciousEncoding::Ask,
+            on_suspicious: SuspiciousEncoding::Accept,
         }
     }
 }
@@ -196,6 +196,8 @@ pub struct Output {
     pub layout: Layout,
     pub single_root_name: SingleRootName,
     pub on_conflict: Conflict,
+    pub incremental: Incremental,
+    pub independent: bool,
 }
 impl Default for Output {
     fn default() -> Self {
@@ -204,7 +206,9 @@ impl Default for Output {
             directory: None,
             layout: Layout::Conservative,
             single_root_name: SingleRootName::Auto,
-            on_conflict: Conflict::Ask,
+            on_conflict: Conflict::Rename,
+            incremental: Incremental::Size,
+            independent: false,
         }
     }
 }
@@ -212,14 +216,14 @@ impl Default for Output {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Reuse {
-    pub skip_completed: bool,
+    pub history: DuplicatePolicy,
     pub password_hint: bool,
     pub encoding_hint: bool,
 }
 impl Default for Reuse {
     fn default() -> Self {
         Self {
-            skip_completed: false,
+            history: DuplicatePolicy::Ask,
             password_hint: true,
             encoding_hint: true,
         }
@@ -230,11 +234,13 @@ impl Default for Reuse {
 #[serde(default, deny_unknown_fields)]
 pub struct CleanupPolicy {
     pub nested_archives: Cleanup,
+    pub sources: Cleanup,
 }
 impl Default for CleanupPolicy {
     fn default() -> Self {
         Self {
             nested_archives: Cleanup::Trash,
+            sources: Cleanup::Keep,
         }
     }
 }
@@ -399,10 +405,7 @@ impl SmartZipConfig {
             }
         }
         self.backends.validate().map_err(std::io::Error::other)?;
-        let ratio = self.extraction.embedded.dominant_min_ratio;
-        if !ratio.is_finite() || !(0.0..=1.0).contains(&ratio) {
-            return fail("extraction.embedded.dominant_min_ratio must be between 0 and 1");
-        }
+
         if self.extraction.output.destination == Destination::Directory
             && self
                 .extraction
@@ -441,3 +444,21 @@ impl SmartZipConfig {
     }
 }
 use crate::ResolvedConfig;
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DuplicatePolicy {
+    #[default]
+    Ask,
+    Skip,
+    Extract,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Incremental {
+    Off,
+    #[default]
+    Size,
+    Crc,
+}

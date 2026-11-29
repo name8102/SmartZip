@@ -46,7 +46,7 @@ smartzip extract archive.zip --no-recursive --stateless
 
 ## 常用策略
 
-以下是可直接使用的配置示例：保留普通后缀递归，关闭产物内容扫描，保留内层归档，只使用手动、本批次和空密码，不访问持久化运行状态。
+以下是可直接使用的配置示例：保留头部和分卷识别，关闭产物深度签名搜索，保留内层归档，只使用手动、本批次和空密码，不访问持久化运行状态。
 
 ```toml
 schema_version = 1
@@ -76,13 +76,18 @@ mode = "off"
 | --- | --- |
 | `extraction.recursion.enabled` / `max_depth` | 默认启用且不限深度；省略 `max_depth` 表示不限，显式 0 只处理根归档；关闭后不遍历产物发现子归档 |
 | `extraction.embedded.root` | `off/auto/ask/all/largest`；`off` 不运行根内容扫描或切片 |
-| `extraction.embedded.nested` | `off/auto/ask/aggressive/all/largest`；`off` 仍允许普通后缀递归；`auto/ask` 不扫描无归档特征的普通产物，`aggressive/all` 扩大候选范围 |
+| `extraction.embedded.nested` | `off/auto/ask/aggressive/all/largest`；`off` 仍启用头部和分卷识别；默认对未知后缀也搜索签名 |
 | `extraction.volumes.auto_discover` | 关闭解压阶段的兄弟卷枚举、自动准备；显式 `test` 的完整性校验仍有自己的分卷收集与诊断流程 |
 | `extraction.encoding.mode` | `auto/backend/utf-8/gb18030/gbk/big5/shift_jis/euc-jp/euc-kr`；`backend` 跳过 SmartZip 编码猜测 |
-| `extraction.encoding.on_suspicious` | `ask/skip/accept` |
+| `extraction.encoding.on_suspicious` | `ask/skip/accept`；默认接受并提示 |
 | `extraction.output.layout` | `conservative/smart/raw/flat-single` |
 | `extraction.output.single_root_name` | `auto/archive/inner/preserve-both` |
-| `extraction.output.on_conflict` | `ask/skip/rename/overwrite` |
+| `extraction.output.on_conflict` | `ask/skip/rename/overwrite`；默认 `rename` |
+| `extraction.output.incremental` | `size`（默认，路径与大小）、`crc`、`off` |
+| `extraction.output.independent` | 每次使用独立输出位置，不合并已有目录 |
+| `extraction.reuse.history` | `ask`（默认）、`skip`、`extract`；不依赖旧输出仍存在 |
+| `extraction.recursion.extract_business_containers` | 默认为 false；默认保留真实业务容器，不依据后缀排除伪装归档 |
+| `extraction.cleanup.sources` | `keep/trash/delete`；仅作用于可以回收的成功逻辑归档，默认 `keep` |
 | `extraction.output.destination` | 默认 `first-input-parent`，整个批次使用首个输入的父目录；`directory` 要求同时设置 `directory` 路径 |
 | `extraction.on_error` | `continue/stop`；`stop` 完成本次失败清理后停止后续队列 |
 | `extraction.cleanup.nested_archives` | `keep/trash/delete`；默认 `trash`，只清理完整成功提交的内层归档 |
@@ -97,9 +102,7 @@ mode = "off"
 
 7-Zip 使用 `seven-zip-library` 原生库后端，自动发现按 `SMARTZIP_7Z_LIBRARY`、应用旁 `lib/7z.so`（macOS 为 `7z.dylib`，Windows 为 `7z.dll`）、`../lib/smartzip/7z.so` 的顺序加载。归档 worker 使用 `SMARTZIP_ARCHIVE_WORKER` 或应用旁的 `smartzip-archive-worker`；Nix wrapper 设置两个绝对路径。自定义安装项使用 `family = "seven-zip-library"` 和 `path = "./lib/7z.so"`，相对路径按配置文件所在目录解析，不搜索 7z/7zz 命令。UnRAR 安装项仍使用 `unrar-cli` 和 `path` 指定可执行文件；自动发现沿用 PATH。关闭 `backends.auto_discover` 或显式禁用安装项仍然生效。`smartzip doctor --json` 可检查实际发现的后端及配置提示。完整分发布局见[原生 7-Zip 说明](native-sevenzip.md)。
 
-关闭递归时内层扫描显示为不生效。统一配置的核心工作流保留根输入；GUI 可另行启用上述成功后回收开关。`trash` 失败保留文件并报告，不降级为永久删除。失败密码尝试的暂存清理、安全检查、取消、预算和提交回滚始终执行。密码仍直接尝试解压到独立暂存目录，不增加每个候选的完整预测试。
-
-资源限制在 `[limits]`：`max_files=0`、`max_output_bytes=0`、`min_free_bytes=0`、`max_nested_candidates=0`。文件数、字节数及候选数的 0 表示不限，余量 0 表示关闭容量检查；文件中的显式限额仍会生效。扫描搜索窗口不等同于完整解析量或峰值内存限制。
+关闭递归时不进行产物发现。`trash` 失败保留文件并提示，不降级成永久删除。资源限制在 `[limits]`：`max_files`、`max_output_bytes`、`min_free_bytes`、`max_nested_candidates`，默认 0（关闭）。预算约束实际写入，扫描搜索窗口不等同于完整解析量或峰值内存限制。
 
 ## 持久化状态
 
@@ -112,9 +115,9 @@ GUI 密码管理页的输入框用于新增密码库条目；列表默认遮罩�
 - `state.known_files="off/read-only/read-write"` 独立控制缓存，仍受全局状态模式约束。
 - `state.database` 可指定数据库路径；数据库仅在当前任务启用的功能需要时打开。只读模式下拒绝修改密码等管理命令。
 
-`extraction.reuse.skip_completed` 默认 `false`。设为 `true` 时，直接查询现有 `file_extractions` 历史：相同采样哈希和大小曾在 `extract` 任务中成功解压，就跳过并提示 `already_extracted`。不要求输出仍存在、不绑定原输出路径；`--force` 强制重解。列目录、测试、失败和跳过记录不算成功解压。去重不另存完成状态，也不设隐含时间窗；清除对应历史后不再跳过。
+长期成功由 `state.known_files` 控制，和普通任务历史独立。历史待决策、目标上的增量跳过及密码/编码提示各自生效。`--force` 只绕过历史确认；若需重新解码相同目标文件，另设 `extraction.output.incremental="off"`。
 
-`state.history=false` 或只读状态禁止写入新历史，但仍可查询既有历史；`state.mode="off"` 不读写状态，因此无法按历史跳过。密码/编码缓存开关不控制历史去重。文件身份使用采样哈希而非全文件摘要，超大文件中段单独修改可能无法区分；需要重新处理时使用 `--force`。
+v9 库首次可写打开时迁移至 v10。旧配置项 `extraction.reuse.skip_completed`、`extraction.embedded.dominant_min_ratio` 已移除；从独立 TOML 中删除这些项，按需要设置 `extraction.reuse.history`。迁移边界见[任务系统](task-system.md#状态数据库)。
 
 ## 解释与安全编辑
 

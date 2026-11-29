@@ -6604,6 +6604,7 @@ checksum = "8ed6a63f02c8539c91a8685a86f4099661ba3da017932f6ebbea6de3f0fa7c90"
 name = "smartzip-archive"
 version = "0.1.0"
 dependencies = [
+ "aho-corasick",
  "async-trait",
  "blake3",
  "crc32fast",
@@ -6665,6 +6666,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.20",
+ "tokio",
  "tokio-util",
  "uuid",
 ]
@@ -6679,7 +6681,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.20",
- "uuid",
 ]
 
 [[package]]
@@ -6718,7 +6719,6 @@ dependencies = [
  "smartzip-platform",
  "smartzip-scanner",
  "tempfile",
- "thiserror 2.0.20",
  "tokio",
  "tokio-util",
  "unicode-normalization",

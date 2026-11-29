@@ -1,0 +1,702 @@
+{
+  "scope": "APFS, warm cache, release, native 7-Zip, fresh destinations",
+  "binaries": {
+    "baseline": "d2065759f355a9c6a1b31653ce65f9178d6dc3f3ba07a8ccc6edad68d00f77c5",
+    "indexed-ipc": "1d8751bf978e1cf293eb2dad72ca24c7eedcb41338ab0d9343c5681e2a9b9443",
+    "updated": "1d8751bf978e1cf293eb2dad72ca24c7eedcb41338ab0d9343c5681e2a9b9443",
+    "updated-two-slots": "1d8751bf978e1cf293eb2dad72ca24c7eedcb41338ab0d9343c5681e2a9b9443",
+    "updated-four-slots": "1d8751bf978e1cf293eb2dad72ca24c7eedcb41338ab0d9343c5681e2a9b9443"
+  },
+  "cases": {
+    "3000 deflated members, recursive": {
+      "baseline": {
+        "samples": [
+          {
+            "wall_s": 0.35602775000734255,
+            "user_s": 0.06,
+            "sys_s": 0.22,
+            "max_rss_bytes": 40189952,
+            "files": 3000
+          },
+          {
+            "wall_s": 0.32207066705450416,
+            "user_s": 0.06,
+            "sys_s": 0.25,
+            "max_rss_bytes": 41058304,
+            "files": 3000
+          },
+          {
+            "wall_s": 0.31108033400960267,
+            "user_s": 0.06,
+            "sys_s": 0.24,
+            "max_rss_bytes": 41205760,
+            "files": 3000
+          },
+          {
+            "wall_s": 0.4210489579709247,
+            "user_s": 0.06,
+            "sys_s": 0.26,
+            "max_rss_bytes": 41140224,
+            "files": 3000
+          },
+          {
+            "wall_s": 0.39653570897644386,
+            "user_s": 0.06,
+            "sys_s": 0.25,
+            "max_rss_bytes": 40763392,
+            "files": 3000
+          }
+        ],
+        "median_s": 0.35602775000734255
+      },
+      "indexed-ipc": {
+        "samples": [
+          {
+            "wall_s": 1.0677238749922253,
+            "user_s": 0.07,
+            "sys_s": 0.49,
+            "max_rss_bytes": 39845888,
+            "files": 3000
+          },
+          {
+            "wall_s": 0.6746385419974104,
+            "user_s": 0.06,
+            "sys_s": 0.55,
+            "max_rss_bytes": 40239104,
+            "files": 3000
+          },
+          {
+            "wall_s": 0.6506165000027977,
+            "user_s": 0.06,
+            "sys_s": 0.56,
+            "max_rss_bytes": 42582016,
+            "files": 3000
+          },
+          {
+            "wall_s": 0.6637542499811389,
+            "user_s": 0.08,
+            "sys_s": 0.57,
+            "max_rss_bytes": 40091648,
+            "files": 3000
+          },
+          {
+            "wall_s": 0.7202167920186184,
+            "user_s": 0.06,
+            "sys_s": 0.56,
+            "max_rss_bytes": 40517632,
+            "files": 3000
+          }
+        ],
+        "median_s": 0.6746385419974104
+      },
+      "updated": {
+        "samples": [
+          {
+            "wall_s": 0.4671684170025401,
+            "user_s": 0.04,
+            "sys_s": 0.23,
+            "max_rss_bytes": 37060608,
+            "files": 3000
+          },
+          {
+            "wall_s": 0.5280399580369703,
+            "user_s": 0.04,
+            "sys_s": 0.23,
+            "max_rss_bytes": 36880384,
+            "files": 3000
+          },
+          {
+            "wall_s": 0.4111940829898231,
+            "user_s": 0.04,
+            "sys_s": 0.22,
+            "max_rss_bytes": 37027840,
+            "files": 3000
+          },
+          {
+            "wall_s": 0.43148899998050183,
+            "user_s": 0.04,
+            "sys_s": 0.24,
+            "max_rss_bytes": 37011456,
+            "files": 3000
+          },
+          {
+            "wall_s": 0.5246928749838844,
+            "user_s": 0.04,
+            "sys_s": 0.26,
+            "max_rss_bytes": 37765120,
+            "files": 3000
+          }
+        ],
+        "median_s": 0.4671684170025401
+      }
+    },
+    "32 small independent archives": {
+      "baseline": {
+        "samples": [
+          {
+            "wall_s": 1.472738207958173,
+            "user_s": 0.52,
+            "sys_s": 0.09,
+            "max_rss_bytes": 40337408,
+            "files": 32
+          },
+          {
+            "wall_s": 1.4189714589738287,
+            "user_s": 0.52,
+            "sys_s": 0.09,
+            "max_rss_bytes": 42795008,
+            "files": 32
+          },
+          {
+            "wall_s": 1.400850999983959,
+            "user_s": 0.51,
+            "sys_s": 0.09,
+            "max_rss_bytes": 40566784,
+            "files": 32
+          },
+          {
+            "wall_s": 0.8069840419921093,
+            "user_s": 0.48,
+            "sys_s": 0.08,
+            "max_rss_bytes": 40353792,
+            "files": 32
+          },
+          {
+            "wall_s": 1.4350190830300562,
+            "user_s": 0.52,
+            "sys_s": 0.1,
+            "max_rss_bytes": 42958848,
+            "files": 32
+          }
+        ],
+        "median_s": 1.4189714589738287
+      },
+      "indexed-ipc": {
+        "samples": [
+          {
+            "wall_s": 0.2544836250017397,
+            "user_s": 0.06,
+            "sys_s": 0.05,
+            "max_rss_bytes": 33341440,
+            "files": 32
+          },
+          {
+            "wall_s": 0.2468339159968309,
+            "user_s": 0.05,
+            "sys_s": 0.04,
+            "max_rss_bytes": 33505280,
+            "files": 32
+          },
+          {
+            "wall_s": 0.2475000419653952,
+            "user_s": 0.06,
+            "sys_s": 0.05,
+            "max_rss_bytes": 33439744,
+            "files": 32
+          },
+          {
+            "wall_s": 0.24633566703414544,
+            "user_s": 0.06,
+            "sys_s": 0.05,
+            "max_rss_bytes": 33325056,
+            "files": 32
+          },
+          {
+            "wall_s": 0.24525775003712624,
+            "user_s": 0.05,
+            "sys_s": 0.05,
+            "max_rss_bytes": 33488896,
+            "files": 32
+          }
+        ],
+        "median_s": 0.2468339159968309
+      },
+      "updated": {
+        "samples": [
+          {
+            "wall_s": 0.25033870799234137,
+            "user_s": 0.06,
+            "sys_s": 0.05,
+            "max_rss_bytes": 33882112,
+            "files": 32
+          },
+          {
+            "wall_s": 0.2479762919829227,
+            "user_s": 0.05,
+            "sys_s": 0.05,
+            "max_rss_bytes": 33210368,
+            "files": 32
+          },
+          {
+            "wall_s": 0.24350791599135846,
+            "user_s": 0.05,
+            "sys_s": 0.04,
+            "max_rss_bytes": 33308672,
+            "files": 32
+          },
+          {
+            "wall_s": 0.05848512501688674,
+            "user_s": 0.05,
+            "sys_s": 0.04,
+            "max_rss_bytes": 33177600,
+            "files": 32
+          },
+          {
+            "wall_s": 0.24274508300004527,
+            "user_s": 0.05,
+            "sys_s": 0.05,
+            "max_rss_bytes": 33161216,
+            "files": 32
+          }
+        ],
+        "median_s": 0.24350791599135846
+      },
+      "updated-two-slots": {
+        "samples": [
+          {
+            "wall_s": 0.11411620798753574,
+            "user_s": 0.03,
+            "sys_s": 0.02,
+            "max_rss_bytes": 32849920,
+            "files": 32
+          },
+          {
+            "wall_s": 0.11613049998413771,
+            "user_s": 0.03,
+            "sys_s": 0.02,
+            "max_rss_bytes": 33013760,
+            "files": 32
+          },
+          {
+            "wall_s": 0.11283791699679568,
+            "user_s": 0.03,
+            "sys_s": 0.02,
+            "max_rss_bytes": 33456128,
+            "files": 32
+          },
+          {
+            "wall_s": 0.07919429102912545,
+            "user_s": 0.03,
+            "sys_s": 0.02,
+            "max_rss_bytes": 32899072,
+            "files": 32
+          },
+          {
+            "wall_s": 0.11663045902969316,
+            "user_s": 0.03,
+            "sys_s": 0.02,
+            "max_rss_bytes": 32948224,
+            "files": 32
+          }
+        ],
+        "median_s": 0.11411620798753574
+      },
+      "updated-four-slots": {
+        "samples": [
+          {
+            "wall_s": 0.1373602079693228,
+            "user_s": 0.03,
+            "sys_s": 0.02,
+            "max_rss_bytes": 33161216,
+            "files": 32
+          },
+          {
+            "wall_s": 0.13303429196821526,
+            "user_s": 0.03,
+            "sys_s": 0.02,
+            "max_rss_bytes": 33144832,
+            "files": 32
+          },
+          {
+            "wall_s": 0.05881787498947233,
+            "user_s": 0.03,
+            "sys_s": 0.02,
+            "max_rss_bytes": 33079296,
+            "files": 32
+          },
+          {
+            "wall_s": 0.13247025001328439,
+            "user_s": 0.03,
+            "sys_s": 0.02,
+            "max_rss_bytes": 33079296,
+            "files": 32
+          },
+          {
+            "wall_s": 0.13668270799098536,
+            "user_s": 0.03,
+            "sys_s": 0.02,
+            "max_rss_bytes": 34258944,
+            "files": 32
+          }
+        ],
+        "median_s": 0.13303429196821526
+      }
+    },
+    "256 MiB stored member": {
+      "baseline": {
+        "samples": [
+          {
+            "wall_s": 0.29992774996208027,
+            "user_s": 0.1,
+            "sys_s": 0.13,
+            "max_rss_bytes": 41156608,
+            "files": 1
+          },
+          {
+            "wall_s": 0.16479779197834432,
+            "user_s": 0.09,
+            "sys_s": 0.11,
+            "max_rss_bytes": 41091072,
+            "files": 1
+          },
+          {
+            "wall_s": 0.16792120796162635,
+            "user_s": 0.09,
+            "sys_s": 0.11,
+            "max_rss_bytes": 41156608,
+            "files": 1
+          },
+          {
+            "wall_s": 0.16689179197419435,
+            "user_s": 0.09,
+            "sys_s": 0.11,
+            "max_rss_bytes": 41172992,
+            "files": 1
+          },
+          {
+            "wall_s": 0.16667166602564976,
+            "user_s": 0.09,
+            "sys_s": 0.11,
+            "max_rss_bytes": 41009152,
+            "files": 1
+          }
+        ],
+        "median_s": 0.16689179197419435
+      },
+      "indexed-ipc": {
+        "samples": [
+          {
+            "wall_s": 0.2585000830003992,
+            "user_s": 0.04,
+            "sys_s": 0.07,
+            "max_rss_bytes": 30752768,
+            "files": 1
+          },
+          {
+            "wall_s": 0.1842750000068918,
+            "user_s": 0.04,
+            "sys_s": 0.06,
+            "max_rss_bytes": 30818304,
+            "files": 1
+          },
+          {
+            "wall_s": 0.131584084010683,
+            "user_s": 0.04,
+            "sys_s": 0.06,
+            "max_rss_bytes": 30883840,
+            "files": 1
+          },
+          {
+            "wall_s": 0.13074024999514222,
+            "user_s": 0.04,
+            "sys_s": 0.06,
+            "max_rss_bytes": 30851072,
+            "files": 1
+          },
+          {
+            "wall_s": 0.13143399998079985,
+            "user_s": 0.04,
+            "sys_s": 0.06,
+            "max_rss_bytes": 30883840,
+            "files": 1
+          }
+        ],
+        "median_s": 0.131584084010683
+      },
+      "updated": {
+        "samples": [
+          {
+            "wall_s": 0.24130645801778883,
+            "user_s": 0.03,
+            "sys_s": 0.0,
+            "max_rss_bytes": 30883840,
+            "files": 1
+          },
+          {
+            "wall_s": 0.22819079196779057,
+            "user_s": 0.03,
+            "sys_s": 0.0,
+            "max_rss_bytes": 30883840,
+            "files": 1
+          },
+          {
+            "wall_s": 0.10811633395496756,
+            "user_s": 0.02,
+            "sys_s": 0.0,
+            "max_rss_bytes": 30851072,
+            "files": 1
+          },
+          {
+            "wall_s": 0.10748024994973093,
+            "user_s": 0.02,
+            "sys_s": 0.0,
+            "max_rss_bytes": 30736384,
+            "files": 1
+          },
+          {
+            "wall_s": 0.1072262090165168,
+            "user_s": 0.03,
+            "sys_s": 0.0,
+            "max_rss_bytes": 30851072,
+            "files": 1
+          }
+        ],
+        "median_s": 0.10811633395496756
+      }
+    },
+    "16 wrong AES passwords, then valid": {
+      "baseline": {
+        "samples": [
+          {
+            "wall_s": 0.11753925000084564,
+            "user_s": 0.07,
+            "sys_s": 0.03,
+            "max_rss_bytes": 39550976,
+            "files": 1
+          },
+          {
+            "wall_s": 0.11164020904107019,
+            "user_s": 0.07,
+            "sys_s": 0.02,
+            "max_rss_bytes": 39387136,
+            "files": 1
+          },
+          {
+            "wall_s": 0.11174983298406005,
+            "user_s": 0.07,
+            "sys_s": 0.02,
+            "max_rss_bytes": 39485440,
+            "files": 1
+          },
+          {
+            "wall_s": 0.11320491699734703,
+            "user_s": 0.07,
+            "sys_s": 0.03,
+            "max_rss_bytes": 39469056,
+            "files": 1
+          },
+          {
+            "wall_s": 0.11706483300076798,
+            "user_s": 0.07,
+            "sys_s": 0.03,
+            "max_rss_bytes": 39534592,
+            "files": 1
+          }
+        ],
+        "median_s": 0.11320491699734703
+      },
+      "indexed-ipc": {
+        "samples": [
+          {
+            "wall_s": 0.05005145899485797,
+            "user_s": 0.03,
+            "sys_s": 0.0,
+            "max_rss_bytes": 31457280,
+            "files": 1
+          },
+          {
+            "wall_s": 0.04865716595668346,
+            "user_s": 0.02,
+            "sys_s": 0.0,
+            "max_rss_bytes": 31522816,
+            "files": 1
+          },
+          {
+            "wall_s": 0.04875966702820733,
+            "user_s": 0.02,
+            "sys_s": 0.0,
+            "max_rss_bytes": 31293440,
+            "files": 1
+          },
+          {
+            "wall_s": 0.04885958303930238,
+            "user_s": 0.02,
+            "sys_s": 0.0,
+            "max_rss_bytes": 31424512,
+            "files": 1
+          },
+          {
+            "wall_s": 0.05427562503609806,
+            "user_s": 0.03,
+            "sys_s": 0.0,
+            "max_rss_bytes": 31424512,
+            "files": 1
+          }
+        ],
+        "median_s": 0.04885958303930238
+      },
+      "updated": {
+        "samples": [
+          {
+            "wall_s": 0.05044700001599267,
+            "user_s": 0.02,
+            "sys_s": 0.0,
+            "max_rss_bytes": 31424512,
+            "files": 1
+          },
+          {
+            "wall_s": 0.05099070898722857,
+            "user_s": 0.03,
+            "sys_s": 0.0,
+            "max_rss_bytes": 31490048,
+            "files": 1
+          },
+          {
+            "wall_s": 0.0499782080296427,
+            "user_s": 0.02,
+            "sys_s": 0.0,
+            "max_rss_bytes": 31440896,
+            "files": 1
+          },
+          {
+            "wall_s": 0.05151087499689311,
+            "user_s": 0.03,
+            "sys_s": 0.0,
+            "max_rss_bytes": 31473664,
+            "files": 1
+          },
+          {
+            "wall_s": 0.05434645799687132,
+            "user_s": 0.03,
+            "sys_s": 0.0,
+            "max_rss_bytes": 31326208,
+            "files": 1
+          }
+        ],
+        "median_s": 0.05099070898722857
+      }
+    },
+    "incremental 3000 members": {
+      "baseline": {
+        "samples": [
+          {
+            "wall_s": 0.421518457995262,
+            "user_s": 0.06,
+            "sys_s": 0.26,
+            "max_rss_bytes": 42958848,
+            "files": 6000
+          },
+          {
+            "wall_s": 0.4089708750252612,
+            "user_s": 0.06,
+            "sys_s": 0.23,
+            "max_rss_bytes": 43499520,
+            "files": 6000
+          },
+          {
+            "wall_s": 0.3036284170229919,
+            "user_s": 0.06,
+            "sys_s": 0.23,
+            "max_rss_bytes": 43220992,
+            "files": 6000
+          },
+          {
+            "wall_s": 0.5458422920200974,
+            "user_s": 0.08,
+            "sys_s": 0.26,
+            "max_rss_bytes": 43728896,
+            "files": 6000
+          },
+          {
+            "wall_s": 0.45680983300553635,
+            "user_s": 0.07,
+            "sys_s": 0.25,
+            "max_rss_bytes": 43171840,
+            "files": 6000
+          }
+        ],
+        "median_s": 0.421518457995262
+      },
+      "indexed-ipc": {
+        "samples": [
+          {
+            "wall_s": 0.06426979199750349,
+            "user_s": 0.03,
+            "sys_s": 0.01,
+            "max_rss_bytes": 34766848,
+            "files": 3000
+          },
+          {
+            "wall_s": 0.062156083004083484,
+            "user_s": 0.03,
+            "sys_s": 0.01,
+            "max_rss_bytes": 34701312,
+            "files": 3000
+          },
+          {
+            "wall_s": 0.060207624977920204,
+            "user_s": 0.03,
+            "sys_s": 0.01,
+            "max_rss_bytes": 34734080,
+            "files": 3000
+          },
+          {
+            "wall_s": 0.13347029202850536,
+            "user_s": 0.03,
+            "sys_s": 0.01,
+            "max_rss_bytes": 35012608,
+            "files": 3000
+          },
+          {
+            "wall_s": 0.06384329102002084,
+            "user_s": 0.03,
+            "sys_s": 0.01,
+            "max_rss_bytes": 34865152,
+            "files": 3000
+          }
+        ],
+        "median_s": 0.06384329102002084
+      },
+      "updated": {
+        "samples": [
+          {
+            "wall_s": 0.062187874980736524,
+            "user_s": 0.03,
+            "sys_s": 0.01,
+            "max_rss_bytes": 34717696,
+            "files": 3000
+          },
+          {
+            "wall_s": 0.06258520798292011,
+            "user_s": 0.03,
+            "sys_s": 0.01,
+            "max_rss_bytes": 34832384,
+            "files": 3000
+          },
+          {
+            "wall_s": 0.060169333999510854,
+            "user_s": 0.03,
+            "sys_s": 0.01,
+            "max_rss_bytes": 34914304,
+            "files": 3000
+          },
+          {
+            "wall_s": 0.14595545904012397,
+            "user_s": 0.03,
+            "sys_s": 0.01,
+            "max_rss_bytes": 35225600,
+            "files": 3000
+          },
+          {
+            "wall_s": 0.06376175000332296,
+            "user_s": 0.03,
+            "sys_s": 0.01,
+            "max_rss_bytes": 34783232,
+            "files": 3000
+          }
+        ],
+        "median_s": 0.06258520798292011
+      }
+    }
+  }
+}

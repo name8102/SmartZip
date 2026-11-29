@@ -67,9 +67,11 @@ def main():
             stream.write(small.read_bytes())
         report = run(['detect', carrier])
         assert 'Zip' in json.dumps(report) or 'zip' in json.dumps(report), report
+        check = '192 MiB empty prefix: finds trailing ZIP'
         if measurements[-1]['sampled_cli_peak_rss_kib']:
             assert measurements[-1]['sampled_cli_peak_rss_kib'] < 128 * 1024, measurements[-1]
-        checks.append('192 MiB empty prefix: finds trailing ZIP; Linux sampled CLI RSS below 128 MiB')
+            check += '; sampled CLI RSS below 128 MiB'
+        checks.append(check)
 
         many = root/'many.zip'
         with zipfile.ZipFile(many, 'w', zipfile.ZIP_DEFLATED) as z:
@@ -79,10 +81,12 @@ def main():
         target = output/'many'
         target.mkdir(parents=True)
         (target/'old.txt').write_text('old')
-        run(['extract', many, '--output', output, '--layout', 'raw', '--on-conflict', 'overwrite', '--max-files', '2000'], expected=1)
-        assert list(target.iterdir()) == [target/'old.txt'] and (target/'old.txt').read_text() == 'old'
+        run(['extract', many, '--output', output, '--layout', 'raw', '--on-conflict', 'overwrite', '--max-files', '2000'], expected=2)
+        assert (target/'old.txt').read_text() == 'old'
+        verified = list(p for p in target.iterdir() if p.name != 'old.txt')
+        assert 0 < len(verified) <= 2000 and all(p.read_text() == f'file {int(p.stem)}' for p in verified)
         assert not list(output.glob('.smartzip-*'))
-        checks.append('4000 small files with 2000-entry cap: fails safely, preserves previous output, cleans staging')
+        checks.append('4000 small files with 2000-file cap: retains verified members and previous output, cleans staging')
 
         archives = []
         for i in range(3):

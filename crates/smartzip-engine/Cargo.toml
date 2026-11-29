@@ -23,9 +23,7 @@ futures-util.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 tempfile.workspace = true
-thiserror.workspace = true
 unicode-normalization.workspace = true
-walkdir.workspace = true
 zip.workspace = true
 infer.workspace = true
 regex.workspace = true
@@ -36,4 +34,5 @@ crc32fast.workspace = true
 libc.workspace = true
 
 [dev-dependencies]
+walkdir.workspace = true
 rstest.workspace = true

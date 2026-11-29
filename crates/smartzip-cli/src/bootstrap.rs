@@ -125,12 +125,7 @@ pub(super) fn apply_cli_overrides(
             patches.push((key.into(), value.into()));
         }
     }
-    if let Some(value) = explicit("dominant_min_ratio") {
-        patches.push((
-            "extraction.embedded.dominant_min_ratio".into(),
-            toml::Value::Float(value.parse()?),
-        ));
-    }
+
     for (id, key, value) in [
         ("stateless", "state.mode", toml::Value::String("off".into())),
         ("non_interactive", "interaction.mode", "never".into()),

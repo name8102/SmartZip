@@ -91,26 +91,36 @@ impl WireInput {
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Request {
     pub library: OsPath,
+    pub catalog_id: String,
+    pub header_password: Option<String>,
+    pub paused: bool,
     pub input: WireInput,
     pub name: String,
     pub format: Option<String>,
     pub password: Option<String>,
     pub operation: Operation,
+    pub direct_output: Option<OsPath>,
+    pub signature_patterns: Option<Vec<Vec<u8>>>,
 }
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Operation {
     Probe,
     List,
     Verify,
-    Decode { indices: Option<Vec<u32>> },
+    Decode {
+        indices: Option<Vec<u32>>,
+        report_members: bool,
+    },
 }
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Event {
+    Done,
     Probe {
         format: String,
         encrypted: Option<bool>,
     },
     Catalog {
+        physical: smartzip_sevenzip::PhysicalArchive,
         format: String,
         item_count: u32,
         entries: Vec<Entry>,
@@ -122,6 +132,7 @@ pub(crate) enum Event {
     Report {
         report: RunReport,
         verification: Option<Verification>,
+        signature_hits: Option<std::collections::BTreeSet<u32>>,
     },
     Error(Error),
 }
@@ -147,6 +158,7 @@ pub(crate) enum Frame<'a> {
     Event(Event),
     Data { index: u32, bytes: &'a [u8] },
     End(u32),
+    Item { index: u32, result: i32 },
 }
 
 pub(crate) const DATA_CHUNK: usize = 64 * 1024;
@@ -161,6 +173,8 @@ struct Pipe {
     output: Mutex<BufWriter<io::Stdout>>,
     failed: AtomicBool,
     last_progress: Mutex<Option<std::time::Instant>>,
+    control: Arc<ControlGate>,
+    report_members: bool,
 }
 impl Pipe {
     fn event(&self, event: &Event) -> io::Result<()> {
@@ -194,7 +208,26 @@ impl Pipe {
 }
 impl Control for Pipe {
     fn cancelled(&self) -> bool {
-        self.failed.load(Ordering::Relaxed)
+        if self.failed.load(Ordering::Relaxed) {
+            return true;
+        }
+        let (state, wake) = &*self.control;
+        // The control reader runs independently from the native decoder.
+        *wake
+            .wait_while(state.lock().unwrap(), |state| *state == b'p')
+            .unwrap()
+            == b'c'
+    }
+    fn item_result(&self, index: u32, result: i32) {
+        if self.report_members {
+            // Fixed-size frames stay buffered until a progress/report flush.
+            let mut frame = [3; 9];
+            frame[1..5].copy_from_slice(&index.to_le_bytes());
+            frame[5..].copy_from_slice(&result.to_le_bytes());
+            if self.output.lock().unwrap().write_all(&frame).is_err() {
+                self.failed.store(true, Ordering::Relaxed);
+            }
+        }
     }
     fn progress(&self, completed: u64, total: Option<u64>) {
         let publish = if let Ok(mut last) = self.last_progress.lock() {
@@ -247,22 +280,176 @@ impl Write for Stream {
         Ok(())
     }
 }
+/// Only numeric files in a caller-owned private directory. The worker does
+/// not interpret archive names or have access to destination paths.
+struct DiskFactory {
+    root: PathBuf,
+    output_indices: std::collections::HashMap<u32, (Option<u32>, Option<u64>)>,
+    scanner: Option<Arc<StreamSignatures>>,
+}
+struct StreamSignatures {
+    matcher: aho_corasick::AhoCorasick,
+    overlap: usize,
+    hits: Mutex<std::collections::BTreeSet<u32>>,
+}
+impl StreamSignatures {
+    fn new(patterns: Vec<Vec<u8>>) -> Option<Self> {
+        let overlap = patterns.iter().map(Vec::len).max()?.saturating_sub(1);
+        Some(Self {
+            matcher: aho_corasick::AhoCorasick::new(patterns).ok()?,
+            overlap,
+            hits: Mutex::default(),
+        })
+    }
+}
+struct DiskStream {
+    file: std::fs::File,
+    scanner: Option<Arc<StreamSignatures>>,
+    mode: Option<u32>,
+    modified: Option<u64>,
+    index: u32,
+    tail: Vec<u8>,
+    hit: bool,
+}
+impl Write for DiskStream {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.file.write_all(bytes)?;
+        let Some(scanner) = self.scanner.as_ref().filter(|_| !self.hit) else {
+            return Ok(bytes.len());
+        };
+        let overlap = scanner.overlap;
+        let boundary = bytes.len().min(overlap);
+        self.tail.extend_from_slice(&bytes[..boundary]);
+        self.hit = scanner.matcher.is_match(&self.tail) || scanner.matcher.is_match(bytes);
+        if self.hit {
+            scanner.hits.lock().unwrap().insert(self.index);
+        } else if bytes.len() >= overlap {
+            self.tail.clear();
+            self.tail.extend_from_slice(&bytes[bytes.len() - overlap..]);
+        } else if self.tail.len() > overlap {
+            self.tail.drain(..self.tail.len() - overlap);
+        }
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        crate::sevenzip::set_file_metadata(&self.file, self.mode, self.modified)
+    }
+}
+impl OutputFactory for DiskFactory {
+    fn open(&self, index: u32) -> io::Result<Option<Box<dyn Write + Send>>> {
+        let Some(&(mode, modified)) = self.output_indices.get(&index) else {
+            return Ok(None);
+        };
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(self.root.join(index.to_string()))?;
+        Ok(Some(Box::new(DiskStream {
+            file,
+            scanner: self.scanner.clone(),
+            mode,
+            modified,
+            index,
+            tail: Vec::new(),
+            hit: false,
+        })))
+    }
+}
+
+type ControlGate = (Mutex<u8>, std::sync::Condvar);
+
+fn read_requests(send: std::sync::mpsc::Sender<Request>, gate: &ControlGate) -> io::Result<()> {
+    let mut input = io::stdin().lock();
+    let mut command = [0];
+    while input.read_exact(&mut command).is_ok() {
+        let action = match command[0] {
+            b'q' => {
+                let mut length = [0; 8];
+                input.read_exact(&mut length)?;
+                let length =
+                    usize::try_from(u64::from_le_bytes(length)).map_err(io::Error::other)?;
+                let mut bytes = vec![0; length];
+                input.read_exact(&mut bytes)?;
+                let request: Request = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+                *gate.0.lock().unwrap() = if request.paused { b'p' } else { b'r' };
+                send.send(request).map_err(io::Error::other)?;
+                continue;
+            }
+            b'p' | b'r' | b'c' => command[0],
+            _ => {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "unknown worker command",
+                ))
+            }
+        };
+        *gate.0.lock().unwrap() = action;
+        gate.1.notify_all();
+    }
+    Ok(())
+}
+
 /// Worker entry point, not an application API.
 pub fn run() -> io::Result<()> {
-    let mut input = io::stdin().lock();
-    let mut length = [0; 8];
-    input.read_exact(&mut length)?;
-    let length = usize::try_from(u64::from_le_bytes(length)).map_err(io::Error::other)?;
-    let mut data = vec![0; length];
-    input.read_exact(&mut data)?;
-    let request: Request = serde_json::from_slice(&data).map_err(io::Error::other)?;
-    let pipe = Arc::new(Pipe {
-        output: Mutex::new(BufWriter::with_capacity(2 * DATA_CHUNK, io::stdout())),
-        failed: AtomicBool::new(false),
-        last_progress: Mutex::new(None),
+    let gate = Arc::new((Mutex::new(b'r'), std::sync::Condvar::new()));
+    let (send, receive) = std::sync::mpsc::channel();
+    let reader = gate.clone();
+    std::thread::spawn(move || {
+        let _ = read_requests(send, &reader);
+        *reader.0.lock().unwrap() = b'c';
+        reader.1.notify_all();
     });
-    let result = (|| {
-        let library = Library::load(&request.library.path())?;
+    let mut library = None;
+    let mut cached = None;
+    for request in receive {
+        let pipe = Arc::new(Pipe {
+            output: Mutex::new(BufWriter::with_capacity(2 * DATA_CHUNK, io::stdout())),
+            failed: AtomicBool::new(false),
+            last_progress: Mutex::new(None),
+            control: gate.clone(),
+            report_members: matches!(
+                request.operation,
+                Operation::Decode {
+                    report_members: true,
+                    ..
+                }
+            ),
+        });
+        match serve(request, &pipe, &mut library, &mut cached) {
+            Ok(Some(event)) => pipe.event(&event)?,
+            Ok(None) => {}
+            Err(error) => pipe.event(&Event::Error(error))?,
+        }
+        pipe.event(&Event::Done)?;
+    }
+    Ok(())
+}
+
+struct OpenCatalog {
+    id: String,
+    session: smartzip_sevenzip::Session,
+    entries: Option<Vec<Entry>>,
+}
+
+fn serve(
+    request: Request,
+    pipe: &Arc<Pipe>,
+    library: &mut Option<Library>,
+    cached: &mut Option<OpenCatalog>,
+) -> Result<Option<Event>, Error> {
+    let direct_output = request.direct_output.map(OsPath::path);
+    if library.is_none() {
+        *library = Some(Library::load(&request.library.path())?);
+    }
+    let session_default_name = request.name.clone();
+    // Verify and plain probe must authenticate independently. Reuse only
+    // an indexed decode of the exact catalog previously listed/decoded.
+    let reuse = pipe.report_members
+        && cached
+            .as_ref()
+            .is_some_and(|catalog| catalog.id == request.catalog_id);
+    if !reuse {
+        *cached = None;
         let source = request.input.input();
         let stream = crate::source::InputReader::open(&source).map_err(|e| Error {
             message: e.to_string(),
@@ -271,105 +458,152 @@ pub fn run() -> io::Result<()> {
             flags: Default::default(),
             stream_errors: vec![],
         })?;
-        let session_default_name = request.name.clone();
-        let mut session = library.open(
+        let session = library.as_ref().unwrap().open(
             Box::new(stream),
             OpenOptions {
                 format: request.format,
                 name: request.name,
-                password: request.password,
+                password: request.header_password.or_else(|| request.password.clone()),
                 volumes: source.volumes,
             },
             pipe.clone(),
         )?;
-        let protocol_error = |e: io::Error| Error {
-            message: e.to_string(),
-            hresult: None,
-            password_requested: false,
-            flags: Default::default(),
-            stream_errors: vec![],
-        };
-        let list = matches!(&request.operation, Operation::List);
-        let (indices, test) = match request.operation {
-            Operation::Probe => {
-                pipe.event(&Event::Probe {
-                    format: session.format().to_owned(),
-                    encrypted: session.encrypted()?,
-                })
-                .map_err(protocol_error)?;
-                return Ok(None);
-            }
-            Operation::Verify => (None, true),
-            Operation::List => (None, false),
-            Operation::Decode { indices } => (indices, false),
-        };
-        let name_entries = |entries: &mut [Entry]| {
-            for entry in entries {
-                if entry.name.is_empty() {
-                    entry.name = std::path::Path::new(&session_default_name)
-                        .file_stem()
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or(std::ffi::OsStr::new("data"))
-                        .to_string_lossy()
-                        .into_owned();
-                }
-            }
-        };
-        if !test {
-            let mut entries = match &indices {
-                Some(indices) => session.entries_at(indices)?,
-                None => session.entries()?,
-            };
-            name_entries(&mut entries);
-            pipe.event(&Event::Catalog {
+        *cached = Some(OpenCatalog {
+            id: request.catalog_id,
+            session,
+            entries: None,
+        });
+    }
+    let OpenCatalog {
+        session,
+        entries: catalog_entries,
+        ..
+    } = cached.as_mut().unwrap();
+    session.set_control(pipe.clone());
+    let protocol_error = |e: io::Error| Error {
+        message: e.to_string(),
+        hresult: None,
+        password_requested: false,
+        flags: Default::default(),
+        stream_errors: vec![],
+    };
+    let list = matches!(&request.operation, Operation::List);
+    let (indices, test) = match request.operation {
+        Operation::Probe => {
+            pipe.event(&Event::Probe {
                 format: session.format().to_owned(),
-                item_count: session.item_count()?,
-                entries,
+                encrypted: session.encrypted()?,
             })
             .map_err(protocol_error)?;
-            if list {
-                return Ok(None);
+            return Ok(None);
+        }
+        Operation::Verify => (None, true),
+        Operation::List => (None, false),
+        Operation::Decode { indices, .. } => (indices, false),
+    };
+    let name_entries = |entries: &mut [Entry]| {
+        for entry in entries {
+            if entry.name.is_empty() {
+                entry.name = std::path::Path::new(&session_default_name)
+                    .file_stem()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(std::ffi::OsStr::new("data"))
+                    .to_string_lossy()
+                    .into_owned();
             }
         }
-        let report = session.run(
-            indices.as_deref(),
-            test,
-            Arc::new(Factory(pipe.clone())),
-            pipe.clone(),
-        )?;
-        let verification = if test {
-            let complete = match successful_indices(&report) {
-                Some(indices) => !session.missing_file_results(&indices)?,
-                None => false,
-            };
-            let mut failed: Vec<_> = report
-                .items
+    };
+    let mut output_indices = std::collections::HashMap::new();
+    if !test {
+        let mut entries = match (&indices, catalog_entries.as_ref()) {
+            (Some(indices), Some(entries)) => indices
                 .iter()
-                .filter(|i| i.result != 0)
-                .map(|i| i.index)
-                .collect();
-            failed.sort_unstable();
-            failed.dedup();
-            let mut failures = session.entries_at(&failed)?;
-            name_entries(&mut failures);
-            Some(Verification {
-                format: session.format().to_owned(),
-                item_count: session.item_count()?,
-                complete,
-                encrypted: session.encrypted()?,
-                failures,
-            })
-        } else {
-            None
+                .map(|&index| {
+                    entries.get(index as usize).cloned().ok_or_else(|| {
+                        protocol_error(io::Error::other("archive index out of range"))
+                    })
+                })
+                .collect::<Result<Vec<_>, _>>()?,
+            (Some(indices), None) => session.entries_at(indices)?,
+            (None, _) => session.entries()?,
         };
-        Ok(Some(Event::Report {
-            report,
-            verification,
-        }))
-    })();
-    match result {
-        Ok(Some(event)) => pipe.event(&event),
-        Ok(None) => Ok(()),
-        Err(error) => pipe.event(&Event::Error(error)),
+        if list {
+            *catalog_entries = Some(entries.clone());
+        }
+        name_entries(&mut entries);
+        if direct_output.is_some() {
+            output_indices.extend(
+                entries
+                    .iter()
+                    .filter(|e| {
+                        !e.is_dir
+                            && e.link.is_none()
+                            && e.hard_link.is_none()
+                            && e.unix_mode
+                                .is_none_or(|m| matches!(m & 0o170000, 0 | 0o100000))
+                    })
+                    .map(|e| (e.index, (e.unix_mode, e.modified))),
+            );
+        }
+        pipe.event(&Event::Catalog {
+            physical: session.physical_archive()?,
+            format: session.format().to_owned(),
+            item_count: session.item_count()?,
+            entries,
+        })
+        .map_err(protocol_error)?;
+        if list {
+            return Ok(None);
+        }
     }
+    let scanner = direct_output
+        .as_ref()
+        .and_then(|_| request.signature_patterns)
+        .and_then(StreamSignatures::new)
+        .map(Arc::new);
+    let factory: Arc<dyn OutputFactory> = match direct_output {
+        Some(root) => Arc::new(DiskFactory {
+            root,
+            output_indices,
+            scanner: scanner.clone(),
+        }),
+        None => Arc::new(Factory(pipe.clone())),
+    };
+    let report = session.run_with_password(
+        indices.as_deref(),
+        test,
+        factory,
+        pipe.clone(),
+        request.password,
+    )?;
+    let verification = if test {
+        let complete = match successful_indices(&report) {
+            Some(indices) => !session.missing_file_results(&indices)?,
+            None => false,
+        };
+        let mut failed: Vec<_> = report
+            .items
+            .iter()
+            .filter(|i| i.result != 0)
+            .map(|i| i.index)
+            .collect();
+        failed.sort_unstable();
+        failed.dedup();
+        let mut failures = session.entries_at(&failed)?;
+        name_entries(&mut failures);
+        Some(Verification {
+            format: session.format().to_owned(),
+            item_count: session.item_count()?,
+            complete,
+            encrypted: session.encrypted()?,
+            failures,
+        })
+    } else {
+        None
+    };
+    Ok(Some(Event::Report {
+        report,
+        verification,
+        signature_hits: scanner.map(|s| std::mem::take(&mut *s.hits.lock().unwrap())),
+    }))
 }

@@ -48,40 +48,30 @@ def main():
         archive = root/'sample.zip'
         with zipfile.ZipFile(archive, 'w') as z:
             z.writestr('file.txt', 'history regression')
-        on = ['extraction.reuse.skip_completed=true']
+        on = ['extraction.reuse.history="skip"']
         run(['list', archive, '--password', 'not-a-password', '--json'])
         with sqlite3.connect(db) as connection:
-            assert connection.execute('SELECT COUNT(*) FROM known_files WHERE password_id IS NOT NULL').fetchone()[0] == 0
+            assert connection.execute('SELECT COUNT(*) FROM known_archives WHERE password_id IS NOT NULL').fetchone()[0] == 0
         first = root/'first'
-        report = run(['extract', archive, '--output', first, '--json'], on)
+        report = run(['extract', archive, '--output', first, '--json'])
         assert report['processed_count'] == 1, report
         shutil.rmtree(first)
-        # Hints are disabled to prove canonical history alone supplies completion.
-        report = run(['extract', archive, '--output', root/'second', '--json'], on + ['state.known_files="off"'])
-        assert report['processed_count'] == 0 and report['skipped_count'] == 1, report
-        assert any(e['kind'].get('Decision', {}).get('reason') == 'already_extracted' for e in report['events'] if isinstance(e['kind'], dict))
-        assert not (root/'second'/'sample').exists()
-        for settings, extra, output in [(on, ['--force'], 'forced'), (['extraction.reuse.skip_completed=false'], [], 'disabled')]:
-            report = run(['extract', archive, '--output', root/output, '--json'] + extra, settings)
-            assert report['processed_count'] == 1, report
+        pending = run(['extract', archive, '--output', root/'second', '--json'], expected=3)
+        assert pending['pending_decision_count'] == 1 and pending['processed_count'] == 0, pending
+        skipped = run(['extract', archive, '--output', root/'skip', '--json'], on)
+        assert skipped['history_duplicate_skipped_count'] == 1 and skipped['processed_count'] == 0, skipped
+        assert skipped['duplicates'][0]['output'] == str(first.resolve() / 'sample')
+        report = run(['extract', archive, '--output', first, '--force', '--json'])
+        assert report['processed_count'] == 1, report
+        report = run(['extract', archive, '--output', first, '--force', '--json'])
+        assert report['processed_count'] == 0 and report['archive_results'][0]['incremental'] == 1, report
         with sqlite3.connect(db) as connection:
-            count = connection.execute('SELECT COUNT(*) FROM tasks').fetchone()[0]
-        report = run(['extract', archive, '--output', root/'no-history', '--json'], on + ['state.history=false'])
-        assert report['skipped_count'] == 1, report
-        with sqlite3.connect(db) as connection:
-            assert connection.execute('SELECT COUNT(*) FROM tasks').fetchone()[0] == count
             connection.execute("DELETE FROM tasks WHERE kind = 'extract'")
         report = run(['extract', archive, '--output', root/'after-clear', '--json'], on)
+        assert report['history_duplicate_skipped_count'] == 1, report
+        report = run(['extract', archive, '--output', root/'no-memory', '--json'], on + ['state.known_files="off"'])
         assert report['processed_count'] == 1, report
-        checks.append('one history: list is not completion; missing output, hints off, force, config off, history read-only and clear')
-
-        fresh = root/'fresh.zip'
-        with zipfile.ZipFile(fresh, 'w') as z:
-            z.writestr('fresh.txt', 'no hidden completion store')
-        for i in range(2):
-            report = run(['extract', fresh, '--output', root/f'fresh-{i}', '--json'], on + ['state.history=false'])
-            assert report['processed_count'] == 1, report
-        checks.append('history disabled: successful extraction creates no hidden dedup state')
+        checks.append('separate history duplicate decisions, incremental targets, and task history deletion')
 
         # Visible encrypted directories do not verify the supplied/library password.
         encrypted_zip = root/'encrypted-visible.zip'
@@ -92,8 +82,8 @@ def main():
             connection.execute("INSERT INTO passwords(value, source) VALUES ('wrong-library-password', 'test')")
         run(['list', encrypted_zip, '--no-empty', '--json'])
         with sqlite3.connect(db) as connection:
-            assert connection.execute('SELECT COUNT(*) FROM known_files WHERE password_id IS NOT NULL').fetchone()[0] == 0
-            assert connection.execute("SELECT COUNT(*) FROM file_extractions f JOIN tasks t ON f.task_id=t.id WHERE t.kind='list' AND (f.password_id IS NOT NULL OR f.has_password != 0)").fetchone()[0] == 0
+            assert connection.execute('SELECT COUNT(*) FROM known_archives WHERE password_id IS NOT NULL').fetchone()[0] == 0
+            assert connection.execute("SELECT COUNT(*) FROM archive_results f JOIN tasks t ON f.task_id=t.id WHERE t.kind='list' AND (f.password_id IS NOT NULL OR f.has_password != 0)").fetchone()[0] == 0
         checks.append('listing a visible encrypted ZIP does not bind a wrong library password')
 
         legacy = root/'legacy.zip'

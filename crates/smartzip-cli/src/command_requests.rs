@@ -148,17 +148,20 @@ pub(super) struct ExtractCommand {
     #[arg(long, default_value = "auto")]
     pub(super) embedded: EmbeddedModeArg,
 
-    /// Minimum ratio for a finding to be considered dominant (0.0-1.0).
-    #[arg(long, default_value_t = 0.70)]
-    pub(super) dominant_min_ratio: f32,
-
     /// Do not record this extraction in the task history tables.
     /// Password statistics are still updated.
     #[arg(long)]
     pub(super) no_history: bool,
 
-    /// Re-extract even if this file was already extracted recently,
-    /// bypassing the known_files dedup window.
+    /// Select an exact catalog member index from `list --json`; may be repeated.
+    #[arg(long = "member", value_name = "INDEX")]
+    pub(super) members: Vec<u32>,
+
+    /// Include the full member result manifest in JSON output.
+    #[arg(long, requires = "json")]
+    pub(super) manifest: bool,
+
+    /// Bypass historical duplicate detection; target incremental checks still apply.
     #[arg(long)]
     pub(super) force: bool,
 }

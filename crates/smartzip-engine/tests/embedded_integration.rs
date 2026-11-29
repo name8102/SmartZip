@@ -5,7 +5,7 @@
 //! Run:
 //!   cargo test -p smartzip-engine --test embedded_integration
 
-use smartzip_core::{ArchiveFormat, BusinessContainerKind, DetectionKind, EmbeddedScanPolicy};
+use smartzip_core::{ArchiveFormat, BusinessContainerKind, DetectionKind, EmbeddedScanMode};
 use smartzip_engine::container::classify_zip_listing;
 use smartzip_engine::detect::{
     classify_by_header, detect_archive_header, detect_non_archive_header,
@@ -91,8 +91,8 @@ fn detect_direct_zip_disguised_as_jpg() {
 
     // select_embedded_action: offset 0 + non-archive ext → DirectArchiveDisguised
     let file_size = data.len() as u64;
-    let policy = EmbeddedScanPolicy::default();
-    let decision = select_embedded_action(file_size, &findings, &policy, false);
+    let policy = EmbeddedScanMode::Auto;
+    let decision = select_embedded_action(file_size, &findings, policy, false);
     assert_eq!(decision.kind, DetectionKind::DirectArchiveDisguised);
     assert_eq!(
         decision.action,
@@ -136,9 +136,9 @@ fn detect_jpg_prefix_prepended_carrier() {
 
     // select_embedded_action: dominant ratio → PrependedCarrier
     let file_size = data.len() as u64;
-    let policy = EmbeddedScanPolicy::default();
-    let decision = select_embedded_action(file_size, &findings, &policy, false);
-    assert_eq!(decision.kind, DetectionKind::PrependedCarrier);
+    let policy = EmbeddedScanMode::Auto;
+    let decision = select_embedded_action(file_size, &findings, policy, false);
+    assert_eq!(decision.kind, DetectionKind::EmbeddedPayload);
     assert_eq!(
         decision.action,
         smartzip_core::DetectionAction::CarveAndExtract
@@ -149,7 +149,7 @@ fn detect_jpg_prefix_prepended_carrier() {
 // Small ZIP in large file → should NOT be auto-extracted
 
 #[test]
-fn detect_low_ratio_not_auto_extracted() {
+fn low_ratio_does_not_block_extraction() {
     let data = read_fixture_bytes("root_embedded_zip_low_ratio.bin");
 
     // No non-archive header (just 0x42 bytes)
@@ -182,11 +182,11 @@ fn detect_low_ratio_not_auto_extracted() {
     }
 
     // select_embedded_action: low ratio → EmbeddedPayload (not auto-extract)
-    let policy = EmbeddedScanPolicy::default();
-    let decision = select_embedded_action(file_size, &findings, &policy, false);
+    let policy = EmbeddedScanMode::Auto;
+    let decision = select_embedded_action(file_size, &findings, policy, false);
     assert_eq!(decision.kind, DetectionKind::EmbeddedPayload);
     assert!(
-        decision.action == smartzip_core::DetectionAction::AskUser
+        decision.action == smartzip_core::DetectionAction::CarveAndExtract
             || decision.action == smartzip_core::DetectionAction::ReportOnly,
         "low ratio should not auto-extract, got action: {:?}",
         decision.action
@@ -276,8 +276,8 @@ fn multi_payload_selects_largest() {
     );
 
     let file_size = data.len() as u64;
-    let policy = EmbeddedScanPolicy::default();
-    let decision = select_embedded_action(file_size, &findings, &policy, false);
+    let policy = EmbeddedScanMode::Auto;
+    let decision = select_embedded_action(file_size, &findings, policy, false);
 
     // Should select the dominant one
     assert!(

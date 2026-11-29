@@ -1,7 +1,7 @@
 //! Extract/detect/list orchestration (scheduler over capability modules).
 
 use smartzip_archive::ArchiveExecutor;
-use smartzip_core::{ArchiveFormat, EncodingMode, TaskEvent, TaskEventKind, TaskId};
+use smartzip_core::{EncodingMode, TaskEvent, TaskEventKind, TaskId};
 use smartzip_passwords::PasswordService;
 use smartzip_scanner::EmbeddedScanner;
 
@@ -14,7 +14,7 @@ use crate::encoding_flow::{applied_encoding_label, encoding_mode_label};
 use crate::events::{EventSink, TaskEventListener};
 use crate::interactive::{InteractiveEncodingPrompter, InteractivePasswordPrompter};
 use crate::password_order::load_password_candidates;
-use crate::policy::{ext_business_container_kind, full_root_scanner_config};
+use crate::policy::full_root_scanner_config;
 use crate::types::{
     DetectRequest, DetectResult, FileAwareDetectResult, InspectRequest, ListArchiveRequest,
     ListArchiveResult,
@@ -113,36 +113,27 @@ pub(crate) async fn inspect_file_with_listener(
     };
     let candidate = resolve_root_candidate(&request.path, &findings, &events, &task_id, scan_root);
 
-    let mut detected_format = candidate.as_ref().and_then(|c| c.detected_format.clone());
-    let mut status = "unreadable".to_string();
-    let mut reason = None;
-    let mut encrypted = None;
+    let detected_format;
+    let status;
+    let reason;
+    let encrypted;
     let mut encoding = None;
     let mut encoding_confidence = None;
     let mut needs_password = false;
-    let mut known_password = false;
-    let mut known_encoding = None;
+    let known_password;
+    let known_encoding;
 
-    if let Some(kind) = detected_format.as_ref().and_then(|fmt| {
-        (*fmt == ArchiveFormat::Zip)
-            .then(|| {
-                ext_business_container_kind(&request.path)
-                    .or_else(|| crate::container::classify_zip_path(&request.path))
-            })
-            .flatten()
-    }) {
-        events.push(TaskEvent {
-            task_id: task_id.clone(),
-            kind: TaskEventKind::BusinessContainerSkipped {
-                path: request.path.clone(),
-                kind: format!("{kind:?}"),
-            },
-        });
-        reason = Some("business_container".to_string());
-        detected_format = Some(ArchiveFormat::Zip);
-    } else if let Some(candidate) = candidate {
-        let resolved =
-            prepare_resolved_archive(&candidate, None, EncodingMode::Auto, history, run_policy)?;
+    {
+        let candidate =
+            candidate.unwrap_or_else(|| crate::ExtractionCandidate::root(request.path.clone()));
+        let resolved = prepare_resolved_archive(
+            &candidate,
+            None,
+            &[],
+            EncodingMode::Auto,
+            history,
+            run_policy,
+        )?;
         if let Some(assessment) = &resolved.zip_encoding_assessment {
             events.push(TaskEvent {
                 task_id: task_id.clone(),
@@ -182,12 +173,20 @@ pub(crate) async fn inspect_file_with_listener(
             encoding = Some(encoding_mode_label(&assessment.detected.selected));
             encoding_confidence = Some(assessment.detected.confidence);
         }
-        status = if probe.supported {
-            "detected"
-        } else {
-            "unreadable"
-        }
-        .to_string();
+        let evidence = candidate.detected_format.is_some() || !findings.is_empty();
+        let (code, detail) = match (probe.supported, evidence) {
+            (true, _) => ("detected", None),
+            (false, true) => (
+                "unreadable",
+                Some("archive_evidence_but_native_open_failed".into()),
+            ),
+            (false, false) => (
+                "not_found",
+                Some("no_native_handler_accepted_source".into()),
+            ),
+        };
+        status = code.into();
+        reason = detail;
         if let Some(recorder) = history {
             recorder.record_file_extraction(
                 &task_id,
@@ -201,14 +200,6 @@ pub(crate) async fn inspect_file_with_listener(
                         candidate.embedded_offset,
                     )
                 },
-            );
-        }
-    } else {
-        reason = Some("not_found".to_string());
-        if let Some(recorder) = history {
-            recorder.record_file_extraction(
-                &task_id,
-                crate::history::FileExtractionRow::unreadable(&request.path, "not_found"),
             );
         }
     }
@@ -328,14 +319,14 @@ pub(crate) async fn list_archive_with_listener_interactive(
     } else {
         volume_resolver.prepare(candidate)
     };
-    let (candidate, volume_input) = match preparation {
-        crate::volumes::VolumePreparation::Single(candidate) => (candidate, None),
+    let (candidate, volume_input, logical_volumes) = match preparation {
+        crate::volumes::VolumePreparation::Single(candidate) => (candidate, None, vec![]),
         crate::volumes::VolumePreparation::Resolved {
             candidate,
             archive_path,
             warnings,
             input,
-            ..
+            set,
         } => {
             for warning in warnings {
                 events.push(TaskEvent {
@@ -345,7 +336,11 @@ pub(crate) async fn list_archive_with_listener_interactive(
                     },
                 });
             }
-            (candidate, Some((archive_path, input)))
+            (
+                candidate,
+                Some((archive_path, input)),
+                set.members.into_iter().map(|m| m.path).collect(),
+            )
         }
         crate::volumes::VolumePreparation::Incomplete { candidate, problem } => {
             return Err(smartzip_core::SmartZipError::CorruptedArchive {
@@ -367,6 +362,7 @@ pub(crate) async fn list_archive_with_listener_interactive(
     let resolved = prepare_resolved_archive(
         &candidate,
         volume_input,
+        &logical_volumes,
         request.encoding_mode.clone(),
         history,
         run_policy,
@@ -455,6 +451,7 @@ pub(crate) async fn list_archive_with_listener_interactive(
         task_id,
         path: request.path,
         detected_format: listing.format.or(candidate.detected_format),
+        physical: listing.physical,
         entries: listing.entries,
         encrypted: None,
         encoding,
@@ -465,5 +462,3 @@ pub(crate) async fn list_archive_with_listener_interactive(
         events: snapshot,
     })
 }
-
-pub(crate) use crate::extract_workflow::extract_recursive_with_listener_interactive;

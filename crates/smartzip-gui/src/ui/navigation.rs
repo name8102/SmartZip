@@ -7,7 +7,7 @@ impl Page {
         match self {
             Self::Tasks => "任务中心",
             Self::Preview => "归档浏览",
-            Self::History | Self::Recovery => "历史记录",
+            Self::History => "历史记录",
             Self::Passwords => "密码库",
             Self::Settings | Self::Appearance | Self::Integration => "设置",
             Self::Help => "关于 SmartZip",
@@ -72,10 +72,7 @@ impl View {
                             .text_base()
                             .min_h(px(40.))
                             .when(collapsed, |item| item.px_0())
-                            .active(
-                                self.page == page
-                                    || (page == Page::History && self.page == Page::Recovery),
-                            )
+                            .active(self.page == page)
                             .on_click(cx.listener(move |this, _, _, cx| this.page(page, cx)))
                     }),
                 ),
@@ -152,8 +149,8 @@ impl View {
                 (Page::Appearance, "外观"),
                 (Page::Integration, "系统集成"),
             ]
-        } else if matches!(self.page, Page::History | Page::Recovery) {
-            vec![(Page::History, "历史"), (Page::Recovery, "待恢复")]
+        } else if self.page == Page::History {
+            vec![(Page::History, "历史")]
         } else {
             return div().into_any_element();
         };

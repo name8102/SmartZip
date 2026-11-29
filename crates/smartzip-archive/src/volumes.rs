@@ -550,7 +550,7 @@ mod tests {
         assert_eq!(set.missing.len(), 4999);
         assert_eq!(
             set.next_named_member(&set.members[0]).unwrap(),
-            root.path().join("a.part5001.rar")
+            root.path().canonicalize().unwrap().join("a.part5001.rar")
         );
     }
 

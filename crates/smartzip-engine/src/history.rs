@@ -38,6 +38,7 @@ pub enum TaskCompletionStatus {
     Partial,
     Failed,
     Cancelled,
+    PendingDecision,
 }
 
 impl TaskCompletionStatus {
@@ -47,6 +48,7 @@ impl TaskCompletionStatus {
             Self::Partial => 2,
             Self::Failed => 1,
             Self::Cancelled => 130,
+            Self::PendingDecision => 3,
         }
     }
     pub fn from_counts(succeeded: usize, failed: usize, cancelled: bool) -> Self {
@@ -67,6 +69,7 @@ impl TaskCompletionStatus {
             Self::Partial => TaskStatus::Partial,
             Self::Failed => TaskStatus::Failed,
             Self::Cancelled => TaskStatus::Cancelled,
+            Self::PendingDecision => TaskStatus::PendingDecision,
         }
     }
 }
@@ -103,6 +106,7 @@ pub struct FileExtractionRow<'a> {
     pub encoding_corrected: bool,
     pub damaged_volumes_json: Option<&'a str>,
     pub test_report_json: Option<&'a str>,
+    pub details_json: Option<&'a str>,
 }
 
 impl<'a> FileExtractionRow<'a> {
@@ -143,6 +147,7 @@ impl<'a> FileExtractionRow<'a> {
             encoding_corrected: false,
             damaged_volumes_json: confirmed,
             test_report_json: serialized,
+            details_json: None,
         }
     }
 
@@ -166,30 +171,12 @@ impl<'a> FileExtractionRow<'a> {
             encoding_corrected: false,
             damaged_volumes_json: None,
             test_report_json: None,
+            details_json: None,
         }
-    }
-
-    pub(crate) fn skipped(input_path: &'a Path, offset: Option<u64>, reason: &'a str) -> Self {
-        Self::action(input_path, offset, "skipped", Some(reason))
-    }
-
-    pub(crate) fn failed(input_path: &'a Path, offset: Option<u64>, reason: &'a str) -> Self {
-        Self::action(input_path, offset, "failed", Some(reason))
-    }
-
-    pub(crate) fn unreadable(input_path: &'a Path, reason: &'a str) -> Self {
-        Self::action(input_path, None, "unreadable", Some(reason))
     }
 
     pub(crate) fn detected(input_path: &'a Path, offset: Option<u64>) -> Self {
         Self::action(input_path, offset, "detected", None)
-    }
-
-    pub(crate) fn extracted(input_path: &'a Path, offset: Option<u64>, output: &'a Path) -> Self {
-        Self {
-            output_path: Some(output),
-            ..Self::action(input_path, offset, "extracted", None)
-        }
     }
 }
 
@@ -197,6 +184,7 @@ impl<'a> FileExtractionRow<'a> {
 #[derive(Debug, Clone, Default)]
 pub struct KnownFileHit {
     pub password_id: Option<i64>,
+    pub password_ids: Vec<i64>,
     pub confirmed_encoding: Option<String>,
 }
 
@@ -223,9 +211,20 @@ pub struct KnownFileEncodingUpsert<'a> {
 /// All methods are called synchronously from the engine's async loop; they
 /// should return quickly and swallow storage errors internally.
 pub trait TaskHistoryRecorder {
-    /// Query the canonical history; no output path is required.
-    fn was_extracted(&self, _hash: &str, _size: i64) -> bool {
-        false
+    fn previous_success(
+        &self,
+        _hash: &str,
+        _size: i64,
+    ) -> Option<(String, Option<std::path::PathBuf>)> {
+        None
+    }
+    fn record_archive_success(
+        &self,
+        _hash: &str,
+        _size: i64,
+        _output: Option<&Path>,
+        _passwords: &[i64],
+    ) {
     }
 
     /// Register a new task. `kind` is one of the CLI/engine operation names
@@ -244,7 +243,7 @@ pub trait TaskHistoryRecorder {
         self.start_task(task_id, "detect", None)
     }
 
-    /// Persist a generic engine event into `task_events`.
+    /// Persist a warning or error in the task diagnostic summary.
     fn record_event(&self, task_id: &TaskId, event: &TaskEvent);
 
     /// Append one row to `file_extractions` (one extraction action).
@@ -327,13 +326,33 @@ impl<'a> DbTaskHistoryRecorder<'a> {
 }
 
 impl<'a> TaskHistoryRecorder for DbTaskHistoryRecorder<'a> {
-    fn was_extracted(&self, hash: &str, size: i64) -> bool {
-        self.file_repo()
-            .was_extracted(hash, size)
+    fn previous_success(
+        &self,
+        hash: &str,
+        size: i64,
+    ) -> Option<(String, Option<std::path::PathBuf>)> {
+        KnownFileRepository::new(self.conn)
+            .previous_success(hash, size)
             .unwrap_or_else(|error| {
-                Self::warn("history reuse lookup", error);
-                false
+                DbTaskHistoryRecorder::warn("archive history lookup", error);
+                None
             })
+    }
+
+    fn record_archive_success(
+        &self,
+        hash: &str,
+        size: i64,
+        output: Option<&Path>,
+        passwords: &[i64],
+    ) {
+        if self.writable {
+            if let Err(error) =
+                KnownFileRepository::new(self.conn).record_success(hash, size, output, passwords)
+            {
+                DbTaskHistoryRecorder::warn("archive history update", error);
+            }
+        }
     }
 
     fn start_task(&self, task_id: &TaskId, kind: &str, output_path: Option<&Path>) {
@@ -353,7 +372,12 @@ impl<'a> TaskHistoryRecorder for DbTaskHistoryRecorder<'a> {
     }
 
     fn record_event(&self, task_id: &TaskId, event: &TaskEvent) {
-        if !self.writable {
+        if !self.writable
+            || !matches!(
+                event.kind,
+                TaskEventKind::Warning { .. } | TaskEventKind::Failed { .. }
+            )
+        {
             return;
         }
         let (level, event_type, message, data_json) = describe_event(&event.kind);
@@ -392,6 +416,7 @@ impl<'a> TaskHistoryRecorder for DbTaskHistoryRecorder<'a> {
             encoding_corrected: row.encoding_corrected,
             damaged_volumes_json: row.damaged_volumes_json,
             test_report_json: row.test_report_json,
+            details_json: row.details_json,
             created_at: &created_at,
         }) {
             Self::warn("file_extraction insert", error);
@@ -427,145 +452,19 @@ impl<'a> TaskHistoryRecorder for DbTaskHistoryRecorder<'a> {
     }
 }
 
-/// Map a [`TaskEventKind`] to the row shape stored in `task_events`.
+/// Only warnings and errors are durable diagnostics.
 fn describe_event(kind: &TaskEventKind) -> (TaskEventLevel, String, String, Option<String>) {
-    match kind {
-        TaskEventKind::Decision {
-            stage,
-            action,
-            reason,
-            ..
-        } => (
-            TaskEventLevel::Info,
-            "decision".into(),
-            format!("{stage}: {action} ({reason})"),
-            serde_json::to_string(kind).ok(),
-        ),
-        TaskEventKind::Started => (
-            TaskEventLevel::Info,
-            "Started".into(),
-            "task started".into(),
-            None,
-        ),
-        TaskEventKind::Progress(progress) => (
-            TaskEventLevel::Info,
-            "Progress".into(),
-            progress.message.clone(),
-            serde_json::to_string(progress).ok(),
-        ),
-        TaskEventKind::PasswordTried { candidate_id } => (
-            TaskEventLevel::Info,
-            "PasswordTried".into(),
-            match candidate_id {
-                Some(id) => format!("password candidate {id}"),
-                None => "password candidate".into(),
-            },
-            serde_json::to_string(&serde_json::json!({ "candidate_id": candidate_id })).ok(),
-        ),
-        TaskEventKind::Route(route) => (
-            TaskEventLevel::Info,
-            "Route".into(),
-            format!("{route:?}"),
-            serde_json::to_string(route).ok(),
-        ),
-        TaskEventKind::TestPhase {
-            path,
-            pass_id,
-            phase,
-        } => (
-            TaskEventLevel::Info,
-            "test_phase".into(),
-            format!("test pass {pass_id}: {phase} {}", path.display()),
-            serde_json::to_string(kind).ok(),
-        ),
-        TaskEventKind::EncodingDetected(result) => {
-            let name = match &result.selected {
-                EncodingMode::Auto => "auto".to_string(),
-                EncodingMode::Override(n) => n.clone(),
-            };
-            (
-                TaskEventLevel::Info,
-                "EncodingDetected".into(),
-                format!("selected {name} @ {:.0}%", result.confidence * 100.0),
-                serde_json::to_string(result).ok(),
-            )
-        }
-        TaskEventKind::EmbeddedArchiveFound {
-            offset,
-            format,
-            description,
-            ..
-        } => (
-            TaskEventLevel::Info,
-            "EmbeddedArchiveFound".into(),
-            format!("{} @ 0x{:X} — {description}", format.as_str(), offset),
-            serde_json::to_string(kind).ok(),
-        ),
-        TaskEventKind::EmbeddedArchiveSelected { format, offset, .. } => (
-            TaskEventLevel::Info,
-            "EmbeddedArchiveSelected".into(),
-            format!("{} @ 0x{:X}", format.as_str(), offset),
-            serde_json::to_string(kind).ok(),
-        ),
-        TaskEventKind::EmbeddedArchiveCarved { source, offset, .. } => (
-            TaskEventLevel::Info,
-            "EmbeddedArchiveCarved".into(),
-            format!("{} @ 0x{:X}", source.display(), offset),
-            serde_json::to_string(kind).ok(),
-        ),
-        TaskEventKind::EmbeddedArchiveSelectionRequired {
-            path,
-            findings_count,
-        } => (
-            TaskEventLevel::Warn,
-            "EmbeddedArchiveSelectionRequired".into(),
-            format!("{} findings for {}", findings_count, path.display()),
-            serde_json::to_string(kind).ok(),
-        ),
-        TaskEventKind::LargeEmbeddedScanConfirmationRequired {
-            path,
-            file_size,
-            threshold,
-        } => (
-            TaskEventLevel::Warn,
-            "LargeEmbeddedScanConfirmationRequired".into(),
-            format!("{}: {file_size} bytes > {threshold}", path.display()),
-            serde_json::to_string(kind).ok(),
-        ),
-        TaskEventKind::BusinessContainerSkipped { path, kind: k } => (
-            TaskEventLevel::Info,
-            "BusinessContainerSkipped".into(),
-            format!("{} ({})", path.display(), k),
-            serde_json::to_string(kind).ok(),
-        ),
-        TaskEventKind::OutputCreated { path } => (
-            TaskEventLevel::Info,
-            "OutputCreated".into(),
-            path.display().to_string(),
-            None,
-        ),
-        TaskEventKind::Warning { message } => (
-            TaskEventLevel::Warn,
-            "Warning".into(),
-            message.clone(),
-            None,
-        ),
-        TaskEventKind::Failed { error } => {
-            (TaskEventLevel::Error, "Failed".into(), error.clone(), None)
-        }
-        TaskEventKind::Finished { status } => (
-            TaskEventLevel::Info,
-            "Finished".into(),
-            status.clone(),
-            serde_json::to_string(kind).ok(),
-        ),
-        TaskEventKind::Completed => (
-            TaskEventLevel::Info,
-            "Completed".into(),
-            "task completed".into(),
-            None,
-        ),
-    }
+    let (level, name, message) = match kind {
+        TaskEventKind::Warning { message } => (TaskEventLevel::Warn, "Warning", message.clone()),
+        TaskEventKind::Failed { error } => (TaskEventLevel::Error, "Failed", error.to_string()),
+        _ => unreachable!("only diagnostics are persisted"),
+    };
+    (
+        level,
+        name.into(),
+        message,
+        serde_json::to_string(kind).ok(),
+    )
 }
 
 /// Ensure every started task gets a terminal history row even on an early `?`.
@@ -629,6 +528,19 @@ impl Drop for CompletionGuard<'_> {
 /// Independent known-file storage for configuration-driven tasks.
 /// It neither creates task history nor controls whether history is enabled.
 pub trait KnownFileStore {
+    fn previous_success(
+        &self,
+        hash: &str,
+        size: i64,
+    ) -> Option<(String, Option<std::path::PathBuf>)>;
+    fn record_archive_success(
+        &self,
+        hash: &str,
+        size: i64,
+        output: Option<&Path>,
+        passwords: &[i64],
+    );
+
     fn lookup(&self, hash: &str, size: i64) -> Option<KnownFileHit>;
     fn remember_extract(&self, upsert: KnownFileUpsert<'_>);
     fn remember_encoding(&self, upsert: KnownFileEncodingUpsert<'_>);
@@ -641,6 +553,35 @@ pub struct DbKnownFileStore<'a> {
     pub encoding_hint: bool,
 }
 impl KnownFileStore for DbKnownFileStore<'_> {
+    fn previous_success(
+        &self,
+        hash: &str,
+        size: i64,
+    ) -> Option<(String, Option<std::path::PathBuf>)> {
+        KnownFileRepository::new(self.connection)
+            .previous_success(hash, size)
+            .unwrap_or_else(|error| {
+                DbTaskHistoryRecorder::warn("archive history lookup", error);
+                None
+            })
+    }
+
+    fn record_archive_success(
+        &self,
+        hash: &str,
+        size: i64,
+        output: Option<&Path>,
+        passwords: &[i64],
+    ) {
+        if self.writable {
+            if let Err(error) = KnownFileRepository::new(self.connection)
+                .record_success(hash, size, output, passwords)
+            {
+                DbTaskHistoryRecorder::warn("archive history update", error);
+            }
+        }
+    }
+
     fn lookup(&self, sample_hash: &str, size: i64) -> Option<KnownFileHit> {
         match KnownFileRepository::new(self.connection).find(sample_hash, size) {
             Ok(Some(known)) => Some(KnownFileHit {
@@ -648,6 +589,13 @@ impl KnownFileStore for DbKnownFileStore<'_> {
                     known.password_id
                 } else {
                     None
+                },
+                password_ids: if self.password_hint {
+                    KnownFileRepository::new(self.connection)
+                        .password_ids(sample_hash, size)
+                        .unwrap_or_default()
+                } else {
+                    vec![]
                 },
                 confirmed_encoding: if self.encoding_hint {
                     known.confirmed_encoding
@@ -699,9 +647,23 @@ pub struct RunStores<'a> {
     pub known_files: Option<&'a dyn KnownFileStore>,
 }
 impl TaskHistoryRecorder for RunStores<'_> {
-    fn was_extracted(&self, hash: &str, size: i64) -> bool {
-        self.history
-            .is_some_and(|history| history.was_extracted(hash, size))
+    fn previous_success(
+        &self,
+        hash: &str,
+        size: i64,
+    ) -> Option<(String, Option<std::path::PathBuf>)> {
+        self.known_files?.previous_success(hash, size)
+    }
+    fn record_archive_success(
+        &self,
+        hash: &str,
+        size: i64,
+        output: Option<&Path>,
+        passwords: &[i64],
+    ) {
+        if let Some(store) = self.known_files {
+            store.record_archive_success(hash, size, output, passwords);
+        }
     }
 
     fn start_task(&self, id: &TaskId, kind: &str, output: Option<&Path>) {

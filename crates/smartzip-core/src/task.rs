@@ -65,8 +65,6 @@ macro_rules! random_id {
 }
 
 random_id!(NodeId, "node");
-random_id!(AttemptId, "attempt");
-random_id!(DecisionId, "decision");
 
 /// Encoding policy used for archive entry names.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]

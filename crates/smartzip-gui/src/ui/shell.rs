@@ -134,7 +134,6 @@ impl Render for View {
                         Page::Integration => self.integration.clone().into_any_element(),
                         Page::Appearance => self.appearance(cx).into_any_element(),
                         Page::Help => self.help(cx).into_any_element(),
-                        Page::Recovery => self.recovery(cx).into_any_element(),
                         _ => unreachable!(),
                     };
                     div()

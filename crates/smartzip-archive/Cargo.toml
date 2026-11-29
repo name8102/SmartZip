@@ -11,6 +11,7 @@ name = "smartzip-archive-worker"
 path = "src/bin/worker.rs"
 
 [dependencies]
+aho-corasick.workspace = true
 tempfile.workspace = true
 smartzip-sevenzip.workspace = true
 blake3.workspace = true

@@ -242,6 +242,7 @@ impl ArchiveAdapter for UnrarBackend {
             })
             .collect();
         Ok(ArchiveListing {
+            physical: Default::default(),
             format: Some(ArchiveFormat::Rar),
             entries,
         })
@@ -308,9 +309,7 @@ impl ArchiveAdapter for UnrarBackend {
                 container: Some("indexed extraction requires native 7-Zip".into()),
             });
         }
-        if let Some(b) = context.output_budget() {
-            b.set_native_admission(false);
-        }
+
         let _input =
             crate::source::MaterializedInput::new(&request.archive, context.archive_input())?;
         request.archive = _input.path.clone();
@@ -345,6 +344,7 @@ impl ArchiveAdapter for UnrarBackend {
             .unwrap_or_else(|| self.map_failure(&output, &request.archive)));
         }
         Ok(ExtractArchiveResult {
+            members: None,
             manifest: None,
             output_dir: request.output_dir,
             encrypted,

@@ -79,3 +79,16 @@ pub trait InteractiveEncodingPrompter: Send + Sync {
         context: &EncodingConfirmationContext,
     ) -> EncodingConfirmationChoice;
 }
+
+#[derive(Clone, Copy, Debug)]
+pub enum DuplicateChoice {
+    Extract,
+    Skip,
+    ExtractAll,
+    SkipAll,
+}
+
+#[async_trait]
+pub trait InteractiveDuplicatePrompter: Send + Sync {
+    async fn prompt(&self, duplicate: &crate::DuplicateArchive) -> DuplicateChoice;
+}

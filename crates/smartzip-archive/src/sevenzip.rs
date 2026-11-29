@@ -7,6 +7,7 @@ use crate::{
     worker::{self, Event, Frame, Operation},
 };
 use async_trait::async_trait;
+pub(crate) use output::set_file_metadata;
 use output::{ControlledOutput, Target};
 use process_wrap::tokio::{CommandWrap, KillOnDrop};
 use smartzip_core::{
@@ -19,7 +20,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     process::Stdio,
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
 
@@ -80,6 +81,7 @@ pub struct SevenZipBackend {
     id: String,
     library: PathBuf,
     info: std::result::Result<RuntimeInfo, String>,
+    idle: Arc<Mutex<Vec<NativeWorker>>>,
 }
 impl SevenZipBackend {
     pub fn new(path: PathBuf) -> Self {
@@ -91,6 +93,7 @@ impl SevenZipBackend {
             id: format!("sevenzip:{}", library.display()),
             library,
             info,
+            idle: Arc::default(),
         }
     }
     pub fn with_id(mut self, id: impl Into<String>) -> Self {
@@ -148,8 +151,33 @@ impl SevenZipBackend {
         let verify = matches!(&operation, Operation::Verify);
         let list = matches!(&operation, Operation::List);
         let decode = matches!(&operation, Operation::Decode { .. });
+        let indexed = matches!(
+            &operation,
+            Operation::Decode {
+                report_members: true,
+                ..
+            }
+        );
+        let mut budget = context.output_budget();
+        if matches!(target, Target::Extract { .. })
+            && budget.as_ref().is_some_and(|b| !b.requires_admission())
+        {
+            budget = None;
+        }
+        let direct_output = match &target {
+            Target::Extract {
+                root,
+                indexed: true,
+                ..
+            } if budget.is_none() => Some(root.as_path().into()),
+            _ => None,
+        };
+        let direct = direct_output.is_some();
         let request = worker::Request {
             library: self.library.as_path().into(),
+            catalog_id: catalog_id.clone(),
+            header_password: context.header_password().map(str::to_owned),
+            paused: context.pause().is_some_and(|p| *p.borrow()),
             input: (&input).into(),
             name: input
                 .volumes
@@ -167,67 +195,60 @@ impl SevenZipBackend {
             format: format.map(|f| f.as_str().to_owned()),
             password: password.map(str::to_owned),
             operation,
+            direct_output,
+            signature_patterns: if direct {
+                context.signature_patterns().map(|p| p.to_vec())
+            } else {
+                None
+            },
         };
-        let mut command = CommandWrap::with_new(&worker, |cmd| {
-            cmd.stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null());
-        });
-        #[cfg(unix)]
-        command.wrap(process_wrap::tokio::ProcessGroup::leader());
-        #[cfg(windows)]
-        command.wrap(process_wrap::tokio::JobObject);
-        command.wrap(KillOnDrop);
-        let mut child = command
-            .spawn()
-            .map_err(|e| SmartZipError::io(Some(worker.clone()), e))?;
-        let mut stdin = child
-            .stdin()
-            .take()
-            .ok_or_else(|| self.protocol("worker stdin missing"))?;
-        let stdout = child
-            .stdout()
-            .take()
-            .ok_or_else(|| self.protocol("worker stdout missing"))?;
-        let mut stdout = BufReader::with_capacity(worker::DATA_CHUNK, stdout);
+        let pooled = {
+            let mut pool = self.idle.lock().unwrap();
+            // Tokio pipes belong to the operation runtime. Preview jobs can
+            // reuse a router from an earlier, already stopped GUI runtime.
+            pool.retain(|worker| &worker.task == context.task_id());
+            let index = pool
+                .iter()
+                .position(|worker| worker.catalog.as_deref() == Some(catalog_id.as_str()));
+            index.map(|i| pool.swap_remove(i)).or_else(|| pool.pop())
+        };
+        let mut active = match pooled {
+            Some(worker) => worker,
+            None => NativeWorker::spawn(&worker, context.task_id().clone())?,
+        };
+        let NativeWorker { stdin, stdout, .. } = &mut active;
         let encoded = serde_json::to_vec(&request).map_err(|e| self.protocol(e.to_string()))?;
         let token = context.cancellation_token();
-        let mut budget = context.output_budget();
-        // This also tells the engine to stop polling this native output tree.
-        if matches!(target, Target::Extract { .. }) {
-            if let Some(b) = &budget {
-                if !b.requires_admission() {
-                    budget = None;
-                }
-            }
-        }
+        let mut header = [b'q'; 9];
+        header[1..].copy_from_slice(&(encoded.len() as u64).to_le_bytes());
+        stdin
+            .write_all(&header)
+            .await
+            .map_err(|e| SmartZipError::io(Some(worker.clone()), e))?;
+        stdin
+            .write_all(&encoded)
+            .await
+            .map_err(|e| SmartZipError::io(Some(worker.clone()), e))?;
         let operation = async {
-            stdin
-                .write_all(&(encoded.len() as u64).to_le_bytes())
-                .await
-                .map_err(|e| SmartZipError::io(Some(worker.clone()), e))?;
-            stdin
-                .write_all(&encoded)
-                .await
-                .map_err(|e| SmartZipError::io(Some(worker.clone()), e))?;
-            stdin
-                .shutdown()
-                .await
-                .map_err(|e| SmartZipError::io(Some(worker.clone()), e))?;
             let consume = async {
                 let mut result = Executed::default();
                 let mut native_entries = Vec::new();
                 let mut data = Vec::new();
                 let mut output = ControlledOutput::new(target, budget);
+                let mut signature_hits = None;
+                let mut member_results = std::collections::BTreeMap::new();
                 loop {
-                    if context.is_cancelled() {
+                    if context.is_cancelled() && !indexed {
                         return Err(SmartZipError::Cancelled);
                     }
-                    let frame = read_frame(&mut stdout, &mut data)
+                    let frame = read_frame(stdout, &mut data)
                         .await
                         .map_err(|e| self.protocol(format!("worker stream: {e}")))?;
                     match frame {
-                        None => break,
+                        None => {
+                            return Err(self.protocol("worker exited before completing request"))
+                        }
+                        Some(Frame::Event(Event::Done)) => break,
                         Some(Frame::Event(Event::Probe { format, encrypted })) => {
                             result.format = Some(parse_format(&format));
                             result.encrypted = encrypted;
@@ -236,13 +257,14 @@ impl SevenZipBackend {
                             format,
                             item_count,
                             entries,
+                            physical,
                         })) => {
                             let format = parse_format(&format);
                             result.encrypted = entries
                                 .iter()
                                 .filter_map(|e| e.encrypted)
                                 .reduce(|a, b| a || b);
-                            let zip = if list || output.is_extract() {
+                            let zip = if list || (output.is_extract() && !indexed) {
                                 zip_names(&input, &format, encoding, item_count)?
                             } else {
                                 None
@@ -261,6 +283,7 @@ impl SevenZipBackend {
                                 native_entries = entries;
                             }
                             result.format = Some(format);
+                            result.physical = physical;
                         }
                         Some(Frame::Event(Event::Progress { completed, total })) => {
                             let progress = if let Some(total) = total.filter(|n| *n != 0) {
@@ -282,19 +305,23 @@ impl SevenZipBackend {
                                 break;
                             }
                         }
+                        Some(Frame::Item { index, result }) => {
+                            member_results.insert(index, result);
+                            if result == 0 && context.publishes_members() {
+                                output.publish_member(index, direct, &context)?;
+                            }
+                        }
                         Some(Frame::Event(Event::Report {
                             report,
                             verification,
+                            signature_hits: hits,
                         })) => {
                             result.report = Some(report);
                             result.verification = verification;
+                            signature_hits = hits;
                         }
                         Some(Frame::Event(Event::Error(error))) => {
-                            if verify {
-                                result.open_error = Some(error);
-                                break;
-                            }
-                            return Err(map_native_error(&self.id, path, password, error));
+                            result.open_error = Some(error);
                         }
                     }
                 }
@@ -308,7 +335,58 @@ impl SevenZipBackend {
                 if result.prefix_satisfied {
                     return Ok(result);
                 }
-                if decode {
+                if result.open_error.is_some() && !token.is_cancelled() {
+                    return Ok(result);
+                }
+                if indexed {
+                    let mut attempt = MemberAttempt::default();
+                    if let Some(report) = &result.report {
+                        let complete = native_entries
+                            .iter()
+                            .all(|e| e.is_dir || member_results.get(&e.index) == Some(&0))
+                            && report.hresult == 0
+                            && report.flags.errors.unwrap_or_default() == 0
+                            && report.stream_errors.is_empty()
+                            && report.extra_results.iter().all(|e| e.result == 0);
+                        if let Err(error) = check_report(
+                            &self.id,
+                            path,
+                            password,
+                            report,
+                            complete,
+                            result.encrypted,
+                            &native_entries,
+                        ) {
+                            attempt.retry_password = matches!(
+                                error,
+                                SmartZipError::PasswordRequired { .. }
+                                    | SmartZipError::WrongPassword { .. }
+                                    | SmartZipError::PasswordIndeterminate { .. }
+                            );
+                            attempt.retry_password |= report.stream_errors.is_empty()
+                                && native_entries.iter().any(|entry| {
+                                    entry.encrypted == Some(true)
+                                        && matches!(
+                                            member_results.get(&entry.index),
+                                            None | Some(2 | 3 | 9)
+                                        )
+                                });
+                            attempt.error = Some(error.to_string());
+                        }
+                    } else if !token.is_cancelled() {
+                        attempt.error = Some(
+                            self.protocol("worker did not return operation report")
+                                .to_string(),
+                        );
+                    }
+                    attempt.signature_hits = signature_hits;
+                    attempt.verified = output.finish_members(&member_results, direct)?;
+                    attempt.failures = member_results
+                        .into_iter()
+                        .filter(|(_, result)| *result != 0)
+                        .collect();
+                    result.members = Some(attempt);
+                } else if decode {
                     let report = result
                         .report
                         .as_ref()
@@ -334,31 +412,121 @@ impl SevenZipBackend {
             let result = consume.await?;
             Ok::<_, SmartZipError>(result)
         };
-        let result = tokio::select! {biased;_=token.cancelled()=>Err(SmartZipError::Cancelled),value=operation=>value};
+        let control = async {
+            if !indexed {
+                token.cancelled().await;
+                return;
+            }
+            let mut pause = context.pause();
+            loop {
+                let paused = pause.as_mut().is_some_and(|p| *p.borrow_and_update());
+                if stdin
+                    .write_all(if paused { b"p" } else { b"r" })
+                    .await
+                    .is_err()
+                {
+                    break;
+                }
+                tokio::select! {
+                    _ = token.cancelled() => {
+                        let _ = stdin.write_all(b"c").await;
+                        break;
+                    }
+                    _ = async {
+                        if let Some(p) = &mut pause {
+                            let _ = p.changed().await;
+                        } else {
+                            std::future::pending::<()>().await;
+                        }
+                    } => {}
+                }
+            }
+            token.cancelled().await;
+            // A non-cooperative handler must not prevent cancellation indefinitely.
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        };
+        let result =
+            tokio::select! {biased;value=operation=>value,_=control=>Err(SmartZipError::Cancelled)};
         // Prefix satisfaction and every failure end the native lifetime before returning.
-        let must_kill = result.as_ref().map_or(true, |r| r.prefix_satisfied);
-        if must_kill {
-            let _ = child.start_kill();
+        if result.as_ref().map_or(true, |r| r.prefix_satisfied) {
+            let _ = active.child.start_kill();
+            let _ = active.child.wait().await;
+        } else if !context.is_cancelled() {
+            active.catalog = if list || indexed {
+                Some(catalog_id)
+            } else {
+                None
+            };
+            self.idle.lock().unwrap().push(active);
+        } else {
+            // ChildStdin shutdown does not close the pipe on every platform.
+            drop(active.stdin);
+            let _ = active.child.wait().await;
         }
-        let status = child
-            .wait()
-            .await
-            .map_err(|e| SmartZipError::io(Some(worker), e))?;
-        let result = result?;
-        if !must_kill && !status.success() {
-            return Err(self.protocol(format!("native worker exited: {status}")));
+        let mut result = result?;
+        if !verify && !token.is_cancelled() {
+            if let Some(error) = result.open_error.take() {
+                return Err(map_native_error(&self.id, path, password, error));
+            }
         }
         if result.open_error.is_none() {
             if verify && (result.report.is_none() || result.verification.is_none()) {
                 return Err(self.protocol("worker did not return verification"));
             }
-            if !verify && result.format.is_none() {
+            if !verify && result.format.is_none() && !token.is_cancelled() {
                 return Err(self.protocol("worker did not return a catalog"));
             }
         }
         Ok(result)
     }
 }
+#[derive(Debug)]
+struct NativeWorker {
+    task: smartzip_core::TaskId,
+    child: Box<dyn process_wrap::tokio::ChildWrapper>,
+    stdin: tokio::process::ChildStdin,
+    stdout: BufReader<tokio::process::ChildStdout>,
+    catalog: Option<String>,
+}
+
+impl NativeWorker {
+    fn spawn(worker: &Path, task: smartzip_core::TaskId) -> Result<Self> {
+        let mut command = CommandWrap::with_new(worker, |cmd| {
+            cmd.stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null());
+        });
+        #[cfg(unix)]
+        command.wrap(process_wrap::tokio::ProcessGroup::leader());
+        #[cfg(windows)]
+        command.wrap(process_wrap::tokio::JobObject);
+        command.wrap(KillOnDrop);
+        let mut child = command
+            .spawn()
+            .map_err(|e| SmartZipError::io(Some(worker.into()), e))?;
+        let stdin = child.stdin().take().ok_or_else(|| {
+            SmartZipError::io(
+                Some(worker.into()),
+                io::Error::other("worker stdin missing"),
+            )
+        })?;
+        let stdout = child.stdout().take().ok_or_else(|| {
+            SmartZipError::io(
+                Some(worker.into()),
+                io::Error::other("worker stdout missing"),
+            )
+        })?;
+        let stdout = BufReader::with_capacity(worker::DATA_CHUNK, stdout);
+        Ok(Self {
+            task,
+            child,
+            stdin,
+            stdout,
+            catalog: None,
+        })
+    }
+}
+
 fn worker_path() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("SMARTZIP_ARCHIVE_WORKER") {
         return Some(p.into());
@@ -402,11 +570,16 @@ async fn read_frame<'a>(
             Ok(Some(Frame::Data { index, bytes: data }))
         }
         2 => Ok(Some(Frame::End(stream.read_u32_le().await?))),
+        3 => Ok(Some(Frame::Item {
+            index: stream.read_u32_le().await?,
+            result: stream.read_i32_le().await?,
+        })),
         _ => Err(io::Error::other("unknown native frame")),
     }
 }
 #[derive(Default)]
 struct Executed {
+    physical: smartzip_sevenzip::PhysicalArchive,
     open_error: Option<smartzip_sevenzip::Error>,
     format: Option<ArchiveFormat>,
     entries: Vec<ArchiveEntry>,
@@ -414,6 +587,7 @@ struct Executed {
     report: Option<RunReport>,
     verification: Option<worker::Verification>,
     manifest: Option<OutputManifest>,
+    members: Option<MemberAttempt>,
     bytes: Vec<u8>,
     prefix_satisfied: bool,
 }
@@ -469,7 +643,9 @@ fn listing_entry(
                 catalog_id: id.into(),
                 index: entry.index,
             },
-            kind: if entry.is_dir {
+            kind: if output::is_special(&entry) {
+                EntryKind::Special
+            } else if entry.is_dir {
                 EntryKind::Directory
             } else if entry.hard_link.is_some() {
                 EntryKind::HardLink
@@ -645,6 +821,7 @@ impl ArchiveAdapter for SevenZipBackend {
                 &EncodingMode::Auto,
                 Operation::Decode {
                     indices: Some(vec![request.entry.index]),
+                    report_members: false,
                 },
                 Arc::new(context),
                 Target::Read {
@@ -716,6 +893,7 @@ impl ArchiveAdapter for SevenZipBackend {
             )
             .await?;
         Ok(ArchiveListing {
+            physical: v.physical,
             format: v.format,
             entries: v.entries,
         })
@@ -876,17 +1054,22 @@ impl ArchiveAdapter for SevenZipBackend {
             v.dedup();
             v
         });
+        let indexed = c.member_results();
         let v = self
             .execute(
                 &r.archive,
                 r.format.as_ref(),
                 r.password.as_deref(),
                 &r.encoding,
-                Operation::Decode { indices },
+                Operation::Decode {
+                    indices,
+                    report_members: indexed,
+                },
                 c,
                 Target::Extract {
                     root: r.output_dir.clone(),
                     selection: r.selection,
+                    indexed,
                 },
             )
             .await?;
@@ -894,6 +1077,7 @@ impl ArchiveAdapter for SevenZipBackend {
             output_dir: r.output_dir,
             encrypted: v.encrypted,
             manifest: v.manifest,
+            members: v.members,
         })
     }
     fn capabilities(&self) -> AdapterCapabilities {

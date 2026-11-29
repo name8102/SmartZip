@@ -113,7 +113,6 @@ impl<'a> PasswordRepository<'a> {
             ORDER BY pinned DESC,
                      success_count DESC,
                      COALESCE(last_success_at, '') DESC,
-                     failure_count ASC,
                      id ASC
             LIMIT ?1
             "#,
@@ -232,9 +231,9 @@ mod tests {
                 .iter()
                 .map(|p| p.id)
                 .collect::<Vec<_>>(),
-            vec![4, 2, 3, 1]
+            vec![4, 1, 2, 3]
         );
-        let plan = db.connection().prepare("EXPLAIN QUERY PLAN SELECT * FROM passwords WHERE disabled = 0 ORDER BY pinned DESC, success_count DESC, COALESCE(last_success_at, '') DESC, failure_count ASC, id ASC LIMIT 128").unwrap().query_map([], |row| row.get::<_, String>(3)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
+        let plan = db.connection().prepare("EXPLAIN QUERY PLAN SELECT * FROM passwords WHERE disabled = 0 ORDER BY pinned DESC, success_count DESC, COALESCE(last_success_at, '') DESC,  id ASC LIMIT 128").unwrap().query_map([], |row| row.get::<_, String>(3)).unwrap().collect::<rusqlite::Result<Vec<_>>>().unwrap();
         assert!(
             plan.iter().any(|line| line.contains("idx_passwords_rank")),
             "{plan:?}"

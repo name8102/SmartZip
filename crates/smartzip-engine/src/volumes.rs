@@ -97,6 +97,7 @@ impl VolumeResolution {
 }
 
 /// Resolved logical volume names for list and extract callers, without filesystem aliases.
+#[derive(Clone)]
 pub enum VolumePreparation {
     Single(crate::types::ExtractionCandidate),
     Resolved {
@@ -132,12 +133,14 @@ impl VolumePreparation {
 /// Directory enumeration is cached within a task via DirectoryIndexCache.
 pub struct VolumeResolver {
     cache: DirectoryIndexCache,
+    directory_evidence: std::collections::HashMap<PathBuf, (std::time::SystemTime, bool)>,
 }
 
 impl VolumeResolver {
     pub fn new() -> Self {
         Self {
             cache: DirectoryIndexCache::default(),
+            directory_evidence: Default::default(),
         }
     }
 
@@ -194,6 +197,13 @@ impl VolumeResolver {
             VolumeProbeResult::MultiVolume(_) | VolumeProbeResult::PossiblyMultiVolume(_) => {
                 // Need directory hypothesis path. If probe is definite MultiVolume and we later find no hypothesis, we will return Incomplete.
             }
+        }
+
+        // A raw continuation can be paired only with an actual volume anchor.
+        // Cache negative directory evidence before generating name hypotheses:
+        // numbered ordinary members (e.g. thousands of text files) share it.
+        if probe == VolumeProbeResult::NotApplicable && !self.has_volume_anchor(parent) {
+            return VolumeResolution::Single;
         }
 
         // Need directory index only when sibling discovery required.
@@ -334,6 +344,35 @@ impl VolumeResolver {
     }
 
     /// Resolve one candidate through the shared integration path.
+    fn has_volume_anchor(&mut self, directory: &Path) -> bool {
+        let Ok(modified) = std::fs::metadata(directory).and_then(|m| m.modified()) else {
+            return true;
+        };
+        if let Some((saved, evidence)) = self.directory_evidence.get(directory) {
+            if *saved == modified {
+                return *evidence;
+            }
+        }
+        let Ok(entries) = std::fs::read_dir(directory) else {
+            return true;
+        };
+        let evidence = entries.into_iter().any(|entry| {
+            let Ok(entry) = entry else {
+                return true;
+            };
+            if !entry.file_type().is_ok_and(|t| t.is_file()) {
+                return false;
+            }
+            matches!(
+                probe_volume_structure(&entry.path()),
+                VolumeProbeResult::MultiVolume(_) | VolumeProbeResult::PossiblyMultiVolume(_)
+            )
+        });
+        self.directory_evidence
+            .insert(directory.to_path_buf(), (modified, evidence));
+        evidence
+    }
+
     pub fn prepare(&mut self, candidate: crate::types::ExtractionCandidate) -> VolumePreparation {
         let resolution = self.resolve(&candidate);
         self.prepare_resolution(candidate, resolution)

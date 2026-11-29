@@ -1,7 +1,7 @@
 use rusqlite::{Connection, TransactionBehavior};
 
 /// The only supported database schema version.
-pub const LATEST_VERSION: u32 = 9;
+pub const LATEST_VERSION: u32 = 10;
 
 const SCHEMA: &str = r#"
 CREATE TABLE passwords (
@@ -18,19 +18,6 @@ CREATE TABLE passwords (
             last_failure_at TEXT
         );
 
-CREATE TABLE task_events (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
-            level TEXT NOT NULL,
-            event_type TEXT NOT NULL,
-            message TEXT NOT NULL,
-            data_json TEXT,
-            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
-            node_id TEXT,
-            stage TEXT,
-            attempt_id TEXT
-        );
-
 CREATE TABLE tasks (
             id TEXT PRIMARY KEY,
             kind TEXT NOT NULL,
@@ -39,19 +26,12 @@ CREATE TABLE tasks (
             started_at TEXT NOT NULL,
             finished_at TEXT,
             inputs_json TEXT,
-            priority INTEGER NOT NULL DEFAULT 1,
             queue_position INTEGER,
             config_snapshot_json TEXT,
-            config_revision INTEGER NOT NULL DEFAULT 0,
-            paused INTEGER NOT NULL DEFAULT 0,
-            owner_epoch INTEGER NOT NULL DEFAULT 0,
-            recoverable INTEGER NOT NULL DEFAULT 0,
-            committed_output_files INTEGER NOT NULL DEFAULT 0,
-            committed_output_bytes INTEGER NOT NULL DEFAULT 0,
-            nested_candidate_count INTEGER NOT NULL DEFAULT 0
+            diagnostics TEXT NOT NULL DEFAULT '[]'
         );
 
-CREATE TABLE file_extractions (
+CREATE TABLE archive_results (
             id                   INTEGER PRIMARY KEY AUTOINCREMENT,
             task_id              TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
             input_path           TEXT NOT NULL,
@@ -68,69 +48,49 @@ CREATE TABLE file_extractions (
             damaged_volumes_json TEXT,
             created_at           TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
             test_report_json TEXT,
-            node_id TEXT,
-            parent_node_id TEXT,
-            root_node_id TEXT,
-            generation INTEGER,
-            stage TEXT,
-            execution_state TEXT,
-            input_ref_json TEXT,
-            input_version_json TEXT,
-            artifact_refs_json TEXT,
-            decision_json TEXT,
-            commit_json TEXT,
-            config_revision INTEGER,
-            attempt_id TEXT
+            details_json TEXT
         );
 
-CREATE TABLE known_files (
+CREATE TABLE known_archives (
             sample_hash        TEXT NOT NULL,
             size               INTEGER NOT NULL,
             password_id        INTEGER REFERENCES passwords(id) ON DELETE SET NULL,
             confirmed_encoding TEXT,
+            last_success_at TEXT,
+            output_path TEXT,
+            success_count INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (sample_hash, size)
         );
 
-CREATE TABLE execution_owner (
-            id INTEGER PRIMARY KEY CHECK (id = 1),
-            epoch INTEGER NOT NULL,
-            session_id TEXT NOT NULL,
-            acquired_at TEXT NOT NULL
-        );
-
-CREATE INDEX idx_task_events_task
-            ON task_events(task_id);
+CREATE TABLE archive_passwords (
+    sample_hash TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    password_id INTEGER NOT NULL REFERENCES passwords(id) ON DELETE CASCADE,
+    PRIMARY KEY (sample_hash, size, password_id),
+    FOREIGN KEY (sample_hash, size) REFERENCES known_archives(sample_hash, size) ON DELETE CASCADE
+);
 
 CREATE INDEX idx_tasks_started_at ON tasks(started_at);
 
 CREATE INDEX idx_tasks_status ON tasks(status);
 
-CREATE INDEX idx_file_extractions_task   ON file_extractions(task_id);
+CREATE INDEX idx_archive_results_task   ON archive_results(task_id);
 
-CREATE INDEX idx_file_extractions_status ON file_extractions(status);
-
-CREATE INDEX idx_file_extractions_dedup  ON file_extractions(sample_hash, file_size, created_at);
+CREATE INDEX idx_archive_results_status ON archive_results(status);
 
 CREATE INDEX idx_passwords_rank ON passwords(
             disabled, pinned DESC, success_count DESC,
-            COALESCE(last_success_at, '') DESC, failure_count ASC, id ASC
+            COALESCE(last_success_at, '') DESC, id ASC
         );
 
-CREATE UNIQUE INDEX idx_file_extractions_node_generation
-            ON file_extractions(task_id, node_id, generation)
-            WHERE node_id IS NOT NULL;
-
-CREATE INDEX idx_file_extractions_ready
-            ON file_extractions(task_id, execution_state, stage)
-            WHERE node_id IS NOT NULL;
-
-CREATE INDEX idx_file_extractions_pending
-            ON file_extractions(task_id) WHERE status = 'pending';
 "#;
 
 /// Initialize an empty database atomically, or open an existing current database.
 pub fn initialize(conn: &mut Connection) -> crate::Result<()> {
     conn.pragma_update(None, "foreign_keys", "ON")?;
+    if current_version(conn)? == LATEST_VERSION {
+        return Ok(());
+    }
     let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version = current_version(&tx)?;
     if version == 0 {
@@ -144,11 +104,30 @@ pub fn initialize(conn: &mut Connection) -> crate::Result<()> {
         }
         tx.execute_batch(SCHEMA)?;
         tx.pragma_update(None, "user_version", LATEST_VERSION)?;
+    } else if version == 9 {
+        migrate_v9(&tx)?;
+        tx.pragma_update(None, "user_version", LATEST_VERSION)?;
     } else if version != LATEST_VERSION {
         return Err(crate::DbError::UnsupportedSchema(version));
     }
     tx.commit()?;
     Ok(())
+}
+
+/// Preserve task history, useful diagnostics, queued drafts and independent
+/// archive knowledge. Do not reclaim staging paths named by old rows.
+fn migrate_v9(tx: &rusqlite::Transaction<'_>) -> rusqlite::Result<()> {
+    tx.execute_batch(
+        r#"
+        ALTER TABLE tasks RENAME TO old_tasks;
+        ALTER TABLE passwords RENAME TO old_passwords;
+        DROP INDEX idx_tasks_started_at;
+        DROP INDEX idx_tasks_status;
+        DROP INDEX idx_passwords_rank;
+    "#,
+    )?;
+    tx.execute_batch(SCHEMA)?;
+    tx.execute_batch(include_str!("migrate_v9.sql"))
 }
 
 /// Check the schema version without changing the database.
@@ -218,7 +197,7 @@ mod tests {
 
     #[test]
     fn rejects_old_and_unknown_databases_without_modification() {
-        for version in [0, 5, 7, 8, 10] {
+        for version in [0, 5, 7, 8, 11] {
             let mut conn = Connection::open_in_memory().unwrap();
             conn.execute_batch(
                 "CREATE TABLE keep_data(value TEXT); INSERT INTO keep_data VALUES ('preserved');",

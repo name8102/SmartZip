@@ -3,7 +3,6 @@ use workspace::*;
 mod data;
 mod navigation;
 mod quick_settings;
-mod recovery;
 mod shell;
 use data::*;
 mod desktop;
@@ -52,7 +51,6 @@ enum Page {
     Integration,
     Appearance,
     Help,
-    Recovery,
 }
 pub struct View {
     shared: Entity<Workspace>,
@@ -156,11 +154,11 @@ fn job_category(phase: Phase) -> usize {
     match phase {
         Phase::Completed => 3,
         Phase::Partial | Phase::Failed | Phase::Cancelled => 4,
-        Phase::Queued | Phase::Waiting => 2,
+        Phase::Queued | Phase::Waiting | Phase::PendingDecision => 2,
         _ => 1,
     }
 }
-fn file_category(file: &smartzip_engine::root_management::FileTaskSnapshot) -> usize {
+fn file_category(file: &smartzip_engine::task_manager::FileTaskSnapshot) -> usize {
     match file.root_outcome.as_deref() {
         Some("completed") => 3,
         Some(_) => 4,
@@ -176,7 +174,7 @@ fn file_category(file: &smartzip_engine::root_management::FileTaskSnapshot) -> u
         None => 1,
     }
 }
-fn file_status(file: &smartzip_engine::root_management::FileTaskSnapshot) -> String {
+fn file_status(file: &smartzip_engine::task_manager::FileTaskSnapshot) -> String {
     if let Some(outcome) = &file.root_outcome {
         return state_label(outcome).into();
     }
@@ -217,12 +215,14 @@ fn phase_color(phase: Phase, cx: &App) -> gpui::Hsla {
             0xc23e48
         })
         .into(),
-        Phase::Partial | Phase::Waiting => gpui::rgb(if cx.theme().is_dark() {
-            0xf0c271
-        } else {
-            0x9c6b16
-        })
-        .into(),
+        Phase::Partial | Phase::Waiting | Phase::PendingDecision => {
+            gpui::rgb(if cx.theme().is_dark() {
+                0xf0c271
+            } else {
+                0x9c6b16
+            })
+            .into()
+        }
         Phase::Running => cx.theme().primary,
         _ => cx.theme().muted_foreground,
     }
@@ -520,7 +520,6 @@ impl View {
         self.shared.update(cx, |state, cx| {
             state.message.clear();
             match page {
-                Page::Recovery => state.reload_recovery(),
                 Page::History => state.reload_history(),
                 Page::Passwords => state.reload_passwords(),
                 _ => {}

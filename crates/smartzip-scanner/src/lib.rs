@@ -133,6 +133,12 @@ impl EmbeddedScanner {
         self.config.max_scan_bytes
     }
 
+    /// Patterns used by the current scan policy. A streaming producer may
+    /// use these as a negative filter, but a hit is not archive evidence.
+    pub fn signature_patterns(&self) -> &[Vec<u8>] {
+        &self.binwalk.patterns
+    }
+
     pub fn scan_bytes(&self, data: &[u8]) -> Vec<EmbeddedArchiveFinding> {
         self.scan_reader(
             &mut std::io::Cursor::new(data),

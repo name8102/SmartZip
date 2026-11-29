@@ -1,6 +1,6 @@
 //! Desktop drafts share the tasks table. Engine submission atomically adopts their stable IDs.
-//! Credentials never enter the serialized request. A queued task starts only after its latest
-//! snapshot is acknowledged; a stale save cannot overwrite an executing task.
+//! Credentials never enter the serialized request. Persistence is not execution admission;
+//! a late draft write cannot overwrite an executing task.
 use crate::{
     model::{Phase, Queue},
     runtime::{JobRequest, TaskOperation},
@@ -83,7 +83,7 @@ impl QueueStore {
                         t.saved = Some(signature);
                     }
                 }
-                Err(e) => self.error = Some(format!("等待队列未能保存，相关任务尚未启动：{e}")),
+                Err(e) => self.error = Some(format!("等待队列未能保存：{e}")),
             }
         }
         let mut present = std::collections::HashSet::new();
@@ -102,16 +102,15 @@ impl QueueStore {
                 Phase::Queued => "queued_gui",
                 Phase::Completed => "completed",
                 Phase::Partial => "partial",
+                Phase::PendingDecision => "pending_decision",
                 Phase::Failed => "failed",
                 _ => "cancelled",
             };
-            if let Some(t) = self.tracked.get(&id).filter(|t| {
+            if self.tracked.get(&id).is_some_and(|t| {
                 t.write.request_revision == job.request_revision
                     && t.write.position == position as i64
                     && t.write.status == status
             }) {
-                job.persistence_pending =
-                    job.phase == Phase::Queued && t.saved.as_ref() != Some(&t.write.signature());
                 continue;
             }
             let Some(config) = job.request.resolved.as_ref() else {
@@ -122,7 +121,6 @@ impl QueueStore {
                 Ok(None) => continue,
                 Err(e) => {
                     self.error = Some(e);
-                    job.persistence_pending = true;
                     continue;
                 }
             };
@@ -142,7 +140,6 @@ impl QueueStore {
                     Ok(s) => s,
                     Err(e) => {
                         self.error = Some(e.to_string());
-                        job.persistence_pending = true;
                         continue;
                     }
                 }
@@ -155,15 +152,12 @@ impl QueueStore {
                 status: status.into(),
                 request_revision: job.request_revision,
             };
-            let signature = write.signature();
             let t = self.tracked.entry(id).or_insert_with(|| Tracked {
                 write: write.clone(),
                 sent: None,
                 saved: None,
             });
             t.write = write;
-            job.persistence_pending =
-                job.phase == Phase::Queued && t.saved.as_ref() != Some(&signature);
         }
         for (id, t) in &mut self.tracked {
             if !present.contains(id) && t.write.status == "queued_gui" {
@@ -203,11 +197,14 @@ fn save(w: &Write) -> Result<(), String> {
         if w.status == "queued_gui" {
             let draft: Draft = serde_json::from_str(&w.snapshot)?;
             let inputs = serde_json::to_string(&draft.request.paths)?;
-            db.connection().execute("INSERT INTO tasks(id,kind,status,started_at,inputs_json,config_snapshot_json,queue_position,recoverable,paused) VALUES (?1,'extract','queued_gui',?2,?3,?4,?5,0,1)
-                ON CONFLICT(id) DO UPDATE SET inputs_json=excluded.inputs_json,config_snapshot_json=excluded.config_snapshot_json,queue_position=excluded.queue_position WHERE tasks.status='queued_gui' AND tasks.recoverable=0 AND tasks.finished_at IS NULL",
+            db.connection().execute("INSERT INTO tasks(id,kind,status,started_at,inputs_json,config_snapshot_json,queue_position) VALUES (?1,'extract','queued_gui',?2,?3,?4,?5)
+                ON CONFLICT(id) DO UPDATE SET inputs_json=excluded.inputs_json,config_snapshot_json=excluded.config_snapshot_json,queue_position=excluded.queue_position WHERE tasks.status='queued_gui' AND tasks.finished_at IS NULL",
                 (&w.id,smartzip_db::timestamp::now_utc_iso8601(),inputs,&w.snapshot,w.position))?;
         } else {
-            db.connection().execute("UPDATE tasks SET status=?1,finished_at=?2 WHERE id=?3 AND status='queued_gui' AND recoverable=0",(&w.status,smartzip_db::timestamp::now_utc_iso8601(),&w.id))?;
+            db.connection().execute(
+                "UPDATE tasks SET status=?1,finished_at=?2 WHERE id=?3 AND status='queued_gui'",
+                (&w.status, smartzip_db::timestamp::now_utc_iso8601(), &w.id),
+            )?;
         }
         Ok(())
     })();
@@ -220,8 +217,8 @@ pub fn load(config: &ResolvedConfig) -> Result<Vec<JobRequest>, String> {
     if !path.try_exists().map_err(|e| e.to_string())? {
         return Ok(vec![]);
     }
-    let db = smartzip_db::SmartZipDb::open_read_only(path).map_err(|e| e.to_string())?;
-    let mut stmt=db.connection().prepare("SELECT id,config_snapshot_json FROM tasks WHERE status='queued_gui' AND recoverable=0 AND finished_at IS NULL ORDER BY queue_position,started_at").map_err(|e|e.to_string())?;
+    let db = smartzip_db::SmartZipDb::open(path).map_err(|e| e.to_string())?;
+    let mut stmt=db.connection().prepare("SELECT id,config_snapshot_json FROM tasks WHERE status='queued_gui' AND finished_at IS NULL ORDER BY queue_position,started_at").map_err(|e|e.to_string())?;
     let rows = stmt
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
         .map_err(|e| e.to_string())?;
@@ -245,7 +242,7 @@ pub fn load(config: &ResolvedConfig) -> Result<Vec<JobRequest>, String> {
 mod tests {
     use super::*;
     #[test]
-    fn unchanged_drafts_reuse_snapshot_and_only_latest_ack_allows_start() {
+    fn unchanged_drafts_reuse_snapshot() {
         let dir = tempfile::tempdir().unwrap();
         let mut resolved = ResolvedConfig::load(None).unwrap();
         resolved.values.state.database = Some(dir.path().join("state.db"));
@@ -280,11 +277,9 @@ mod tests {
         ack.send((first.id.clone(), first.signature(), Ok(())))
             .unwrap();
         store.sync(&mut queue);
-        assert!(queue.jobs[0].persistence_pending);
         ack.send((updated.id.clone(), updated.signature(), Ok(())))
             .unwrap();
         store.sync(&mut queue);
-        assert!(!queue.jobs[0].persistence_pending);
         queue
             .update_settings(id, |s| s.recursive = Some(false))
             .unwrap();
@@ -332,7 +327,7 @@ mod tests {
         assert!(restored[0].settings.passwords.is_empty());
         assert!(restored[0].settings.temporary_passwords);
         let db = smartzip_db::SmartZipDb::open(&w.path).unwrap();
-        db.connection().execute("UPDATE tasks SET status='running',recoverable=1,config_snapshot_json='engine' WHERE id='stable-task'",[]).unwrap();
+        db.connection().execute("UPDATE tasks SET status='running',config_snapshot_json='engine' WHERE id='stable-task'",[]).unwrap();
         save(&w).unwrap();
         let mut cancelled = w.clone();
         cancelled.status = "cancelled".into();

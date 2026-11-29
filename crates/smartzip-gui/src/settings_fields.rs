@@ -112,6 +112,24 @@ pub const SECTIONS: &[Section] = &[
                 ])
             ),
             field!(
+                "extraction.output.incremental",
+                "目标文件增量",
+                "按路径和大小跳过，或额外核对归档提供的 CRC。",
+                Kind::Choice(&[("size", "路径与大小"), ("crc", "CRC 校验"), ("off", "关闭")])
+            ),
+            field!(
+                "extraction.output.independent",
+                "使用独立输出目录",
+                "新任务不合并已有输出目录。",
+                Kind::Bool
+            ),
+            field!(
+                "extraction.cleanup.sources",
+                "成功后处理源归档",
+                "仅在对应逻辑归档完整成功且源文件未改变时生效。",
+                Kind::Choice(&[("keep", "保留"), ("trash", "移入回收站"), ("delete", "删除")])
+            ),
+            field!(
                 "extraction.cleanup.nested_archives",
                 "嵌套归档清理",
                 "仅对成功解压的嵌套归档生效；不会删除用户投入的顶层归档。永久删除不可恢复。",
@@ -152,10 +170,10 @@ pub const SECTIONS: &[Section] = &[
                 ])
             ),
             field!(
-                "extraction.embedded.dominant_min_ratio",
-                "主候选占比阈值",
-                "范围为 0–1，支持小数。",
-                Kind::Number
+                "extraction.recursion.extract_business_containers",
+                "解压业务容器",
+                "递归时也解压真实 Office、EPUB、APK 等容器。",
+                Kind::Bool
             ),
             field!(
                 "extraction.volumes.auto_discover",
@@ -262,10 +280,10 @@ pub const SECTIONS: &[Section] = &[
                 Kind::Bool
             ),
             field!(
-                "extraction.reuse.skip_completed",
-                "跳过已完成归档",
-                "不可编辑：旧缓存缺少输出及策略完成证据，核心会忽略此设置并重新处理归档。",
-                Kind::ReadOnly
+                "extraction.reuse.history",
+                "历史重复",
+                "依据采样指纹及大小，独立于目标文件增量跳过。",
+                Kind::Choice(&[("ask", "询问"), ("skip", "跳过"), ("extract", "重新解压")])
             ),
         ],
     },

@@ -14,6 +14,7 @@ pub(super) enum Target {
     Extract {
         root: PathBuf,
         selection: Option<Vec<EntryRef>>,
+        indexed: bool,
     },
     Read {
         entry: EntryRef,
@@ -44,6 +45,7 @@ pub(super) struct ControlledOutput {
     directories: BTreeMap<PathBuf, Metadata>,
     pub(super) memory: Vec<u8>,
     manifest: OutputManifest,
+    handed_off: BTreeSet<u32>,
 }
 
 #[derive(Default)]
@@ -52,6 +54,7 @@ struct Metadata {
     modified: Option<u64>,
 }
 struct PlannedFile {
+    expected_size: Option<u64>,
     path: PathBuf,
     metadata: Metadata,
     kind: FileKind,
@@ -66,6 +69,12 @@ enum FileKind {
         bytes: Vec<u8>,
         target: Option<String>,
     },
+}
+
+pub(super) fn is_special(entry: &Entry) -> bool {
+    entry
+        .unix_mode
+        .is_some_and(|m| !matches!(m & 0o170000, 0 | 0o040000 | 0o100000 | 0o120000))
 }
 
 fn is_link(entry: &Entry) -> bool {
@@ -86,6 +95,7 @@ impl ControlledOutput {
             directories: BTreeMap::new(),
             memory: vec![],
             manifest: OutputManifest::default(),
+            handed_off: BTreeSet::new(),
         }
     }
 
@@ -98,6 +108,28 @@ impl ControlledOutput {
         entries: &[Entry],
         name: impl Fn(&Entry) -> Result<String>,
     ) -> Result<()> {
+        if let Target::Extract { indexed: true, .. } = &self.target {
+            for entry in entries {
+                if !entry.is_dir && !is_link(entry) && !is_special(entry) {
+                    self.files.insert(
+                        entry.index,
+                        PlannedFile {
+                            expected_size: entry.size,
+                            path: entry.index.to_string().into(),
+                            metadata: Metadata {
+                                mode: entry.unix_mode,
+                                modified: entry.modified,
+                            },
+                            kind: FileKind::Regular {
+                                handle: None,
+                                size: None,
+                            },
+                        },
+                    );
+                }
+            }
+            return Ok(());
+        }
         let root = match &self.target {
             Target::None => return Ok(()),
             Target::Read { .. } => {
@@ -154,6 +186,7 @@ impl ControlledOutput {
                 self.files.insert(
                     entry.index,
                     PlannedFile {
+                        expected_size: entry.size,
                         path,
                         metadata,
                         kind,
@@ -226,10 +259,12 @@ impl ControlledOutput {
                 }
             }
             Target::Extract { root, .. } => {
-                let file = self
-                    .files
-                    .get_mut(&index)
-                    .ok_or_else(|| protocol(format!("unselected output index {index}")))?;
+                let Some(file) = self.files.get_mut(&index) else {
+                    if matches!(self.target, Target::Extract { indexed: true, .. }) {
+                        return Ok(false);
+                    }
+                    return Err(protocol(format!("unselected output index {index}")));
+                };
                 match &mut file.kind {
                     FileKind::Link { bytes: target, .. } => target.extend_from_slice(bytes),
                     FileKind::Regular { handle, size } => {
@@ -273,6 +308,99 @@ impl ControlledOutput {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn publish_member(
+        &mut self,
+        index: u32,
+        direct: bool,
+        context: &smartzip_core::TaskExecutionContext,
+    ) -> Result<()> {
+        let Target::Extract { root, .. } = &self.target else {
+            return Ok(());
+        };
+        let Some(file) = self.files.get_mut(&index) else {
+            return Ok(());
+        };
+        if self.handed_off.contains(&index) {
+            return Ok(());
+        }
+        let FileKind::Regular { handle, size } = &mut file.kind else {
+            return Ok(());
+        };
+        let path = root.join(&file.path);
+        if direct {
+            // Metadata is set by the file writer before reporting success.
+            if file.expected_size.is_none_or(|n| n == 0) && !path.is_file() {
+                let empty = create_file(root, &file.path)?;
+                apply_metadata(&empty, &file.metadata)
+                    .map_err(|e| SmartZipError::io(Some(path.clone()), e))?;
+            }
+        } else if size.is_none() {
+            admit(&self.budget, 1, 0)?;
+            let empty = create_file(root, &file.path)?;
+            apply_metadata(&empty, &file.metadata)
+                .map_err(|e| SmartZipError::io(Some(path.clone()), e))?;
+            *size = Some(0);
+        } else if let Some(handle) = handle.take() {
+            apply_metadata(&handle, &file.metadata)
+                .map_err(|e| SmartZipError::io(Some(path.clone()), e))?;
+        }
+        if context.publish_verified_member(index, &path) {
+            self.handed_off.insert(index);
+        }
+        Ok(())
+    }
+
+    pub(super) fn finish_members(
+        &mut self,
+        results: &std::collections::BTreeMap<u32, i32>,
+        direct: bool,
+    ) -> Result<Vec<u32>> {
+        let Target::Extract { root, .. } = &self.target else {
+            return Ok(vec![]);
+        };
+        let mut verified = Vec::new();
+        for (index, file) in std::mem::take(&mut self.files) {
+            let FileKind::Regular { handle, size } = file.kind else {
+                continue;
+            };
+            if results.get(&index) == Some(&0) {
+                if self.handed_off.contains(&index) {
+                    verified.push(index);
+                    continue;
+                }
+                if size.is_none() {
+                    admit(&self.budget, 1, 0)?;
+                    let path = root.join(&file.path);
+                    let handle = if direct {
+                        match std::fs::OpenOptions::new().write(true).open(&path) {
+                            Ok(file) => file,
+                            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                                create_file(root, &file.path)?
+                            }
+                            Err(e) => return Err(SmartZipError::io(Some(path), e)),
+                        }
+                    } else {
+                        create_file(root, &file.path)?
+                    };
+                    if !direct {
+                        apply_metadata(&handle, &file.metadata)
+                            .map_err(|e| SmartZipError::io(Some(root.join(&file.path)), e))?;
+                    }
+                }
+                verified.push(index);
+            } else if direct || size.is_some() {
+                drop(handle);
+                let path = root.join(&file.path);
+                match std::fs::remove_file(&path) {
+                    Ok(()) => {}
+                    Err(e) if direct && e.kind() == io::ErrorKind::NotFound => {}
+                    Err(e) => return Err(SmartZipError::io(Some(path), e)),
+                }
+            }
+        }
+        Ok(verified)
     }
 
     pub(super) fn finish(&mut self) -> Result<Option<OutputManifest>> {
@@ -392,7 +520,15 @@ fn create_file(root: &Path, path: &Path) -> Result<std::fs::File> {
 }
 
 fn apply_metadata(file: &std::fs::File, metadata: &Metadata) -> io::Result<()> {
-    if let Some(ticks) = metadata.modified {
+    set_file_metadata(file, metadata.mode, metadata.modified)
+}
+
+pub(crate) fn set_file_metadata(
+    file: &std::fs::File,
+    mode: Option<u32>,
+    modified: Option<u64>,
+) -> io::Result<()> {
+    if let Some(ticks) = modified {
         let nanos = (ticks as i128 - 116444736000000000i128) * 100;
         let duration = std::time::Duration::new(
             (nanos.unsigned_abs() / 1_000_000_000) as u64,
@@ -408,7 +544,7 @@ fn apply_metadata(file: &std::fs::File, metadata: &Metadata) -> io::Result<()> {
         }
     }
     #[cfg(unix)]
-    if let Some(mode) = metadata.mode {
+    if let Some(mode) = mode.filter(|mode| *mode != 0) {
         use std::os::unix::fs::PermissionsExt;
         file.set_permissions(std::fs::Permissions::from_mode(mode & 0o777))?;
     }

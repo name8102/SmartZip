@@ -315,6 +315,15 @@ enum HistoryCmd {
         reason: Option<String>,
     },
 
+    /// Clear finished task logs, or only long-term archive memory.
+    Clear {
+        #[arg(
+            long,
+            help = "Clear archive fingerprints and password associations, not tasks or passwords"
+        )]
+        archives: bool,
+    },
+
     /// Show a single task: its event timeline plus every file action logged.
     Show {
         task_id: String,
@@ -950,6 +959,24 @@ fn history(db: &SmartZipDb, cmd: HistoryCmd) -> Result<(), Box<dyn std::error::E
     use smartzip_db::task_event::TaskEventRepository;
 
     match cmd {
+        HistoryCmd::Clear { archives } => {
+            let count = db.connection().execute(
+                if archives {
+                    "DELETE FROM known_archives"
+                } else {
+                    "DELETE FROM tasks WHERE finished_at IS NOT NULL"
+                },
+                [],
+            )?;
+            println!(
+                "removed {count} {}",
+                if archives {
+                    "archive memories"
+                } else {
+                    "finished tasks"
+                }
+            );
+        }
         HistoryCmd::Tasks { limit, json } => {
             let tasks = TaskRepository::new(db.connection()).recent(limit)?;
             if json {
@@ -1446,7 +1473,7 @@ mod tests {
     use smartzip_engine::ExtractWorkflowResult;
 
     #[test]
-    fn recovered_prompt_policy_keeps_host_gate_and_uses_its_own_decisions() {
+    fn prompt_policy_respects_json_and_configured_behavior() {
         let initial = smartzip_engine::CompiledRunPolicy::compile(
             smartzip_config::ResolvedConfig::load(None).unwrap(),
         )
@@ -1545,6 +1572,9 @@ mod tests {
             ..candidate.clone()
         };
         let result = ExtractWorkflowResult {
+            archive_results: vec![],
+            duplicates: vec![],
+            not_executed: vec![],
             status: smartzip_engine::history::TaskCompletionStatus::Partial,
             failed_count: 1,
             task_id: TaskId::new(),
@@ -1563,5 +1593,35 @@ mod tests {
         assert_eq!(output["status"], "partial");
         assert_eq!(output["exit_code"], 2);
         assert_eq!(output["task_id"], json!(result.task_id));
+    }
+}
+
+struct StdinDuplicatePrompter {
+    lock: StdinLock,
+}
+
+#[async_trait::async_trait]
+impl smartzip_engine::InteractiveDuplicatePrompter for StdinDuplicatePrompter {
+    async fn prompt(
+        &self,
+        duplicate: &smartzip_engine::DuplicateArchive,
+    ) -> smartzip_engine::DuplicateChoice {
+        let control = self.lock.clone();
+        let message = format!("{}: extracted at {} to {} (sample hash and size). Extract again? [y/N, a=extract all, s=skip all]",
+            duplicate.path.display(), duplicate.last_success_at,
+            duplicate.output.as_deref().map_or_else(|| "-".into(), |p| p.display().to_string()));
+        tokio::task::spawn_blocking(move || {
+            let _guard = control.gate.lock().unwrap();
+            eprintln!("{message}");
+            use smartzip_engine::DuplicateChoice;
+            match terminal_line(&control, false).as_deref().map(str::trim) {
+                Some("a") => DuplicateChoice::ExtractAll,
+                Some("s") => DuplicateChoice::SkipAll,
+                Some("y" | "Y" | "yes") => DuplicateChoice::Extract,
+                _ => DuplicateChoice::Skip,
+            }
+        })
+        .await
+        .unwrap_or(smartzip_engine::DuplicateChoice::Skip)
     }
 }

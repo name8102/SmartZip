@@ -4,7 +4,7 @@ enum TaskRow {
     Batch(u64, String, Phase, bool, usize),
     File(
         u64,
-        Box<smartzip_engine::root_management::FileTaskSnapshot>,
+        Box<smartzip_engine::task_manager::FileTaskSnapshot>,
         usize,
         Phase,
         bool,
@@ -535,7 +535,7 @@ impl View {
     pub(super) fn file_task_row(
         &mut self,
         id: u64,
-        file: smartzip_engine::root_management::FileTaskSnapshot,
+        file: smartzip_engine::task_manager::FileTaskSnapshot,
         children: usize,
         batch_phase: Phase,
         nested: bool,
@@ -572,6 +572,7 @@ impl View {
         let pause_node = node.clone();
         let cancel_node = node.clone();
         let retry_node = node.clone();
+        let priority_node = node.clone();
         let retry = matches!(
             file.root_outcome.as_deref(),
             Some("failed" | "partial" | "cancelled")
@@ -594,6 +595,21 @@ impl View {
             })
             .when(selected, |row| row.bg(cx.theme().sidebar_accent))
             .hover(|row| row.bg(cx.theme().sidebar))
+            .when(
+                !nested && file.root_outcome.is_none() && !file.cancel_requested,
+                |row| {
+                    row.child(
+                        control(SharedString::from(format!("prioritize-{node}")))
+                            .label("优先")
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.shared.update(cx, |state, cx| {
+                                    state.queue.prioritize_root(id, &priority_node);
+                                    cx.notify();
+                                });
+                            })),
+                    )
+                },
+            )
             .when(!nested, |row| {
                 row.child(
                     gpui::component::checkbox::Checkbox::new(SharedString::from(format!(

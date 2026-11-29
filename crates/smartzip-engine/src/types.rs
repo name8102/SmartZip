@@ -5,7 +5,7 @@ use smartzip_archive::ArchiveListing;
 use smartzip_core::{ArchiveFormat, EncodingMode, TaskEvent, TaskId};
 use smartzip_passwords::PasswordCandidateRequest;
 use smartzip_scanner::{EmbeddedArchiveFinding, ScannerConfig};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use crate::interactive::EncodingConfirmationContext;
@@ -58,6 +58,8 @@ pub struct FileAwareDetectResult {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ListArchiveResult {
+    #[serde(default)]
+    pub physical: smartzip_archive::PhysicalArchive,
     pub input: smartzip_core::ArchiveInput,
     pub task_id: TaskId,
     pub path: PathBuf,
@@ -90,13 +92,14 @@ pub(crate) struct ArchiveAccessOutcome {
 }
 
 pub struct SmartZipEngine {
-    pub(crate) root_management: Option<Arc<crate::root_management::RootManagement>>,
+    pub(crate) member_selection: Vec<u32>,
+    pub(crate) report_manifest: bool,
+    pub(crate) task_manager: Option<Arc<crate::task_manager::TaskManager>>,
     pub(crate) run_policy: Option<Arc<crate::CompiledRunPolicy>>,
     pub(crate) cancellation: tokio_util::sync::CancellationToken,
     pub(crate) scanner: Arc<smartzip_scanner::EmbeddedScanner>,
     pub(crate) archive_recycler: ArchiveRecycleHandler,
     pub(crate) recycle_sources: bool,
-    pub(crate) min_embedded_size_bytes: u64,
 }
 
 pub type ArchiveRecycleHandler = Arc<dyn Fn(PathBuf) -> std::io::Result<()> + Send + Sync>;
@@ -112,7 +115,6 @@ pub struct ExtractWorkflowRequest {
     pub layout_policy: crate::layout::OutputLayoutPolicy,
     pub single_root_name_policy: crate::layout::SingleRootNamePolicy,
     pub embedded_scan_mode: smartzip_core::EmbeddedScanMode,
-    pub dominant_min_ratio: f32,
     /// Bypass the `known_files` dedup skip and re-extract even when this file
     /// was already extracted inside the dedup window.
     pub force: bool,
@@ -161,5 +163,97 @@ pub struct ExtractWorkflowResult {
     pub processed: Vec<ExtractionCandidate>,
     pub skipped: Vec<ExtractionCandidate>,
     pub enqueued: Vec<ExtractionCandidate>,
+    pub archive_results: Vec<ArchiveResult>,
+    pub duplicates: Vec<DuplicateArchive>,
+    pub not_executed: Vec<ExtractionCandidate>,
     pub events: Vec<TaskEvent>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ArchiveResult {
+    pub candidate: ExtractionCandidate,
+    pub status: String,
+    pub output: Option<PathBuf>,
+    pub written: usize,
+    pub incremental: usize,
+    pub incremental_basis: Option<String>,
+    pub error: Option<String>,
+    pub member_failures: Vec<MemberFailure>,
+    pub names: Vec<NameMapping>,
+    pub volumes: Vec<PathBuf>,
+    pub password_ids: Vec<i64>,
+    pub encoding: Option<String>,
+    pub duplicate: Option<DuplicateArchive>,
+    pub parent: Option<PathBuf>,
+    pub sample_hash: Option<String>,
+    pub sample_size: Option<i64>,
+    pub encoding_confirmed: bool,
+    pub selected: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<Vec<MemberResult>>,
+    pub physical: smartzip_archive::PhysicalArchive,
+}
+
+impl ArchiveResult {
+    pub(crate) fn new(candidate: ExtractionCandidate, status: &str) -> Self {
+        Self {
+            candidate,
+            status: status.into(),
+            output: None,
+            written: 0,
+            incremental: 0,
+            incremental_basis: None,
+            error: None,
+            member_failures: vec![],
+            names: vec![],
+            volumes: vec![],
+            password_ids: vec![],
+            encoding: None,
+            duplicate: None,
+            parent: None,
+            sample_hash: None,
+            sample_size: None,
+            encoding_confirmed: false,
+            physical: Default::default(),
+            selected: false,
+            manifest: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemberFailure {
+    pub path: PathBuf,
+    pub reason: String,
+}
+impl MemberFailure {
+    pub(crate) fn new(path: &Path, reason: &str) -> Self {
+        Self {
+            path: path.into(),
+            reason: reason.into(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct NameMapping {
+    pub original: PathBuf,
+    pub relative: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DuplicateArchive {
+    pub path: PathBuf,
+    pub last_success_at: String,
+    pub output: Option<PathBuf>,
+    pub basis: String,
+    pub pending: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MemberResult {
+    pub index: Option<u32>,
+    pub original: PathBuf,
+    pub output: Option<PathBuf>,
+    pub status: String,
 }

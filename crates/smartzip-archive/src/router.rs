@@ -1121,6 +1121,7 @@ mod tests {
             self.calls.fetch_add(1, Ordering::SeqCst);
             self.fail(&request.archive)?;
             Ok(ArchiveListing {
+                physical: Default::default(),
                 format: request.format,
                 entries: Vec::new(),
             })
@@ -1152,6 +1153,7 @@ mod tests {
             self.fail(&request.archive)?;
             std::fs::write(request.output_dir.join("success.txt"), &self.id).unwrap();
             Ok(ExtractArchiveResult {
+                members: None,
                 manifest: None,
                 output_dir: request.output_dir,
                 encrypted: None,

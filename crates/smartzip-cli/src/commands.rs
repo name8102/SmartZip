@@ -226,8 +226,9 @@ pub(super) async fn extract(
         single_root_name,
         dry_run: _,
         embedded,
-        dominant_min_ratio,
         force,
+        members,
+        manifest,
         no_history: _,
     } = request;
     let layout_policy = layout.into();
@@ -258,26 +259,10 @@ pub(super) async fn extract(
         layout_policy,
         single_root_name_policy,
         embedded_scan_mode: embedded.into(),
-        dominant_min_ratio,
         force,
         limits: policy.values().limits.clone(),
     };
     let prepared = smartzip_engine::PreparedExtractTask::new(policy.clone(), workflow_request)?;
-    let task_id = prepared.identity().task_id.clone();
-    let execution = if policy.values().state.mode == smartzip_config::StateMode::ReadWrite
-        && policy.values().state.history
-    {
-        db.and_then(SmartZipDb::db_path)
-            .map(|path| {
-                let store = Arc::new(smartzip_engine::state_store::StateStore::start(path)?);
-                Ok::<_, Box<dyn std::error::Error>>(Arc::new(
-                    smartzip_engine::execution_runtime::ExecutionCoordinator::for_host(store)?,
-                ))
-            })
-            .transpose()?
-    } else {
-        None
-    };
     let stdin_lock = StdinLock::configured(cancellation.clone(), policy, json);
     let password_prompter = StdinPrompter {
         lock: stdin_lock.clone(),
@@ -291,94 +276,14 @@ pub(super) async fn extract(
     let encoding_prompter = StdinEncodingPrompter {
         lock: stdin_lock.clone(),
     };
-    let engine = SmartZipEngine::default().with_cancellation_token(cancellation.clone());
+    let engine = SmartZipEngine::default()
+        .with_cancellation_token(cancellation.clone())
+        .with_member_selection(members)
+        .with_manifest(manifest);
     let event_listener = task_listener(json, verbose_routing, policy);
 
-    if let Some(execution) = &execution {
-        execution.submit(prepared.submission(0)?).await?;
-    }
-
-    let recovery_work = async {
-        let Some(execution) = &execution else {
-            return;
-        };
-        let futures = execution
-            .take_runnable_recovery()
-            .into_iter()
-            .map(|recovered| {
-                let execution = execution.as_ref();
-                let cancellation = cancellation.clone();
-                let event_listener = event_listener.clone();
-                let stdin_lock = &stdin_lock;
-                async move {
-                    let recovered_task_id =
-                        smartzip_core::TaskId::from_stored(recovered.task_id.clone());
-                    let recovered_result: Result<(), Box<dyn std::error::Error>> = async {
-                        let prepared = smartzip_engine::PreparedExtractTask::recover(&recovered)?;
-                        let recovered_backend = smartzip_archive::BackendRouter::from_config(
-                            &prepared.policy().values().backends,
-                        )?;
-                        let lock = stdin_lock.for_policy(prepared.policy(), json);
-                        let password = StdinPrompter { lock: lock.clone() };
-                        let output = StdinOutputPrompter { lock: lock.clone() };
-                        let embedded = StdinEmbeddedPrompter { lock: lock.clone() };
-                        let encoding = StdinEncodingPrompter { lock: lock.clone() };
-                        prepared
-                            .run(
-                                SmartZipEngine::default()
-                                    .with_cancellation_token(cancellation.clone()),
-                                &recovered_backend,
-                                db.map(SmartZipDb::connection),
-                                smartzip_engine::ExtractInteraction {
-                                    password: lock
-                                        .interactive
-                                        .then_some(&password as &dyn InteractivePasswordPrompter),
-                                    output: Some(&output),
-                                    embedded: Some(&embedded),
-                                    encoding: Some(&encoding),
-                                },
-                                smartzip_engine::ExtractObserver {
-                                    listener: event_listener.clone(),
-                                    history: None,
-                                    execution: Some(execution),
-                                },
-                            )
-                            .await?;
-                        Ok(())
-                    }
-                    .await;
-                    match recovered_result {
-                        Ok(()) => execution.release_task(&recovered_task_id),
-                        Err(error) => {
-                            let cancelled = cancellation.is_cancelled();
-                            let stop_result = execution
-                                .stop_task(
-                                    &recovered_task_id,
-                                    if cancelled { "cancelled" } else { "failed" },
-                                    if cancelled {
-                                        "cancelled"
-                                    } else {
-                                        "recovery_failed"
-                                    },
-                                )
-                                .await;
-                            if let Some(listener) = &event_listener {
-                                let detail = match stop_result {
-                                    Ok(()) => error.to_string(),
-                                    Err(stop_error) => format!("{error}; {stop_error}"),
-                                };
-                                listener(&smartzip_core::TaskEvent {
-                                    task_id: recovered_task_id,
-                                    kind: smartzip_core::TaskEventKind::Warning {
-                                        message: format!("task recovery failed: {detail}"),
-                                    },
-                                });
-                            }
-                        }
-                    }
-                }
-            });
-        futures_util::future::join_all(futures).await;
+    let duplicate_prompter = StdinDuplicatePrompter {
+        lock: stdin_lock.clone(),
     };
     let current_work = prepared.run(
         engine,
@@ -393,42 +298,16 @@ pub(super) async fn extract(
             output: Some(&output_prompter),
             embedded: Some(&embedded_prompter),
             encoding: Some(&encoding_prompter),
+            duplicate: stdin_lock.interactive.then_some(
+                &duplicate_prompter as &dyn smartzip_engine::InteractiveDuplicatePrompter,
+            ),
         },
         smartzip_engine::ExtractObserver {
             listener: event_listener.clone(),
             history: None,
-            execution: execution
-                .as_ref()
-                .map(|execution| execution.as_ref() as &dyn smartzip_engine::ExecutionControl),
         },
     );
-    let (_, result) = tokio::join!(recovery_work, current_work);
-    let result = match result {
-        Ok(result) => {
-            if let Some(execution) = &execution {
-                execution.release_task(&task_id);
-            }
-            result
-        }
-        Err(error) => {
-            if let Some(execution) = &execution {
-                let cancelled = matches!(error, smartzip_core::SmartZipError::Cancelled);
-                execution
-                    .stop_task(
-                        &task_id,
-                        if cancelled { "cancelled" } else { "failed" },
-                        if cancelled {
-                            "cancelled"
-                        } else {
-                            "workflow_failed"
-                        },
-                    )
-                    .await?;
-            }
-            return Err(error.into());
-        }
-    };
-
+    let result = current_work.await?;
     let exit_code = result.status.exit_code() as i32;
     print_extract_result(&result, json, db.is_some() && policy.reads_state())?;
     command_exit(exit_code)

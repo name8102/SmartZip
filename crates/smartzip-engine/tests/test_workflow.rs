@@ -190,7 +190,7 @@ async fn arbitrary_member_deduplicates_one_group_and_history_stores_the_full_rep
     assert_eq!(stored, result.files[0]);
     assert_eq!(
         db.connection()
-            .query_row("SELECT COUNT(*) FROM known_files", [], |row| row
+            .query_row("SELECT COUNT(*) FROM known_archives", [], |row| row
                 .get::<_, i64>(0))
             .unwrap(),
         0

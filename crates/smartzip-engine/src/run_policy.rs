@@ -69,7 +69,6 @@ impl CompiledRunPolicy {
         } else {
             smartzip_core::EncodingMode::Override(c.extraction.encoding.mode.clone())
         };
-        request.dominant_min_ratio = c.extraction.embedded.dominant_min_ratio;
         request.limits = c.limits.clone();
         if let Some(directory) = &c.extraction.output.directory {
             if c.extraction.output.destination == config::Destination::Directory {
@@ -193,20 +192,6 @@ impl CompiledRunPolicy {
             });
         }
     }
-    pub(crate) fn decision(
-        &self,
-        events: &crate::events::EventSink,
-        task_id: &smartzip_core::TaskId,
-        stage: &str,
-        action: &str,
-        reason: &str,
-        key: &str,
-    ) {
-        events.push(smartzip_core::TaskEvent {
-            task_id: task_id.clone(),
-            kind: self.decision_kind(stage, action, reason, key),
-        });
-    }
     fn decision_kind(
         &self,
         stage: &str,
@@ -230,33 +215,6 @@ impl CompiledRunPolicy {
     }
 }
 
-pub(crate) struct PolicyOutputPrompter<'a> {
-    pub policy: &'a CompiledRunPolicy,
-    pub delegate: Option<&'a dyn crate::InteractiveOutputPrompter>,
-}
-#[async_trait::async_trait]
-impl crate::InteractiveOutputPrompter for PolicyOutputPrompter<'_> {
-    async fn prompt(
-        &self,
-        archive: std::path::PathBuf,
-        output: std::path::PathBuf,
-    ) -> crate::OutputCollisionStrategy {
-        use crate::OutputCollisionStrategy as Action;
-        match self.policy.values().extraction.output.on_conflict {
-            config::Conflict::Skip => Action::Skip,
-            config::Conflict::Overwrite => Action::Overwrite,
-            config::Conflict::Rename => Action::Rename,
-            config::Conflict::Ask => {
-                if self.policy.values().interaction.mode != config::InteractionMode::Never {
-                    if let Some(delegate) = self.delegate {
-                        return delegate.prompt(archive, output).await;
-                    }
-                }
-                Action::Skip
-            }
-        }
-    }
-}
 pub(crate) struct PolicyEncodingPrompter<'a> {
     pub policy: &'a CompiledRunPolicy,
     pub delegate: Option<&'a dyn crate::InteractiveEncodingPrompter>,
@@ -278,7 +236,7 @@ impl crate::InteractiveEncodingPrompter for PolicyEncodingPrompter<'_> {
                         return delegate.prompt(path, context).await;
                     }
                 }
-                Choice::SkipArchive
+                Choice::AcceptDetected
             }
         }
     }

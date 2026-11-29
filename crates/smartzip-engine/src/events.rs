@@ -37,14 +37,6 @@ impl EventSink {
         }
     }
 
-    /// Attach root-local live observation while sharing task retention/order.
-    pub(crate) fn with_listener(&self, listener: Option<TaskEventListener>) -> Self {
-        Self {
-            listener,
-            ..self.clone()
-        }
-    }
-
     pub(crate) fn push(&self, event: TaskEvent) {
         // Backend callbacks can arrive on different threads. Serialize delivery
         // with retention, without holding the retained buffer during callbacks.

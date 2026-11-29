@@ -32,6 +32,8 @@ pub struct ArchiveEntry {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArchiveListing {
+    #[serde(default)]
+    pub physical: smartzip_sevenzip::PhysicalArchive,
     pub format: Option<ArchiveFormat>,
     pub entries: Vec<ArchiveEntry>,
 }
@@ -71,6 +73,20 @@ pub struct ExtractArchiveResult {
     /// Encryption evidence from the extraction's existing metadata/preflight.
     #[serde(default)]
     pub encrypted: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub members: Option<MemberAttempt>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MemberAttempt {
+    /// Verified regular members, each stored in staging under its decimal index.
+    pub verified: Vec<u32>,
+    /// Native result codes for unsuccessful members; missing indices were not completed.
+    pub failures: std::collections::BTreeMap<u32, i32>,
+    pub error: Option<String>,
+    pub retry_password: bool,
+    /// None means that this attempt did not inspect the byte stream.
+    pub signature_hits: Option<std::collections::BTreeSet<u32>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -92,6 +108,7 @@ pub enum EntryKind {
     Directory,
     SymbolicLink,
     HardLink,
+    Special,
 }
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NativeEntry {

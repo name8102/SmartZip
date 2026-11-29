@@ -393,7 +393,7 @@ mod tests {
                 created_at: "2026-09-12T01:00:00Z",
             })
             .unwrap();
-        db.connection().execute("INSERT INTO file_extractions(task_id, input_path, status, created_at) VALUES ('recorded', '/input.zip', 'extracted', '2026-09-12T01:00:00Z')", []).unwrap();
+        db.connection().execute("INSERT INTO archive_results(task_id, input_path, status, created_at) VALUES ('recorded', '/input.zip', 'extracted', '2026-09-12T01:00:00Z')", []).unwrap();
         drop(db);
         assert_eq!(
             history_page(&options, &Query::default()).unwrap().rows[0]
