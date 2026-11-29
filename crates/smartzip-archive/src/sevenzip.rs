@@ -8,7 +8,7 @@ use crate::{
 };
 use async_trait::async_trait;
 pub(crate) use output::has_indexed_payload;
-pub use output::{link_target, relative_link_target, set_file_metadata};
+pub use output::{finish_file, link_target, relative_link_target};
 use output::{ControlledOutput, Target};
 use process_wrap::tokio::{CommandWrap, KillOnDrop};
 use smartzip_core::{
@@ -197,6 +197,8 @@ impl SevenZipBackend {
             format: format.map(|f| f.as_str().to_owned()),
             password: password.map(str::to_owned),
             operation,
+            sync_output: context.sync_output(),
+            inline_small: direct && context.verified_bytes().is_some(),
             direct_output: root.as_deref().map(Into::into),
             signature_patterns: if direct {
                 context.signature_patterns().map(|p| p.to_vec())
@@ -236,9 +238,10 @@ impl SevenZipBackend {
                 let mut result = Executed::default();
                 let mut native_entries = Vec::new();
                 let mut data = Vec::new();
-                let mut output = ControlledOutput::new(target, budget);
+                let mut output = ControlledOutput::new(target, budget, context.sync_output());
                 let mut signature_hits = None;
                 let mut member_results = std::collections::BTreeMap::new();
+                let mut inline = None;
                 let mut possibly_empty = std::collections::HashMap::new();
                 let mut encrypted_indices = std::collections::HashSet::new();
                 loop {
@@ -329,6 +332,14 @@ impl SevenZipBackend {
                             output.close(index)?;
                         }
                         Some(Frame::Data { index, bytes }) => {
+                            if direct {
+                                if !request.inline_small
+                                    || inline.replace((index, bytes.to_vec())).is_some()
+                                {
+                                    return Err(self.protocol("unexpected inline member"));
+                                }
+                                continue;
+                            }
                             if output.write(index, bytes)? {
                                 result.prefix_satisfied = true;
                                 break;
@@ -336,6 +347,20 @@ impl SevenZipBackend {
                         }
                         Some(Frame::Item { index, result }) => {
                             member_results.insert(index, result);
+                            if let Some((buffered, bytes)) = inline.take() {
+                                if buffered != index {
+                                    return Err(self.protocol("inline member result mismatch"));
+                                }
+                                if result == 0 {
+                                    context.verified_bytes().unwrap()(
+                                        index,
+                                        bytes,
+                                        root.as_ref().unwrap(),
+                                    )
+                                    .await;
+                                }
+                                continue;
+                            }
                             if result == 0 {
                                 if let Some(root) = &root {
                                     if possibly_empty.contains_key(&index)
@@ -348,12 +373,15 @@ impl SevenZipBackend {
                                                 .create_new(true)
                                                 .open(&path)
                                             {
-                                                Ok(file) => {
-                                                    output::set_file_metadata(&file, mode, mtime)
-                                                        .map_err(|e| {
-                                                            SmartZipError::io(Some(path.clone()), e)
-                                                        })?
-                                                }
+                                                Ok(file) => output::finish_file(
+                                                    &file,
+                                                    mode,
+                                                    mtime,
+                                                    context.sync_output(),
+                                                )
+                                                .map_err(|e| {
+                                                    SmartZipError::io(Some(path.clone()), e)
+                                                })?,
                                                 Err(error)
                                                     if error.kind()
                                                         == io::ErrorKind::AlreadyExists => {}

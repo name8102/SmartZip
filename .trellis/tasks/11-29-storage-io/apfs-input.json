@@ -1,0 +1,352 @@
+{
+  "stored-detect": {
+    "wall_seconds": {
+      "baseline": [0.07408695801859722, 0.07378166704438627, 0.07343804195988923, 0.07480999996187165, 0.12613337498623878, 0.07473245798610151, 0.07310383301228285, 0.07243425003252923, 0.07473699998809025],
+      "updated": [0.057840124994982034, 0.057345000037457794, 0.060390040976926684, 0.05790016695391387, 0.0571554169873707, 0.057424333004746586, 0.058548833010718226, 0.06314133305568248, 0.059955500008072704]
+    },
+    "median_seconds": {
+      "baseline": 0.07408695801859722,
+      "updated": 0.05790016695391387
+    },
+    "application_io": {
+      "baseline": {
+        "smartzip-archive-worker": {
+          "opens": 1,
+          "reads": 76,
+          "bytes": 262684,
+          "seeks": 75,
+          "stats": 0,
+          "lstats": 0,
+          "fstats": 1
+        },
+        "smartzip": {
+          "opens": 2,
+          "reads": 2204,
+          "bytes": 135332725,
+          "seeks": 141,
+          "stats": 3,
+          "lstats": 0,
+          "fstats": 2
+        },
+        "unrar": {
+          "opens": 0,
+          "reads": 0,
+          "bytes": 0,
+          "seeks": 0,
+          "stats": 0,
+          "lstats": 0,
+          "fstats": 0
+        }
+      },
+      "updated": {
+        "smartzip-archive-worker": {
+          "opens": 1,
+          "reads": 18,
+          "bytes": 262338,
+          "seeks": 15,
+          "stats": 0,
+          "lstats": 0,
+          "fstats": 1
+        },
+        "smartzip": {
+          "opens": 2,
+          "reads": 23,
+          "bytes": 1114381,
+          "seeks": 7,
+          "stats": 3,
+          "lstats": 0,
+          "fstats": 2
+        },
+        "unrar": {
+          "opens": 0,
+          "reads": 0,
+          "bytes": 0,
+          "seeks": 0,
+          "stats": 0,
+          "lstats": 0,
+          "fstats": 0
+        }
+      }
+    }
+  },
+  "stored-list": {
+    "wall_seconds": {
+      "baseline": [0.07543149997945875, 0.07243670802563429, 0.07366520899813622, 0.07328962499741465, 0.07439462497131899, 0.07533616700675339, 0.07544862502254546, 0.07382233301177621, 0.07425674999831244],
+      "updated": [0.05884637503186241, 0.058428124990314245, 0.060428042022977024, 0.05756725004175678, 0.06299125001532957, 0.06318095797905698, 0.058385959011502564, 0.05885683296946809, 0.058518042031209916]
+    },
+    "median_seconds": {
+      "baseline": 0.07425674999831244,
+      "updated": 0.05884637503186241
+    },
+    "application_io": {
+      "baseline": {
+        "smartzip-archive-worker": {
+          "opens": 1,
+          "reads": 76,
+          "bytes": 262684,
+          "seeks": 75,
+          "stats": 0,
+          "lstats": 0,
+          "fstats": 1
+        },
+        "smartzip": {
+          "opens": 4,
+          "reads": 2206,
+          "bytes": 135398368,
+          "seeks": 142,
+          "stats": 3,
+          "lstats": 1,
+          "fstats": 3
+        },
+        "unrar": {
+          "opens": 0,
+          "reads": 0,
+          "bytes": 0,
+          "seeks": 0,
+          "stats": 0,
+          "lstats": 0,
+          "fstats": 0
+        }
+      },
+      "updated": {
+        "smartzip-archive-worker": {
+          "opens": 1,
+          "reads": 18,
+          "bytes": 262338,
+          "seeks": 15,
+          "stats": 0,
+          "lstats": 0,
+          "fstats": 1
+        },
+        "smartzip": {
+          "opens": 3,
+          "reads": 25,
+          "bytes": 1114487,
+          "seeks": 8,
+          "stats": 3,
+          "lstats": 1,
+          "fstats": 3
+        },
+        "unrar": {
+          "opens": 0,
+          "reads": 0,
+          "bytes": 0,
+          "seeks": 0,
+          "stats": 0,
+          "lstats": 0,
+          "fstats": 0
+        }
+      }
+    }
+  },
+  "carrier-detect": {
+    "wall_seconds": {
+      "baseline": [0.12723837501835078, 0.13028241699794307, 0.11952079104958102, 0.12510004197247326, 0.1312400830211118, 0.13317808299325407, 0.13252979202661663, 0.12816079199546948, 0.1284057500306517],
+      "updated": [0.11541050003143027, 0.11150266602635384, 0.11243170802481472, 0.1095391670241952, 0.11808341700816527, 0.10708908399101347, 0.11022229201626033, 0.1103321670088917, 0.11063750000903383]
+    },
+    "median_seconds": {
+      "baseline": 0.1284057500306517,
+      "updated": 0.11063750000903383
+    },
+    "application_io": {
+      "baseline": {
+        "smartzip-archive-worker": {
+          "opens": 1,
+          "reads": 75,
+          "bytes": 262605,
+          "seeks": 74,
+          "stats": 0,
+          "lstats": 0,
+          "fstats": 1
+        },
+        "smartzip": {
+          "opens": 2,
+          "reads": 2476,
+          "bytes": 152110053,
+          "seeks": 157,
+          "stats": 3,
+          "lstats": 0,
+          "fstats": 2
+        },
+        "unrar": {
+          "opens": 0,
+          "reads": 0,
+          "bytes": 0,
+          "seeks": 0,
+          "stats": 0,
+          "lstats": 0,
+          "fstats": 0
+        }
+      },
+      "updated": {
+        "smartzip-archive-worker": {
+          "opens": 1,
+          "reads": 17,
+          "bytes": 262259,
+          "seeks": 15,
+          "stats": 0,
+          "lstats": 0,
+          "fstats": 1
+        },
+        "smartzip": {
+          "opens": 2,
+          "reads": 159,
+          "bytes": 9503077,
+          "seeks": 15,
+          "stats": 3,
+          "lstats": 0,
+          "fstats": 2
+        },
+        "unrar": {
+          "opens": 0,
+          "reads": 0,
+          "bytes": 0,
+          "seeks": 0,
+          "stats": 0,
+          "lstats": 0,
+          "fstats": 0
+        }
+      }
+    }
+  },
+  "commented-detect": {
+    "wall_seconds": {
+      "baseline": [0.07426204200601205, 0.07593391701811925, 0.07588374998886138, 0.07596241700230166, 0.0779074999736622, 0.07568379095755517, 0.07554175000404939, 0.07313675002660602, 0.07385704200714827],
+      "updated": [0.07254833303159103, 0.07341179199283943, 0.0748979159980081, 0.076075250050053, 0.07501708302879706, 0.07618354196893051, 0.07384874997660518, 0.07405462500173599, 0.07614845799980685]
+    },
+    "median_seconds": {
+      "baseline": 0.07568379095755517,
+      "updated": 0.0748979159980081
+    },
+    "application_io": {
+      "baseline": {
+        "smartzip-archive-worker": {
+          "opens": 1,
+          "reads": 76,
+          "bytes": 262701,
+          "seeks": 75,
+          "stats": 0,
+          "lstats": 0,
+          "fstats": 1
+        },
+        "smartzip": {
+          "opens": 2,
+          "reads": 2204,
+          "bytes": 135332776,
+          "seeks": 141,
+          "stats": 3,
+          "lstats": 0,
+          "fstats": 2
+        },
+        "unrar": {
+          "opens": 0,
+          "reads": 0,
+          "bytes": 0,
+          "seeks": 0,
+          "stats": 0,
+          "lstats": 0,
+          "fstats": 0
+        }
+      },
+      "updated": {
+        "smartzip-archive-worker": {
+          "opens": 1,
+          "reads": 18,
+          "bytes": 262355,
+          "seeks": 15,
+          "stats": 0,
+          "lstats": 0,
+          "fstats": 1
+        },
+        "smartzip": {
+          "opens": 2,
+          "reads": 2184,
+          "bytes": 134284107,
+          "seeks": 136,
+          "stats": 3,
+          "lstats": 0,
+          "fstats": 2
+        },
+        "unrar": {
+          "opens": 0,
+          "reads": 0,
+          "bytes": 0,
+          "seeks": 0,
+          "stats": 0,
+          "lstats": 0,
+          "fstats": 0
+        }
+      }
+    }
+  },
+  "split-list": {
+    "wall_seconds": {
+      "baseline": [0.0841395829920657, 0.08298825001111254, 0.08402149996254593, 0.08196679200045764, 0.08195483399322256, 0.08081683301134035, 0.08135495899477974, 0.08396249997895211, 0.08346204197732732],
+      "updated": [0.07386624999344349, 0.07261337502859533, 0.07576008304022253, 0.0731865830020979, 0.07465812499867752, 0.0733840839820914, 0.07187012501526624, 0.0741930419462733, 0.0734540419653058]
+    },
+    "median_seconds": {
+      "baseline": 0.08298825001111254,
+      "updated": 0.0734540419653058
+    },
+    "application_io": {
+      "baseline": {
+        "smartzip-archive-worker": {
+          "opens": 2,
+          "reads": 75,
+          "bytes": 599,
+          "seeks": 74,
+          "stats": 3,
+          "lstats": 0,
+          "fstats": 0
+        },
+        "smartzip": {
+          "opens": 68,
+          "reads": 91,
+          "bytes": 1361022,
+          "seeks": 69,
+          "stats": 10,
+          "lstats": 4004,
+          "fstats": 45
+        },
+        "unrar": {
+          "opens": 0,
+          "reads": 0,
+          "bytes": 0,
+          "seeks": 0,
+          "stats": 0,
+          "lstats": 0,
+          "fstats": 0
+        }
+      },
+      "updated": {
+        "smartzip-archive-worker": {
+          "opens": 2,
+          "reads": 17,
+          "bytes": 253,
+          "seeks": 14,
+          "stats": 3,
+          "lstats": 0,
+          "fstats": 0
+        },
+        "smartzip": {
+          "opens": 24,
+          "reads": 46,
+          "bytes": 1360198,
+          "seeks": 23,
+          "stats": 10,
+          "lstats": 1,
+          "fstats": 23
+        },
+        "unrar": {
+          "opens": 0,
+          "reads": 0,
+          "bytes": 0,
+          "seeks": 0,
+          "stats": 0,
+          "lstats": 0,
+          "fstats": 0
+        }
+      }
+    }
+  }
+}

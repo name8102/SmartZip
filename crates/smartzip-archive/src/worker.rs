@@ -99,6 +99,8 @@ pub(crate) struct Request {
     pub format: Option<String>,
     pub password: Option<String>,
     pub operation: Operation,
+    pub inline_small: bool,
+    pub sync_output: bool,
     pub direct_output: Option<OsPath>,
     pub signature_patterns: Option<Vec<Vec<u8>>>,
 }
@@ -170,7 +172,7 @@ pub(crate) enum Frame<'a> {
     Item { index: u32, result: i32 },
 }
 
-pub(crate) const DATA_CHUNK: usize = 64 * 1024;
+pub const DATA_CHUNK: usize = 64 * 1024;
 
 pub(crate) fn write_json(writer: &mut impl Write, value: &impl Serialize) -> io::Result<()> {
     let data = serde_json::to_vec(value).map_err(io::Error::other)?;
@@ -292,8 +294,10 @@ impl Write for Stream {
 /// Only numeric files in a caller-owned private directory. The worker does
 /// not interpret archive names or have access to destination paths.
 struct DiskFactory {
+    sync_output: bool,
     root: PathBuf,
-    output_indices: std::collections::HashMap<u32, (Option<u32>, Option<u64>)>,
+    output_indices: std::collections::HashMap<u32, (Option<u32>, Option<u64>, bool)>,
+    pipe: Arc<Pipe>,
     scanner: Option<Arc<StreamSignatures>>,
 }
 struct StreamSignatures {
@@ -314,8 +318,20 @@ impl StreamSignatures {
         })
     }
 }
+/// Buffer at most one protocol frame. If actual output exceeds it, spill to
+/// the same private numeric file used for ordinary large members.
+enum MemberSink {
+    Disk(std::fs::File),
+    Inline {
+        bytes: Vec<u8>,
+        pipe: Arc<Pipe>,
+        path: PathBuf,
+    },
+}
+
 struct DiskStream {
-    file: std::fs::File,
+    sync_output: bool,
+    sink: MemberSink,
     scanner: Option<Arc<StreamSignatures>>,
     mode: Option<u32>,
     modified: Option<u64>,
@@ -324,9 +340,29 @@ struct DiskStream {
     tail_len: usize,
     hit: bool,
 }
+fn new_staged_file(path: impl AsRef<std::path::Path>) -> io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+}
+
 impl Write for DiskStream {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.file.write_all(bytes)?;
+        match &mut self.sink {
+            MemberSink::Disk(file) => file.write_all(bytes)?,
+            MemberSink::Inline { bytes: buf, .. } if bytes.len() <= DATA_CHUNK - buf.len() => {
+                buf.extend_from_slice(bytes)
+            }
+            MemberSink::Inline {
+                bytes: buf, path, ..
+            } => {
+                let mut file = new_staged_file(path)?;
+                file.write_all(buf)?;
+                file.write_all(bytes)?;
+                self.sink = MemberSink::Disk(file);
+            }
+        }
         let Some(scanner) = self.scanner.as_ref().filter(|_| !self.hit) else {
             return Ok(bytes.len());
         };
@@ -348,20 +384,32 @@ impl Write for DiskStream {
         Ok(bytes.len())
     }
     fn flush(&mut self) -> io::Result<()> {
-        crate::sevenzip::set_file_metadata(&self.file, self.mode, self.modified)
+        match &self.sink {
+            MemberSink::Disk(file) => {
+                crate::sevenzip::finish_file(file, self.mode, self.modified, self.sync_output)
+            }
+            MemberSink::Inline { bytes, pipe, .. } => pipe.data(self.index, bytes),
+        }
     }
 }
 impl OutputFactory for DiskFactory {
     fn open(&self, index: u32) -> io::Result<Option<Box<dyn Write + Send>>> {
-        let Some(&(mode, modified)) = self.output_indices.get(&index) else {
+        let Some(&(mode, modified, inline)) = self.output_indices.get(&index) else {
             return Ok(None);
         };
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(self.root.join(index.to_string()))?;
+        let path = self.root.join(index.to_string());
+        let sink = if inline {
+            MemberSink::Inline {
+                bytes: Vec::new(),
+                pipe: self.pipe.clone(),
+                path,
+            }
+        } else {
+            MemberSink::Disk(new_staged_file(path)?)
+        };
         Ok(Some(Box::new(DiskStream {
-            file,
+            sync_output: self.sync_output,
+            sink,
             scanner: self.scanner.clone(),
             mode,
             modified,
@@ -551,7 +599,9 @@ fn serve(
                 }
                 if crate::sevenzip::has_indexed_payload(e) {
                     if direct_output.is_some() {
-                        output_indices.insert(e.index, (e.unix_mode, e.modified));
+                        let inline = request.inline_small
+                            && e.size.is_some_and(|n| n > 0 && n <= DATA_CHUNK as u64);
+                        output_indices.insert(e.index, (e.unix_mode, e.modified, inline));
                     }
                     if direct_output.is_none() || e.size.is_none_or(|n| n == 0) {
                         outputs.push((e.index, e.unix_mode, e.modified));
@@ -602,8 +652,10 @@ fn serve(
         .map(Arc::new);
     let factory: Arc<dyn OutputFactory> = match direct_output {
         Some(root) => Arc::new(DiskFactory {
+            sync_output: request.sync_output,
             root,
             output_indices,
+            pipe: pipe.clone(),
             scanner: scanner.clone(),
         }),
         None => Arc::new(Factory(pipe.clone())),

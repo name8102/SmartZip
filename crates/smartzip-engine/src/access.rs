@@ -15,6 +15,8 @@ use crate::interactive::{InteractiveEncodingPrompter, InteractivePasswordPrompte
 use crate::nested::{archive_input, archive_output_name};
 use crate::password_order::password_source_label;
 use crate::policy::full_root_scanner_config;
+use crate::storage_admission::IoPlan;
+use crate::task_manager::RootControl;
 use crate::types::{ArchiveAccessOutcome, CandidateSource, ExtractionCandidate, PreparedArchive};
 
 pub(crate) async fn scan_embedded_findings(
@@ -183,6 +185,8 @@ pub(crate) fn prepare_resolved_archive(
 
 pub(crate) async fn access_archive_with_password(
     backend: &dyn ArchiveExecutor,
+    storage: &IoPlan,
+    control: &RootControl,
     task_context: std::sync::Arc<TaskExecutionContext>,
     passwords: &PasswordService<'_>,
     resolved: &PreparedArchive,
@@ -224,6 +228,25 @@ pub(crate) async fn access_archive_with_password(
         detail: "archive skipped during encoding confirmation".into(),
     })?;
 
+    let list = |password| {
+        storage.run(
+            control,
+            backend_call(
+                "archive-backend",
+                "list",
+                &resolved.archive_path,
+                backend.list_with_context(
+                    ListRequest {
+                        archive: resolved.archive_path.clone(),
+                        format: resolved.candidate.detected_format.clone(),
+                        password,
+                        encoding: encoding_mode.clone(),
+                    },
+                    std::sync::Arc::clone(&task_context),
+                ),
+            ),
+        )
+    };
     for (index, password) in ordered_candidates.iter().enumerate() {
         let pw_value = Some(password.value.clone());
         events.push(TaskEvent {
@@ -236,22 +259,7 @@ pub(crate) async fn access_archive_with_password(
                 resolved.candidate.path.display()
             ))),
         });
-        match backend_call(
-            "archive-backend",
-            "list",
-            &resolved.archive_path,
-            backend.list_with_context(
-                ListRequest {
-                    archive: resolved.archive_path.clone(),
-                    format: resolved.candidate.detected_format.clone(),
-                    password: pw_value.clone(),
-                    encoding: encoding_mode.clone(),
-                },
-                std::sync::Arc::clone(&task_context),
-            ),
-        )
-        .await
-        {
+        match list(pw_value.clone()).await {
             Ok(result) => {
                 used_password = result.header_password_verified.then(|| password.clone());
                 listing = Some(result);
@@ -301,22 +309,7 @@ pub(crate) async fn access_archive_with_password(
             password_prompt_cancelled = true;
             break;
         };
-        match backend_call(
-            "archive-backend",
-            "list",
-            &resolved.archive_path,
-            backend.list_with_context(
-                ListRequest {
-                    archive: resolved.archive_path.clone(),
-                    format: resolved.candidate.detected_format.clone(),
-                    password: Some(password.clone()),
-                    encoding: encoding_mode.clone(),
-                },
-                std::sync::Arc::clone(&task_context),
-            ),
-        )
-        .await
-        {
+        match list(Some(password.clone())).await {
             Ok(result) => {
                 used_password = result
                     .header_password_verified

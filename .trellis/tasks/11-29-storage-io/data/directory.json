@@ -1,0 +1,80 @@
+[
+  {
+    "case": "point",
+    "wall": 0.07442591898143291,
+    "rpc": {
+      "ACCESS": [3, 1, 0],
+      "LOOKUP": [1001, 66, 68]
+    }
+  },
+  {
+    "case": "batch",
+    "wall": 0.057470740051940084,
+    "rpc": {
+      "ACCESS": [1, 0, 0],
+      "LOOKUP": [693, 49, 50],
+      "READDIR": [2, 2, 2]
+    }
+  },
+  {
+    "case": "interleaved",
+    "wall": 0.009822399006225169,
+    "rpc": {
+      "ACCESS": [1, 0, 1],
+      "LOOKUP": [1, 0, 0],
+      "READDIR": [3, 4, 4]
+    }
+  },
+  {
+    "case": "point",
+    "wall": 0.07748565101064742,
+    "rpc": {
+      "ACCESS": [1, 0, 0],
+      "LOOKUP": [1001, 69, 72]
+    }
+  },
+  {
+    "case": "batch",
+    "wall": 0.05508351302705705,
+    "rpc": {
+      "ACCESS": [1, 0, 0],
+      "LOOKUP": [693, 46, 47],
+      "READDIR": [2, 2, 2]
+    }
+  },
+  {
+    "case": "interleaved",
+    "wall": 0.008397386991418898,
+    "rpc": {
+      "ACCESS": [1, 0, 0],
+      "LOOKUP": [1, 0, 0],
+      "READDIR": [3, 3, 2]
+    }
+  },
+  {
+    "case": "point",
+    "wall": 0.07649127201875672,
+    "rpc": {
+      "ACCESS": [1, 0, 0],
+      "LOOKUP": [1001, 68, 71]
+    }
+  },
+  {
+    "case": "batch",
+    "wall": 0.05441434105159715,
+    "rpc": {
+      "ACCESS": [1, 0, 0],
+      "LOOKUP": [693, 45, 46],
+      "READDIR": [2, 1, 2]
+    }
+  },
+  {
+    "case": "interleaved",
+    "wall": 0.00838913902407512,
+    "rpc": {
+      "ACCESS": [1, 0, 0],
+      "LOOKUP": [1, 0, 1],
+      "READDIR": [3, 3, 3]
+    }
+  }
+]

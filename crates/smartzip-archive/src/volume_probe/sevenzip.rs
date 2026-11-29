@@ -1,22 +1,12 @@
 use super::{VolumeProbeResult, VolumeStructure};
 use smartzip_core::ArchiveFormat;
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
 
 const SEVENZIP_SIG: &[u8] = b"\x37\x7a\xbc\xaf\x27\x1c";
 const SEVENZIP_SIG_LEN: usize = 6;
 const START_HEADER_SIZE: usize = 32;
 
-pub fn probe_7z(path: &Path) -> Option<VolumeProbeResult> {
-    let mut file = File::open(path).ok()?;
-    let file_len = file.metadata().ok()?.len();
-    if file_len < START_HEADER_SIZE as u64 {
-        return None;
-    }
-    let mut header = [0u8; 32];
-    file.seek(SeekFrom::Start(0)).ok()?;
-    file.read_exact(&mut header).ok()?;
+pub(super) fn probe_7z(header: &[u8], file_len: u64) -> Option<VolumeProbeResult> {
+    let header = header.get(..START_HEADER_SIZE)?;
 
     if header[..SEVENZIP_SIG_LEN] != *SEVENZIP_SIG {
         // Not a 7z start. Could be raw continuation chunk without header – then not applicable.

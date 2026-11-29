@@ -1,0 +1,39 @@
+{
+  "host": "Linux x86_64",
+  "cold": false,
+  "small_count": 3000,
+  "cases": {
+    "small": {
+      "updated": {
+        "median": 43.001490781025495,
+        "samples": [
+          {
+            "wall": 43.001490781025495,
+            "cpu": 0.14,
+            "rss_kib": 34756.0,
+            "block_ops": [0.0, 0.0],
+            "device_io": {
+              "nfs": [0, 384000, 0, 0, 0, 384000, 0, 3000],
+              "nvme0n1": [35545088, 45502464],
+              "nvme1n1": [4915200, 42409984],
+              "rpc_ACCESS": [3005, 414, 433],
+              "rpc_CREATE": [4, 1, 1],
+              "rpc_DELEGRETURN": [1, 0, 0],
+              "rpc_GETATTR": [4, 1, 1],
+              "rpc_LINK": [3000, 768, 788],
+              "rpc_LOOKUP": [2, 1, 0],
+              "rpc_OPEN": [3000, 894, 937],
+              "rpc_READDIR": [2, 1, 0],
+              "rpc_REMOVE": [3001, 498, 515],
+              "rpc_SETATTR": [6000, 1330, 1362],
+              "rpc_STATFS": [2, 1, 1],
+              "rpc_WRITE": [3000, 40481, 40512]
+            },
+            "written": 3000,
+            "incremental": 0
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,6 +1,7 @@
 //! Bounded random-access metadata parsing. Search coverage is independent of RAM.
 use crate::{binwalk_name_to_format, Confidence, EmbeddedArchiveFinding, EmbeddedScanner};
 use std::io::{self, Read, Seek, SeekFrom};
+use std::sync::Arc;
 
 pub(super) const CHUNK: usize = 1024 * 1024;
 const MAX_HEADER: usize = 64 * 1024 * 1024;
@@ -13,7 +14,8 @@ pub(super) struct Input<'a> {
     pub end: u64,
     cancelled: &'a dyn Fn() -> bool,
     error: Option<io::Error>,
-    zip_eocds: Option<std::sync::Arc<[u64]>>,
+    window: Option<(u64, Arc<Vec<u8>>)>,
+    zip_eocds: Option<Arc<[u64]>>,
 }
 impl<'a> Input<'a> {
     pub(super) fn new(
@@ -26,11 +28,16 @@ impl<'a> Input<'a> {
             end,
             cancelled,
             error: None,
+            window: None,
             zip_eocds: None,
         }
     }
 
-    pub(super) fn zip_eocds(&mut self) -> std::sync::Arc<[u64]> {
+    pub(super) fn zip_eocds_indexed(&self) -> bool {
+        self.zip_eocds.is_some()
+    }
+
+    pub(super) fn zip_eocds(&mut self) -> Arc<[u64]> {
         if let Some(offsets) = &self.zip_eocds {
             return offsets.clone();
         }
@@ -41,7 +48,7 @@ impl<'a> Input<'a> {
             offsets.push(position);
             None
         });
-        let offsets: std::sync::Arc<[u64]> = offsets.into();
+        let offsets: Arc<[u64]> = offsets.into();
         self.zip_eocds = Some(offsets.clone());
         offsets
     }
@@ -53,6 +60,16 @@ impl<'a> Input<'a> {
         }
         if self.error.is_some() || offset.checked_add(size as u64)? > self.end {
             return None;
+        }
+        if let Some((start, bytes)) = &self.window {
+            if let Some(begin) = offset
+                .checked_sub(*start)
+                .and_then(|n| usize::try_from(n).ok())
+            {
+                if let Some(slice) = bytes.get(begin..begin.saturating_add(size)) {
+                    return Some(slice.to_vec());
+                }
+            }
         }
         let mut bytes = vec![0; size];
         let result = (|| {
@@ -69,6 +86,12 @@ impl<'a> Input<'a> {
             self.error = Some(error);
             return None;
         }
+        Some(bytes)
+    }
+
+    fn scan_window(&mut self, start: u64, size: usize) -> Option<Arc<Vec<u8>>> {
+        let bytes = Arc::new(self.read(start, size)?);
+        self.window = Some((start, bytes.clone()));
         Some(bytes)
     }
     pub fn prefix(&mut self, offset: u64, max: usize) -> Option<Vec<u8>> {
@@ -132,14 +155,14 @@ impl EmbeddedScanner {
         let mut findings = Vec::new();
         while cursor < end && findings.len() < self.config.max_findings {
             let window_end = cursor.saturating_add(window_bytes as u64).min(end);
-            let Some(bytes) = input.read(
+            let Some(bytes) = input.scan_window(
                 cursor,
                 (window_end.saturating_add(overlap as u64).min(end) - cursor) as usize,
             ) else {
                 break;
             };
             let mut next = window_end;
-            for magic in self.matcher.find_overlapping_iter(&bytes) {
+            for magic in self.matcher.find_overlapping_iter(bytes.as_slice()) {
                 let offset = cursor + magic.start() as u64;
                 if offset >= window_end {
                     break;
@@ -297,7 +320,7 @@ fn parse(
                     }
                     Err(_) => break,
                     _ if decoder.total_in() == before_in && decoder.total_out() == before_out => {
-                        break
+                        break;
                     }
                     _ => {}
                 }

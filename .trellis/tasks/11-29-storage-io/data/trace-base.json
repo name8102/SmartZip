@@ -1,0 +1,42 @@
+{
+  "host": "Linux x86_64",
+  "cold": false,
+  "small_count": 120,
+  "cases": {
+    "small": {
+      "updated": {
+        "median": 1.5298660440021195,
+        "samples": [
+          {
+            "wall": 1.5298660440021195,
+            "cpu": 0.04,
+            "rss_kib": 30656.0,
+            "block_ops": [18360.0, 0.0],
+            "device_io": {
+              "nfs": [0, 15360, 0, 0, 0, 15360, 0, 120],
+              "nvme0n1": [11063296, 458752],
+              "nvme1n1": [274432, 450560],
+              "rpc_ACCESS": [125, 17, 17],
+              "rpc_CREATE": [4, 1, 1],
+              "rpc_DELEGRETURN": [1, 1, 0],
+              "rpc_GETATTR": [2, 1, 1],
+              "rpc_LINK": [120, 28, 29],
+              "rpc_LOOKUP": [2, 0, 1],
+              "rpc_OPEN": [120, 34, 36],
+              "rpc_READDIR": [2, 0, 0],
+              "rpc_REMOVE": [121, 19, 20],
+              "rpc_SETATTR": [240, 52, 53],
+              "rpc_STATFS": [2, 1, 1],
+              "rpc_WRITE": [120, 1374, 1374]
+            },
+            "written": 120,
+            "incremental": 0
+          }
+        ]
+      }
+    }
+  },
+  "strace": {
+    "updated": "% time     seconds  usecs/call     calls    errors syscall\n------ ----------- ----------- --------- --------- ----------------\n 20.15    0.001487           7       206        34 openat\n 18.03    0.001330           2       665         1 read\n 17.13    0.001264          10       120           fchmod\n 16.59    0.001224          10       120           linkat\n  8.08    0.000596           4       120           unlink\n  4.84    0.000357           2       120       120 renameat2\n  4.70    0.000347           2       151           write\n  3.84    0.000283           1       180           close\n  1.67    0.000123           2        49        12 statx\n  1.44    0.000106           0       120           utimensat\n  0.87    0.000064          12         5         1 mkdir\n  0.66    0.000049           8         6           getdents64\n  0.66    0.000049          49         1           unlinkat\n  0.61    0.000045           1        42        42 readlink\n  0.39    0.000029          14         2           statfs\n  0.18    0.000013           0       260        18 newfstatat\n  0.12    0.000009           9         1           getcwd\n  0.04    0.000003           1         2         2 access\n  0.00    0.000000           0         2           execve\n------ ----------- ----------- --------- --------- ----------------\n100.00    0.007378           3      2172       230 total\n"
+  }
+}

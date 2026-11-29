@@ -1,5 +1,6 @@
 //! Resolve and run each logical root independently.
 mod members;
+mod network_writer;
 use crate::{
     access::{prepare_resolved_archive, scan_with},
     budget::TaskBudget,
@@ -11,7 +12,8 @@ use crate::{
     },
     password_order::load_password_candidates,
     source_cleanup::SourceSnapshot,
-    task_manager::{admitted, decode_admitted, RootControl, TaskManager},
+    storage_admission::{archive_paths, IoPlan},
+    task_manager::{RootControl, TaskManager},
     types::{ArchiveResult, DuplicateArchive},
     volumes::{VolumePreparation, VolumeResolution, VolumeResolver},
     CandidateSource, EmbeddedSelectionChoice, ExtractInteraction, ExtractObserver,
@@ -25,6 +27,7 @@ use smartzip_core::{
     TaskExecutionContext, TaskId,
 };
 use smartzip_passwords::{PasswordCandidate, PasswordService, PasswordSource};
+use smartzip_platform::storage::{StorageInfo, StorageProbe};
 use std::{
     cell::RefCell,
     collections::{HashSet, VecDeque},
@@ -91,7 +94,8 @@ pub(crate) async fn run(
             }
         })
         .collect();
-    let groups = crate::root_inputs::group_root_inputs(&inputs, discover_volumes);
+    let mut volumes = VolumeResolver::new();
+    let groups = crate::root_inputs::group_with_resolver(&inputs, discover_volumes, &mut volumes);
     if let Some(history) = observer.history {
         for duplicate in &duplicate_inputs {
             history.record_file_extraction(
@@ -136,6 +140,8 @@ pub(crate) async fn run(
         interaction,
         history: observer.history,
         budget: Arc::default(),
+        storage: RefCell::new(StorageProbe::new()),
+        volumes: RefCell::new(volumes),
         password_candidates,
         manager,
         base,
@@ -280,6 +286,8 @@ struct Batch<'a, 'db> {
     interaction: ExtractInteraction<'a>,
     history: Option<&'a dyn TaskHistoryRecorder>,
     budget: Arc<TaskBudget>,
+    storage: RefCell<StorageProbe>,
+    volumes: RefCell<VolumeResolver>,
     password_candidates: Vec<PasswordCandidate>,
     recent: RefCell<Vec<PasswordCandidate>>,
     duplicate_choice: tokio::sync::Mutex<Option<bool>>,
@@ -315,6 +323,21 @@ impl Lane<'_, '_> {
         self.batch.manager.stage(&self.root, state, stage);
     }
 
+    fn storage(&self, path: &Path) -> StorageInfo {
+        self.batch.storage.borrow_mut().probe(path)
+    }
+
+    fn read_plan<'a>(
+        &self,
+        source: &Path,
+        paths: impl IntoIterator<Item = &'a Path>,
+        operation: &str,
+    ) -> IoPlan {
+        let plan = IoPlan::read(|path| self.storage(path), paths);
+        plan.report(&self.events, self.batch.task, operation, source);
+        plan
+    }
+
     fn warn(&self, message: impl Into<String>) {
         self.events.push(TaskEvent {
             task_id: self.batch.task.clone(),
@@ -325,7 +348,6 @@ impl Lane<'_, '_> {
     }
 
     async fn run(&self, inputs: Vec<PathBuf>) -> Vec<ArchiveResult> {
-        let mut resolver = VolumeResolver::new();
         let mut seen = HashSet::new();
         let mut consumed = HashSet::new();
         let mut all = Vec::new();
@@ -352,7 +374,7 @@ impl Lane<'_, '_> {
                     continue;
                 }
                 let depth = candidate.depth;
-                let outcomes = match self.process(&candidate, &mut resolver).await {
+                let outcomes = match self.process(&candidate).await {
                     Ok(results) => results,
                     Err(error) => vec![self.failure(candidate, error)],
                 };
@@ -465,11 +487,7 @@ impl Lane<'_, '_> {
         (report, vec![], vec![])
     }
 
-    async fn process(
-        &self,
-        original: &ExtractionCandidate,
-        resolver: &mut VolumeResolver,
-    ) -> Result<Vec<CandidateOutcome>> {
+    async fn process(&self, original: &ExtractionCandidate) -> Result<Vec<CandidateOutcome>> {
         self.stage("running", "discovering archive");
         self.control.ready().await?;
         let mut candidate = original.clone();
@@ -495,6 +513,7 @@ impl Lane<'_, '_> {
             .is_none_or(|c| c.extraction.volumes.auto_discover)
             && (root || has_volume_ordinal(&candidate.path))
         {
+            let mut resolver = self.batch.volumes.borrow_mut();
             match resolver.prepare(candidate.clone()) {
                 resolved @ VolumePreparation::Resolved { .. } => variants.push(resolved),
                 VolumePreparation::GroupingAmbiguous {
@@ -601,16 +620,17 @@ impl Lane<'_, '_> {
             }
         }
         if scan_mode != EmbeddedScanMode::Ignore {
-            let findings = admitted(
-                &self.control,
-                &candidate.path,
-                scan_with(
-                    &candidate.path,
-                    self.batch.scanner.clone(),
-                    self.control.token.clone(),
-                ),
-            )
-            .await?;
+            let findings = self
+                .read_plan(&candidate.path, [candidate.path.as_path()], "scan")
+                .run(
+                    &self.control,
+                    scan_with(
+                        &candidate.path,
+                        self.batch.scanner.clone(),
+                        self.control.token.clone(),
+                    ),
+                )
+                .await?;
             let findings: Vec<_> = findings
                 .into_iter()
                 .filter(|f| f.offset != 0 || !direct_attempted)
@@ -1165,6 +1185,11 @@ impl Lane<'_, '_> {
             .filter(|e| !e.is_dir)
             .filter_map(|e| e.native.as_ref().map(|n| n.reference.index))
             .collect();
+        let storage = self.read_plan(
+            &prepared.candidate.path,
+            archive_paths(&prepared.input),
+            "verify_volumes",
+        );
         for password in header
             .into_iter()
             .map(Some)
@@ -1175,18 +1200,19 @@ impl Lane<'_, '_> {
                 continue;
             }
             self.stage("running", "verifying volume hypothesis");
-            let result = decode_admitted(&self.control, &prepared.input.path, |pause| {
-                self.batch.backend.test_with_context(
-                    smartzip_archive::TestRequest {
-                        archive: prepared.archive_path.clone(),
-                        format: listing.format.clone(),
-                        encoding: encoding.clone(),
-                        password: password.map(|p| p.value.clone()),
-                    },
-                    Arc::new(context.clone().with_pause(pause)),
-                )
-            })
-            .await??;
+            let result = storage
+                .decode(&self.control, None, |pause| {
+                    self.batch.backend.test_with_context(
+                        smartzip_archive::TestRequest {
+                            archive: prepared.archive_path.clone(),
+                            format: listing.format.clone(),
+                            encoding: encoding.clone(),
+                            password: password.map(|p| p.value.clone()),
+                        },
+                        Arc::new(context.clone().with_pause(pause)),
+                    )
+                })
+                .await??;
             if result.ok {
                 return Ok(password
                     .filter(|_| result.encrypted == Some(true))
@@ -1263,6 +1289,11 @@ impl Lane<'_, '_> {
         let mut attempts = passwords.iter().filter(|p| !p.value.is_empty()).cloned();
         let mut tried = HashSet::new();
         let mut format = prepared.candidate.detected_format.clone();
+        let storage = self.read_plan(
+            &prepared.candidate.path,
+            archive_paths(&prepared.input),
+            "list",
+        );
         loop {
             self.stage("running", "opening archive catalog");
             let request = ListRequest {
@@ -1273,14 +1304,14 @@ impl Lane<'_, '_> {
                     .as_ref()
                     .map(|p: &PasswordCandidate| p.value.clone()),
             };
-            let result = admitted(
-                &self.control,
-                &prepared.input.path,
-                self.batch
-                    .backend
-                    .list_with_context(request.clone(), context.clone()),
-            )
-            .await;
+            let result = storage
+                .run(
+                    &self.control,
+                    self.batch
+                        .backend
+                        .list_with_context(request.clone(), context.clone()),
+                )
+                .await;
             match result {
                 Ok(listing) => {
                     let header_password = current.filter(|_| listing.header_password_verified);

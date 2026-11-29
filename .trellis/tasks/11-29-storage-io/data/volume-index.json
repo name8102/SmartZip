@@ -1,0 +1,20 @@
+[
+  {
+    "binary": "baseline",
+    "siblings": 2400,
+    "getdents64": 8,
+    "reads_to_eof": 2
+  },
+  {
+    "binary": "per-lane",
+    "siblings": 2400,
+    "getdents64": 8,
+    "reads_to_eof": 2
+  },
+  {
+    "binary": "release",
+    "siblings": 2400,
+    "getdents64": 4,
+    "reads_to_eof": 1
+  }
+]

@@ -261,6 +261,7 @@ pub struct Library {
     api: Arc<Api>,
     info: RuntimeInfo,
     handlers: Arc<Vec<Handler>>,
+    signature_lengths: BTreeMap<u64, usize>,
 }
 impl Library {
     pub fn load(path: &Path) -> Result<Self, Error> {
@@ -390,10 +391,20 @@ impl Library {
                 formats: handlers.iter().map(|h| h.format.clone()).collect(),
                 codecs: methods,
             };
+            let mut signature_lengths = BTreeMap::new();
+            for handler in &handlers {
+                if let Some(len) = signatures(handler).iter().map(|s| s.len()).max() {
+                    let current = signature_lengths
+                        .entry(handler.signature_offset)
+                        .or_insert(0);
+                    *current = (*current).max(len);
+                }
+            }
             Ok(Self {
                 api,
                 info,
                 handlers: Arc::new(handlers),
+                signature_lengths,
             })
         }
     }
@@ -407,6 +418,32 @@ impl Library {
         control: Arc<dyn Control>,
     ) -> Result<Session, Error> {
         let shared = Arc::new(Shared::new(control.clone()));
+        let mut signature_data = BTreeMap::new();
+        let mut input = input;
+        for (&offset, &len) in &self.signature_lengths {
+            input.seek(SeekFrom::Start(offset)).map_err(|e| {
+                shared.record("seek", None, None, e);
+                shared.error(
+                    "Cannot inspect archive signature",
+                    FAIL,
+                    ArchiveFlags::default(),
+                )
+            })?;
+            let mut bytes = Vec::with_capacity(len);
+            match input.by_ref().take(len as u64).read_to_end(&mut bytes) {
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {}
+                Err(e) => {
+                    shared.record("read", None, None, e);
+                    return Err(shared.error(
+                        "Cannot inspect archive signature",
+                        FAIL,
+                        ArchiveFlags::default(),
+                    ));
+                }
+            }
+            signature_data.insert(offset, bytes);
+        }
         let source = Arc::new(Mutex::new(input));
         let extension = Path::new(&options.name)
             .extension()
@@ -424,35 +461,13 @@ impl Library {
                 .extensions
                 .iter()
                 .any(|e| e.eq_ignore_ascii_case(extension));
-            let mut matched = false;
-            for signature in signatures(handler) {
-                let mut reader = source
-                    .lock()
-                    .map_err(|_| Error::message("Input lock poisoned"))?;
-                reader
-                    .seek(SeekFrom::Start(handler.signature_offset))
-                    .map_err(|e| {
-                        shared.record("seek", None, None, e);
-                        shared.error(
-                            "Cannot inspect archive signature",
-                            FAIL,
-                            ArchiveFlags::default(),
-                        )
-                    })?;
-                let mut bytes = vec![0; signature.len()];
-                match reader.read_exact(&mut bytes) {
-                    Ok(()) => matched |= bytes == signature,
-                    Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => {}
-                    Err(e) => {
-                        shared.record("read", None, None, e);
-                        return Err(shared.error(
-                            "Cannot inspect archive signature",
-                            FAIL,
-                            ArchiveFlags::default(),
-                        ));
-                    }
-                }
-            }
+            let matched = signature_data
+                .get(&handler.signature_offset)
+                .is_some_and(|bytes| {
+                    signatures(handler)
+                        .into_iter()
+                        .any(|s| bytes.starts_with(s))
+                });
             if !matched && !hinted && !ext && handler.format.flags & ((1 << 12) | (1 << 13)) != 0 {
                 continue;
             }

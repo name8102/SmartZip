@@ -1,0 +1,11 @@
+--- a/crates/smartzip-archive/src/sevenzip.rs
++++ b/crates/smartzip-archive/src/sevenzip.rs
+@@ -171,7 +171,7 @@
+                 root,
+                 indexed: true,
+                 ..
+-            } if budget.is_none() => Some(root.clone()),
++            } if false && budget.is_none() => Some(root.clone()),
+             _ => None,
+         };
+         let direct = root.is_some();

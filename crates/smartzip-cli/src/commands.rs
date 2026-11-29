@@ -109,6 +109,11 @@ pub(super) async fn test_archives(
             {
                 eprintln!("warning: {}", safe_text(message))
             }
+            smartzip_core::TaskEventKind::Decision { stage, .. }
+                if verbose_routing && stage == "storage_admission" =>
+            {
+                render_extract_event(event, verbose_routing)
+            }
             smartzip_core::TaskEventKind::Route(route) if verbose_routing => {
                 render_route_event(route, false)
             }

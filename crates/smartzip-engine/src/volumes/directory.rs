@@ -23,11 +23,10 @@ impl DirectoryVolumeIndex {
         let mut files = Vec::new();
         for entry in std::fs::read_dir(dir)? {
             let entry = entry?;
-            let path = entry.path();
-            let meta = std::fs::symlink_metadata(&path)?;
-            if !meta.is_file() {
+            if !entry.file_type()?.is_file() {
                 continue;
             }
+            let path = entry.path();
             let file_name = path
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -49,27 +48,30 @@ impl DirectoryVolumeIndex {
     }
 
     pub fn find_file(&self, path: &Path) -> Option<&DirectoryFile> {
-        self.files.iter().find(|f| f.path == path)
+        self.files
+            .binary_search_by(|file| file.path.as_path().cmp(path))
+            .ok()
+            .map(|index| &self.files[index])
     }
 }
 
 /// Task-scoped cache to avoid repeated read_dir for same directory.
 #[derive(Debug, Default)]
 pub struct DirectoryIndexCache {
-    cache: HashMap<PathBuf, DirectoryVolumeIndex>,
+    cache: HashMap<PathBuf, (Option<std::time::SystemTime>, DirectoryVolumeIndex)>,
 }
 
 impl DirectoryIndexCache {
     pub fn get_or_index(&mut self, dir: &Path) -> std::io::Result<&DirectoryVolumeIndex> {
-        let key = dir.to_path_buf();
-        if !self.cache.contains_key(&key) {
-            let idx = DirectoryVolumeIndex::from_directory(dir)?;
-            self.cache.insert(key.clone(), idx);
+        // Sibling lanes and recursion can publish new files into a directory
+        // indexed during submission. Reuse names, not stale probe results.
+        let modified = std::fs::metadata(dir)?.modified().ok();
+        if modified.is_none() || self.cache.get(dir).is_none_or(|(old, _)| *old != modified) {
+            self.cache.insert(
+                dir.into(),
+                (modified, DirectoryVolumeIndex::from_directory(dir)?),
+            );
         }
-        Ok(self.cache.get(&key).unwrap())
-    }
-
-    pub fn get(&self, dir: &Path) -> Option<&DirectoryVolumeIndex> {
-        self.cache.get(dir)
+        Ok(&self.cache[dir].1)
     }
 }

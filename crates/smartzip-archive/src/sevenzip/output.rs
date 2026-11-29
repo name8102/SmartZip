@@ -46,6 +46,7 @@ pub(super) struct ControlledOutput {
     pub(super) memory: Vec<u8>,
     manifest: OutputManifest,
     handed_off: BTreeSet<u32>,
+    sync_output: bool,
 }
 
 #[derive(Default)]
@@ -90,6 +91,7 @@ impl ControlledOutput {
     pub(super) fn new(
         target: Target,
         budget: Option<Arc<dyn smartzip_core::OutputBudget>>,
+        sync_output: bool,
     ) -> Self {
         Self {
             target,
@@ -99,6 +101,7 @@ impl ControlledOutput {
             memory: vec![],
             manifest: OutputManifest::default(),
             handed_off: BTreeSet::new(),
+            sync_output,
         }
     }
 
@@ -298,7 +301,8 @@ impl ControlledOutput {
         if let Some(file) = self.files.get_mut(&index) {
             if let FileKind::Regular { handle, .. } = &mut file.kind {
                 if let Some(handle) = handle.take() {
-                    apply_metadata(&handle, &file.metadata)
+                    file.metadata
+                        .apply(&handle, self.sync_output)
                         .map_err(|e| SmartZipError::io(Some(root.join(&file.path)), e))?;
                 }
             }
@@ -327,11 +331,13 @@ impl ControlledOutput {
         if size.is_none() {
             admit(&self.budget, 1, 0)?;
             let empty = create_file(root, &file.path)?;
-            apply_metadata(&empty, &file.metadata)
+            file.metadata
+                .apply(&empty, self.sync_output)
                 .map_err(|e| SmartZipError::io(Some(path.clone()), e))?;
             *size = Some(0);
         } else if let Some(handle) = handle.take() {
-            apply_metadata(&handle, &file.metadata)
+            file.metadata
+                .apply(&handle, self.sync_output)
                 .map_err(|e| SmartZipError::io(Some(path.clone()), e))?;
         }
         if context.publish_verified_member(index, &path) {
@@ -361,7 +367,8 @@ impl ControlledOutput {
                     admit(&self.budget, 1, 0)?;
                     let path = root.join(&file.path);
                     let handle = create_file(root, &file.path)?;
-                    apply_metadata(&handle, &file.metadata)
+                    file.metadata
+                        .apply(&handle, self.sync_output)
                         .map_err(|e| SmartZipError::io(Some(path), e))?;
                 }
                 verified.push(index);
@@ -396,7 +403,8 @@ impl ControlledOutput {
                 handle
             };
             if let Some(handle) = handle {
-                apply_metadata(&handle, &file.metadata)
+                file.metadata
+                    .apply(&handle, self.sync_output)
                     .map_err(|e| SmartZipError::io(Some(root.join(&file.path)), e))?;
             }
             self.manifest.files.push(OutputFile {
@@ -460,7 +468,7 @@ impl ControlledOutput {
             }
             let destination = root.join(path);
             std::fs::File::open(&destination)
-                .and_then(|directory| apply_metadata(&directory, metadata))
+                .and_then(|directory| metadata.apply(&directory, false))
                 .map_err(|e| SmartZipError::io(Some(destination), e))?;
         }
         Ok(Some(std::mem::take(&mut self.manifest)))
@@ -493,14 +501,17 @@ fn create_file(root: &Path, path: &Path) -> Result<std::fs::File> {
         .map_err(|e| SmartZipError::io(Some(destination), e))
 }
 
-fn apply_metadata(file: &std::fs::File, metadata: &Metadata) -> io::Result<()> {
-    set_file_metadata(file, metadata.mode, metadata.modified)
+impl Metadata {
+    fn apply(&self, file: &std::fs::File, sync: bool) -> io::Result<()> {
+        finish_file(file, self.mode, self.modified, sync)
+    }
 }
 
-pub fn set_file_metadata(
+pub fn finish_file(
     file: &std::fs::File,
     mode: Option<u32>,
     modified: Option<u64>,
+    sync: bool,
 ) -> io::Result<()> {
     if let Some(ticks) = modified {
         let nanos = (ticks as i128 - 116444736000000000i128) * 100;
@@ -521,6 +532,9 @@ pub fn set_file_metadata(
     if let Some(mode) = mode.filter(|mode| *mode != 0) {
         use std::os::unix::fs::PermissionsExt;
         file.set_permissions(std::fs::Permissions::from_mode(mode & 0o777))?;
+    }
+    if sync {
+        file.sync_data()?;
     }
     Ok(())
 }

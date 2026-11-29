@@ -176,9 +176,14 @@ pub(super) fn render_extract_event(event: &smartzip_core::TaskEvent, verbose_rou
             reason,
             policy_key,
             source,
-            ..
+            detail,
         } if stage != "task_policy" && (*action == "skip" || verbose_routing) => {
-            eprintln!("{stage}: {action} ({reason}; {policy_key}, {source})")
+            eprintln!("{stage}: {action} ({reason}; {policy_key}, {source})");
+            if stage == "storage_admission" {
+                if let Some(detail) = detail {
+                    eprintln!("  {detail}");
+                }
+            }
         }
         smartzip_core::TaskEventKind::Progress(progress) => match progress.percent {
             Some(percent) => eprintln!("  {percent:>3.0}%  {}", progress.message),

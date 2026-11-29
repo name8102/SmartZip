@@ -52,20 +52,35 @@ pub(super) fn checked_file_size(
     input: &mut crate::file_scan::Input<'_>,
     start: u64,
 ) -> Option<u64> {
+    // A conventional terminal ZIP proves its extent from metadata alone:
+    // one contiguous run of local records, then its complete directory and
+    // EOCD. A directory that merely refers to the start does not prove this;
+    // the apparent end could belong to a ZIP stored inside a member.
+    if !input.zip_eocds_indexed() {
+        if let Some(end) = input
+            .end
+            .checked_sub(22)
+            .filter(|&eocd| eocd >= start)
+            .and_then(|eocd| check_file_directory(input, start, eocd, true))
+        {
+            return Some(end - start);
+        }
+    }
     let offsets = input.zip_eocds();
     let first = offsets.partition_point(|&offset| offset < start);
     offsets[first..]
         .iter()
-        .find_map(|&eocd| check_file_directory(input, start, eocd).map(|end| end - start))
+        .find_map(|&eocd| check_file_directory(input, start, eocd, false).map(|end| end - start))
 }
 
 fn check_file_directory(
     input: &mut crate::file_scan::Input<'_>,
     start: u64,
     eocd: u64,
+    contiguous: bool,
 ) -> Option<u64> {
     let header = input.read(eocd, 22)?;
-    if u16_at(&header, 4)? != 0 || u16_at(&header, 6)? != 0 {
+    if !header.starts_with(b"PK\x05\x06") || u16_at(&header, 4)? != 0 || u16_at(&header, 6)? != 0 {
         return None;
     }
     let end = eocd.checked_add(22 + u16_at(&header, 20)? as u64)?;
@@ -124,8 +139,12 @@ fn check_file_directory(
         return None;
     }
     let adjustment = directory_start as i128 - offset as i128;
+    if contiguous && adjustment != 0 && adjustment != start as i128 {
+        return None;
+    }
     let mut cursor = directory_start;
     let mut references_start = false;
+    let mut next_local = start;
     for _ in 0..count {
         let entry = input.read(cursor, 46)?;
         if !entry.starts_with(b"PK\x01\x02") {
@@ -138,23 +157,49 @@ fn check_file_directory(
         if record_end > directory_end {
             return None;
         }
-        let name = input.read(cursor + 46, name_size)?;
-        let extra = input.read(cursor + 46 + name_size as u64, extra_size)?;
-        let local = u64::try_from(local_offset(&entry, &extra)? as i128 + adjustment).ok()?;
-        if local < start || local >= directory_start {
+        let name_extra = input.read(cursor + 46, name_size + extra_size)?;
+        let (name, extra) = name_extra.split_at(name_size);
+        let local = u64::try_from(local_offset(&entry, extra)? as i128 + adjustment).ok()?;
+        if local < start || local >= directory_start || (contiguous && local != next_local) {
             return None;
         }
-        let local_header = input.read(local, 30)?;
+        let local_header = input.read(local, 30 + name_size)?;
         if !local_header.starts_with(b"PK\x03\x04")
             || u16_at(&local_header, 26)? as usize != name_size
-            || input.read(local + 30, name_size)? != name
+            || &local_header[30..] != name
         {
             return None;
+        }
+        if contiguous {
+            // Sizes are trustworthy enough to skip payload only when the
+            // local header and the directory agree. Stream-written ZIPs with
+            // a data descriptor keep the general search for now.
+            if (u16_at(&local_header, 6)? | u16_at(&entry, 8)?) & 8 != 0 {
+                return None;
+            }
+            let local_extra_size = u16_at(&local_header, 28)? as usize;
+            let packed = packed_size(&entry, 20, extra)?;
+            let extra_start = local.checked_add(30 + name_size as u64)?;
+            let local_extra = if u32_at(&local_header, 18)? == u32::MAX {
+                input.read(extra_start, local_extra_size)?
+            } else {
+                Vec::new()
+            };
+            if packed_size(&local_header, 18, &local_extra)? != packed {
+                return None;
+            }
+            next_local = extra_start
+                .checked_add(local_extra_size as u64)?
+                .checked_add(packed)?;
+            if next_local > directory_start {
+                return None;
+            }
         }
         references_start |= local == start;
         cursor = record_end;
     }
-    (references_start && cursor == directory_end).then_some(end)
+    (references_start && cursor == directory_end && (!contiguous || next_local == directory_start))
+        .then_some(end)
 }
 
 #[cfg(test)]
@@ -164,19 +209,32 @@ fn checked_size(data: &[u8]) -> Option<usize> {
     checked_file_size(&mut input, 0).and_then(|size| usize::try_from(size).ok())
 }
 
-fn local_offset(entry: &[u8], mut extra: &[u8]) -> Option<u64> {
+fn local_offset(entry: &[u8], extra: &[u8]) -> Option<u64> {
     let offset = u32_at(entry, 42)?;
     if offset != u32::MAX {
         return Some(offset as u64);
     }
+    let position = usize::from(u32_at(entry, 24)? == u32::MAX) * 8
+        + usize::from(u32_at(entry, 20)? == u32::MAX) * 8;
+    u64_at(zip64(extra)?, position)
+}
+
+fn packed_size(entry: &[u8], at: usize, extra: &[u8]) -> Option<u64> {
+    let size = u32_at(entry, at)?;
+    if size != u32::MAX {
+        return Some(size as u64);
+    }
+    let position = usize::from(u32_at(entry, at + 4)? == u32::MAX) * 8;
+    u64_at(zip64(extra)?, position)
+}
+
+fn zip64(mut extra: &[u8]) -> Option<&[u8]> {
     while !extra.is_empty() {
         let id = u16_at(extra, 0)?;
         let size = u16_at(extra, 2)? as usize;
         let value = extra.get(4..4 + size)?;
         if id == 1 {
-            let position = usize::from(u32_at(entry, 24)? == u32::MAX) * 8
-                + usize::from(u32_at(entry, 20)? == u32::MAX) * 8;
-            return u64_at(value, position);
+            return Some(value);
         }
         extra = extra.get(4 + size..)?;
     }
@@ -202,7 +260,7 @@ fn u64_at(data: &[u8], offset: usize) -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Cursor, Write};
+    use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
 
     #[test]
     fn defined_compression_methods_and_alternate_stream_flag_are_valid_headers() {
@@ -282,5 +340,46 @@ mod tests {
         assert_eq!(findings.len(), 2);
         assert_eq!(findings[0].size, Some(outer.len() as u64));
         assert_eq!(findings[1].offset, outer.len() as u64);
+    }
+
+    #[test]
+    fn terminal_zip_extent_does_not_scan_its_stored_payload() {
+        struct Counting<'a> {
+            inner: Cursor<&'a [u8]>,
+            bytes: usize,
+        }
+        impl Read for Counting<'_> {
+            fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+                let n = self.inner.read(bytes)?;
+                self.bytes += n;
+                Ok(n)
+            }
+        }
+        impl Seek for Counting<'_> {
+            fn seek(&mut self, seek: SeekFrom) -> io::Result<u64> {
+                self.inner.seek(seek)
+            }
+        }
+        let inner = archive(&[("inner.txt", b"inside")]);
+        let mut data = vec![0; 41];
+        data.extend(archive(&[
+            ("inner.zip", &inner),
+            ("large", &vec![0u8; 4 * 1024 * 1024]),
+        ]));
+        let mut reader = Counting {
+            inner: Cursor::new(data.as_slice()),
+            bytes: 0,
+        };
+        let scanner = crate::EmbeddedScanner::new(crate::ScannerConfig {
+            include_formats: vec![smartzip_core::ArchiveFormat::Zip],
+            ..Default::default()
+        });
+        let findings = scanner
+            .scan_reader(&mut reader, data.len() as u64, &|| false, 1024)
+            .unwrap();
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings[0].offset, 41);
+        assert_eq!(findings[0].size, Some(data.len() as u64 - 41));
+        assert!(reader.bytes < 4096, "read {} bytes", reader.bytes);
     }
 }

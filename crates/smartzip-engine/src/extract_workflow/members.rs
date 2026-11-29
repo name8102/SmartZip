@@ -1,9 +1,10 @@
 //! Catalog planning, selected decode and publication.
-use super::{decode_admitted, has_volume_ordinal, io_at, password_error, Lane};
+use super::{has_volume_ordinal, io_at, password_error, Lane};
 use crate::{
     budget::{ExtractionLimits, TaskBudget, Usage},
     layout::Layout,
     member_output::{self, Names, PlannedMember},
+    storage_admission::{archive_paths, IoPlan},
     task_manager::OutputLock,
     types::{ArchiveResult, MemberFailure, MemberResult, NameMapping},
     ExtractWorkflowRequest, ExtractionCandidate, OutputCollisionStrategy,
@@ -22,6 +23,17 @@ use std::{
 };
 
 type Members = BTreeMap<u32, (PlannedMember, bool)>;
+
+fn candidate_paths<'a>(
+    context: &'a TaskExecutionContext,
+    sources: &'a [PathBuf],
+) -> impl Iterator<Item = &'a Path> {
+    context
+        .archive_input()
+        .into_iter()
+        .flat_map(archive_paths)
+        .chain(sources.iter().map(PathBuf::as_path))
+}
 
 struct LinkDestination {
     mapped: PathBuf,
@@ -92,12 +104,40 @@ impl Lane<'_, '_> {
             mut failures,
             pending_conflicts,
         } = self.plan_targets(candidate, &listing, source_paths).await?;
+        let storage = IoPlan::new(
+            |path| self.storage(path),
+            candidate_paths(context, source_paths),
+            [base.as_path(), output_path.as_path()],
+        );
+        if !members.is_empty() {
+            storage.report(&self.events, self.batch.task, "extract", &candidate.path);
+        }
         let publisher = Arc::new(Publisher::new(
             base.clone(),
             &members,
             self.batch.budget.clone(),
             self.batch.request.limits.clone(),
         ));
+        let write_policy = super::network_writer::WritePolicy::select(
+            storage.primary_write(),
+            &self.batch.request.limits,
+            members.values().map(|(member, _)| &member.entry),
+        );
+        let writers = write_policy.writers;
+        if !members.is_empty() {
+            let (action, reason) = write_policy.description();
+            self.events.push(TaskEvent {
+                task_id: self.batch.task.clone(),
+                kind: TaskEventKind::Decision {
+                    stage: "storage_output".into(),
+                    action: action.into(),
+                    reason,
+                    policy_key: "output".into(),
+                    source: "storage_probe".into(),
+                    detail: None,
+                },
+            });
+        }
         let mut signature_hits = HashSet::new();
         let mut link_payloads = HashMap::new();
         let recursive = self
@@ -176,24 +216,47 @@ impl Lane<'_, '_> {
                     candidate_id: password.id,
                 },
             });
-            let result = decode_admitted(&self.control, &base, |pause| {
-                self.batch.backend.extract_with_facts_and_context(
-                    ExtractArchiveRequest {
-                        selection: Some(pending),
-                        archive: archive_path.to_path_buf(),
-                        format: listing.format.clone(),
-                        output_dir: temp.path().to_path_buf(),
-                        password: (password.source != PasswordSource::Empty
-                            || self.batch.request.password_candidates.include_empty)
-                            .then(|| password.value.clone()),
-                        encoding: encoding.clone(),
-                    },
-                    facts,
-                    Arc::new(attempt_context.with_pause(pause)),
-                )
-            })
-            .await
-            .and_then(|result| result);
+            let slots = (writers > 1).then(|| Arc::new(tokio::sync::Semaphore::new(writers)));
+            let drain = slots.as_deref().map(|s| (s, writers as u32));
+            let result = storage
+                .decode(&self.control, drain, |pause| async {
+                    attempt_context = attempt_context
+                        .with_pause(pause)
+                        .with_output_sync(write_policy.sync);
+                    let pool = if let Some(slots) = &slots {
+                        let pool = super::network_writer::Writers::start(&publisher, writers)
+                            .map_err(|e| io_at(&base, e))?;
+                        attempt_context = pool.attach(attempt_context, slots.clone());
+                        Some(pool)
+                    } else {
+                        None
+                    };
+                    let result = self
+                        .batch
+                        .backend
+                        .extract_with_facts_and_context(
+                            ExtractArchiveRequest {
+                                selection: Some(pending),
+                                archive: archive_path.to_path_buf(),
+                                format: listing.format.clone(),
+                                output_dir: temp.path().to_path_buf(),
+                                password: (password.source != PasswordSource::Empty
+                                    || self.batch.request.password_candidates.include_empty)
+                                    .then(|| password.value.clone()),
+                                encoding: encoding.clone(),
+                            },
+                            facts,
+                            Arc::new(attempt_context),
+                        )
+                        .await;
+                    if let Some((slots, n)) = drain {
+                        let _idle = slots.acquire_many(n).await.expect("writer slots closed");
+                        drop(pool); // idle threads; forced future drop also joins before cleanup
+                    }
+                    result
+                })
+                .await
+                .and_then(|result| result);
             match result {
                 Ok(result) => {
                     let Some(outcome) = result.members else {
@@ -453,7 +516,7 @@ impl Lane<'_, '_> {
                 output_prefix.join(path.strip_prefix(&layout.prefix).unwrap_or(&path))
             }
         };
-        let mut directories = BTreeSet::new();
+        let mut directories = BTreeMap::<PathBuf, usize>::new();
         let mut members = BTreeMap::new();
         let mut outputs = Vec::new();
         let mut metadata_targets = MetadataTargets::default();
@@ -465,13 +528,16 @@ impl Lane<'_, '_> {
         for (p, entry) in &entries {
             let path = mapped(p);
             if entry.is_dir {
-                directories.insert(path);
+                directories.entry(path).or_default();
             } else if let Some(parent) = path.parent() {
-                directories.insert(parent.into());
+                *directories.entry(parent.into()).or_default() += 1;
             }
         }
         let mut checked_parents = HashMap::new();
-        for path in directories {
+        let nfs_inventory =
+            !new_prefix && matches!(self.storage(&base).fs_type(), Some("nfs" | "nfs4"));
+        let mut inventory = member_output::DirectoryInventory::default();
+        for (path, children) in directories {
             let result = if new_prefix || conflict == config::Conflict::Skip {
                 let target = names.directory(&path);
                 if new_prefix {
@@ -485,6 +551,9 @@ impl Lane<'_, '_> {
                     .map(|()| true)
                     .map_err(|error| io_at(&base.join(&path), error))
             };
+            if nfs_inventory && children >= 32 && matches!(result, Ok(true)) {
+                inventory.prefetch(&base.join(names.directory(&path)), children);
+            }
             checked_parents.insert(path, result);
         }
         let protected: HashSet<_> = self
@@ -561,7 +630,7 @@ impl Lane<'_, '_> {
             let metadata = if new_prefix {
                 None
             } else {
-                match member_output::inspect(&absolute) {
+                match inventory.inspect(&absolute) {
                     Ok(metadata) => metadata,
                     Err(error) => {
                         failures.push(MemberFailure::from_error(&entry, &io_at(&absolute, error)));
@@ -720,13 +789,22 @@ impl Lane<'_, '_> {
     }
 }
 
-struct Publisher {
+pub(super) struct Publisher {
     base: PathBuf,
-    targets: BTreeMap<u32, (PathBuf, bool, u64)>,
+    targets: BTreeMap<u32, PublishTarget>,
+    rename: member_output::NoReplace,
     budget: Arc<TaskBudget>,
     limits: ExtractionLimits,
     state: Mutex<Publication>,
     directories: Mutex<Directories>,
+}
+
+struct PublishTarget {
+    path: PathBuf,
+    overwrite: bool,
+    size: u64,
+    mode: Option<u32>,
+    modified: Option<u64>,
 }
 
 #[derive(Default)]
@@ -755,40 +833,89 @@ impl Publisher {
                 .map(|(index, (m, overwrite))| {
                     (
                         *index,
-                        (
-                            m.target.clone(),
-                            *overwrite,
-                            m.entry.uncompressed_size.unwrap_or(0),
-                        ),
+                        PublishTarget {
+                            path: m.target.clone(),
+                            overwrite: *overwrite,
+                            size: m.entry.uncompressed_size.unwrap_or(0),
+                            mode: m.entry.native.as_ref().unwrap().unix_mode,
+                            modified: m.entry.native.as_ref().unwrap().modified,
+                        },
                     )
                 })
                 .collect(),
             budget,
             limits,
+            rename: Default::default(),
             state: Mutex::default(),
             directories: Mutex::default(),
         }
     }
 
     fn publish(&self, index: u32, staged: &Path) {
-        let Some((target, overwrite, declared_size)) = self.targets.get(&index) else {
+        let Some(target) = self.targets.get(&index) else {
             return;
         };
-        let mut state = self.state.lock().unwrap();
-        if state.results.contains_key(&index) {
+        if self.state.lock().unwrap().results.contains_key(&index) {
             return;
         }
         let size = if self.limits.max_output_bytes != 0 {
             fs::symlink_metadata(staged).map(|m| m.len()).unwrap_or(0)
         } else {
-            *declared_size
+            target.size
         };
-        let result = publish(&self.base, target, staged, *overwrite, |parent| {
-            self.directory(parent)
-        })
-        .map(|()| size)
-        .map_err(|error| io_at(&self.base.join(target), error));
-        state.results.insert(index, result);
+        self.commit(index, staged, target, size, Ok(()));
+    }
+
+    pub(super) fn publish_bytes(&self, index: u32, bytes: &[u8], staged: &Path) {
+        let Some(target) = self.targets.get(&index) else {
+            return;
+        };
+        let write = || -> io::Result<()> {
+            use io::Write;
+            let mut options = fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            #[cfg(unix)]
+            if let Some(mode) = target.mode.filter(|m| *m != 0) {
+                use std::os::unix::fs::OpenOptionsExt;
+                options.mode(mode & 0o777);
+            }
+            let mut file = options.open(staged)?;
+            file.write_all(bytes)?;
+            let mut mode = target.mode;
+            #[cfg(unix)]
+            if let Some(required) = mode {
+                use std::os::unix::fs::PermissionsExt;
+                if required & 0o777 == file.metadata()?.permissions().mode() & 0o777 {
+                    mode = None;
+                }
+            }
+            smartzip_archive::sevenzip::finish_file(&file, mode, target.modified, true)
+        };
+        self.commit(index, staged, target, bytes.len() as u64, write());
+    }
+
+    fn commit(
+        &self,
+        index: u32,
+        staged: &Path,
+        target: &PublishTarget,
+        size: u64,
+        written: io::Result<()>,
+    ) {
+        let result = written
+            .and_then(|()| {
+                publish(
+                    &self.base,
+                    &target.path,
+                    staged,
+                    target.overwrite,
+                    &self.rename,
+                    |parent| self.directory(parent),
+                )
+            })
+            .map(|()| size)
+            .map_err(|error| io_at(&self.base.join(&target.path), error));
+        self.state.lock().unwrap().results.insert(index, result);
     }
 
     fn directory(&self, path: &Path) -> io::Result<()> {
@@ -955,7 +1082,7 @@ fn restore_directory(path: &Path, native: &smartzip_archive::NativeEntry) -> io:
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_DIRECTORY)
         .open(path)?;
-    smartzip_archive::sevenzip::set_file_metadata(&file, native.unix_mode, native.modified)
+    smartzip_archive::sevenzip::finish_file(&file, native.unix_mode, native.modified, false)
 }
 
 #[cfg(not(unix))]
@@ -1172,6 +1299,7 @@ fn publish(
     relative: &Path,
     staged: &Path,
     overwrite: bool,
+    rename: &member_output::NoReplace,
     create: impl FnOnce(&Path) -> io::Result<()>,
 ) -> io::Result<()> {
     let parent = relative.parent().unwrap_or(Path::new(""));
@@ -1180,6 +1308,6 @@ fn publish(
     if overwrite && member_output::inspect(&target)?.is_some_and(|m| m.is_file()) {
         fs::rename(staged, target)
     } else {
-        member_output::rename_no_replace(staged, &target)
+        rename.commit(staged, &target)
     }
 }

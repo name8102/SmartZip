@@ -1,8 +1,10 @@
-pub mod rar;
-pub mod sevenzip;
-pub mod zip;
+mod rar;
+mod sevenzip;
+mod zip;
 
 use smartzip_core::ArchiveFormat;
+use std::fs::File;
+use std::io::Read;
 use std::path::Path;
 
 /// Cheap static structural probe for split-volume archives.
@@ -35,14 +37,17 @@ pub struct VolumeStructure {
 
 /// Probe a physical file for volume structure without invoking backends.
 pub fn probe_volume_structure(path: &Path) -> VolumeProbeResult {
-    if let Some(res) = rar::probe_rar(path) {
-        return res;
+    probe_file(path).unwrap_or(VolumeProbeResult::NotApplicable)
+}
+
+fn probe_file(path: &Path) -> Option<VolumeProbeResult> {
+    let mut file = File::open(path).ok()?;
+    let mut head = [0; 64];
+    let head_len = file.read(&mut head).ok()?;
+    let head = &head[..head_len];
+    if let Some(result) = rar::probe_rar(head) {
+        return Some(result);
     }
-    if let Some(res) = zip::probe_zip(path) {
-        return res;
-    }
-    if let Some(res) = sevenzip::probe_7z(path) {
-        return res;
-    }
-    VolumeProbeResult::NotApplicable
+    let len = file.metadata().ok()?.len();
+    zip::probe_zip(&mut file, len, head).or_else(|| sevenzip::probe_7z(head, len))
 }

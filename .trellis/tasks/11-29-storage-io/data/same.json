@@ -1,0 +1,191 @@
+{
+  "host": "Linux x86_64",
+  "cold": true,
+  "small_count": 3000,
+  "cases": {
+    "store": {
+      "baseline": {
+        "median": 0.6527062189998105,
+        "samples": [
+          {
+            "wall": 0.7124323530006222,
+            "cpu": 0.09,
+            "rss_kib": 30640.0,
+            "block_ops": [296.0, 0.0],
+            "device_io": {
+              "sdb": [134221824, 0]
+            },
+            "written": 1,
+            "incremental": 0
+          },
+          {
+            "wall": 0.6527062189998105,
+            "cpu": 0.09000000000000001,
+            "rss_kib": 30620.0,
+            "block_ops": [296.0, 0.0],
+            "device_io": {
+              "sdb": [134221824, 0]
+            },
+            "written": 1,
+            "incremental": 0
+          },
+          {
+            "wall": 0.6464583429624327,
+            "cpu": 0.08,
+            "rss_kib": 30916.0,
+            "block_ops": [296.0, 0.0],
+            "device_io": {
+              "sdb": [134221824, 0]
+            },
+            "written": 1,
+            "incremental": 0,
+            "fsync": {
+              "seconds": 0.5747356520150788,
+              "device_io": {
+                "sdb": [0, 134811648]
+              }
+            }
+          }
+        ]
+      },
+      "updated": {
+        "median": 0.6407001140178181,
+        "samples": [
+          {
+            "wall": 0.6360080540180206,
+            "cpu": 0.07,
+            "rss_kib": 30828.0,
+            "block_ops": [296.0, 0.0],
+            "device_io": {
+              "nvme0n1": [28672, 0],
+              "sdb": [134221824, 0]
+            },
+            "written": 1,
+            "incremental": 0
+          },
+          {
+            "wall": 0.6407001140178181,
+            "cpu": 0.06999999999999999,
+            "rss_kib": 30884.0,
+            "block_ops": [296.0, 0.0],
+            "device_io": {
+              "sdb": [134221824, 0]
+            },
+            "written": 1,
+            "incremental": 0
+          },
+          {
+            "wall": 0.6779470919864252,
+            "cpu": 0.09,
+            "rss_kib": 31212.0,
+            "block_ops": [296.0, 0.0],
+            "device_io": {
+              "sdb": [134221824, 0]
+            },
+            "written": 1,
+            "incremental": 0,
+            "fsync": {
+              "seconds": 0.5924861070234329,
+              "device_io": {
+                "sdb": [0, 134746112]
+              }
+            }
+          }
+        ]
+      }
+    },
+    "batchio": {
+      "baseline": {
+        "median": 0.6829210440046154,
+        "samples": [
+          {
+            "wall": 0.7072548329597339,
+            "cpu": 0.1,
+            "rss_kib": 30964.0,
+            "block_ops": [2368.0, 32.0],
+            "device_io": {
+              "nvme0n1": [307200, 1576960],
+              "sdb": [134250496, 0]
+            },
+            "written": 8,
+            "incremental": 0
+          },
+          {
+            "wall": 0.6829210440046154,
+            "cpu": 0.1,
+            "rss_kib": 30728.0,
+            "block_ops": [2368.0, 32.0],
+            "device_io": {
+              "sdb": [134250496, 0]
+            },
+            "written": 8,
+            "incremental": 0
+          },
+          {
+            "wall": 0.6782026729779318,
+            "cpu": 0.1,
+            "rss_kib": 30672.0,
+            "block_ops": [2368.0, 32.0],
+            "device_io": {
+              "nvme0n1": [0, 192512],
+              "sdb": [134250496, 0]
+            },
+            "written": 8,
+            "incremental": 0,
+            "fsync": {
+              "seconds": 0.8563079020241275,
+              "device_io": {
+                "sdb": [0, 136118272]
+              }
+            }
+          }
+        ]
+      },
+      "updated": {
+        "median": 0.6957047990290448,
+        "samples": [
+          {
+            "wall": 0.6557571480516344,
+            "cpu": 0.08,
+            "rss_kib": 31248.0,
+            "block_ops": [2368.0, 32.0],
+            "device_io": {
+              "sdb": [134250496, 0]
+            },
+            "written": 8,
+            "incremental": 0
+          },
+          {
+            "wall": 0.6957047990290448,
+            "cpu": 0.11,
+            "rss_kib": 30960.0,
+            "block_ops": [2368.0, 32.0],
+            "device_io": {
+              "sdb": [134250496, 0]
+            },
+            "written": 8,
+            "incremental": 0
+          },
+          {
+            "wall": 0.7967688289936632,
+            "cpu": 0.27,
+            "rss_kib": 31184.0,
+            "block_ops": [262208.0, 262176.0],
+            "device_io": {
+              "nvme0n1": [0, 5480448],
+              "sdb": [134250496, 0]
+            },
+            "written": 8,
+            "incremental": 0,
+            "fsync": {
+              "seconds": 0.8627647259854712,
+              "device_io": {
+                "sdb": [0, 136052736]
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

@@ -1,0 +1,595 @@
+{
+  "host": "Darwin arm64",
+  "cold": false,
+  "small_count": 3000,
+  "cases": {
+    "small": {
+      "baseline": {
+        "median": 0.47607233305461705,
+        "samples": [
+          {
+            "wall": 0.4928387909894809,
+            "cpu": 0.26,
+            "rss_kib": 35424,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [83501056, 17211392]
+            },
+            "written": 3000,
+            "incremental": 0
+          },
+          {
+            "wall": 0.47607233305461705,
+            "cpu": 0.31000000000000005,
+            "rss_kib": 35824,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [60403712, 12419072]
+            },
+            "written": 3000,
+            "incremental": 0
+          },
+          {
+            "wall": 0.4533741250052117,
+            "cpu": 0.28,
+            "rss_kib": 35904,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [56786944, 17154048]
+            },
+            "written": 3000,
+            "incremental": 0
+          }
+        ]
+      },
+      "updated": {
+        "median": 0.5330262920469977,
+        "samples": [
+          {
+            "wall": 1.4383629169897176,
+            "cpu": 0.31,
+            "rss_kib": 36656,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [320241664, 38924288]
+            },
+            "written": 3000,
+            "incremental": 0
+          },
+          {
+            "wall": 0.5330262920469977,
+            "cpu": 0.31999999999999995,
+            "rss_kib": 36608,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [67739648, 17059840]
+            },
+            "written": 3000,
+            "incremental": 0
+          },
+          {
+            "wall": 0.44568783399881795,
+            "cpu": 0.3,
+            "rss_kib": 36016,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [51113984, 12357632]
+            },
+            "written": 3000,
+            "incremental": 0
+          }
+        ]
+      }
+    },
+    "reuse": {
+      "baseline": {
+        "median": 0.1254510420258157,
+        "samples": [
+          {
+            "wall": 0.061450792010873556,
+            "cpu": 0.04,
+            "rss_kib": 33264,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [8347648, 0]
+            },
+            "written": 0,
+            "incremental": 3000
+          },
+          {
+            "wall": 0.1305488750222139,
+            "cpu": 0.04,
+            "rss_kib": 32720,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [18776064, 0]
+            },
+            "written": 0,
+            "incremental": 3000
+          },
+          {
+            "wall": 0.1254510420258157,
+            "cpu": 0.04,
+            "rss_kib": 32608,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [16519168, 5226496]
+            },
+            "written": 0,
+            "incremental": 3000
+          }
+        ]
+      },
+      "updated": {
+        "median": 0.12944650003919378,
+        "samples": [
+          {
+            "wall": 0.12944650003919378,
+            "cpu": 0.04,
+            "rss_kib": 34096,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [16977920, 36864]
+            },
+            "written": 0,
+            "incremental": 3000
+          },
+          {
+            "wall": 0.12318474997300655,
+            "cpu": 0.04,
+            "rss_kib": 33216,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [14200832, 6688768]
+            },
+            "written": 0,
+            "incremental": 3000
+          },
+          {
+            "wall": 0.13008508400525898,
+            "cpu": 0.04,
+            "rss_kib": 33296,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [14430208, 212992]
+            },
+            "written": 0,
+            "incremental": 3000
+          }
+        ]
+      }
+    },
+    "batch": {
+      "baseline": {
+        "median": 0.18702920799842104,
+        "samples": [
+          {
+            "wall": 0.20423991698771715,
+            "cpu": 0.07,
+            "rss_kib": 31504,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [28348416, 15728640]
+            },
+            "written": 480,
+            "incremental": 0
+          },
+          {
+            "wall": 0.18702920799842104,
+            "cpu": 0.07,
+            "rss_kib": 31536,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [27762688, 15908864]
+            },
+            "written": 480,
+            "incremental": 0
+          },
+          {
+            "wall": 0.18631345801986754,
+            "cpu": 0.07,
+            "rss_kib": 32560,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [20930560, 25714688]
+            },
+            "written": 480,
+            "incremental": 0
+          }
+        ]
+      },
+      "updated": {
+        "median": 0.199340499995742,
+        "samples": [
+          {
+            "wall": 0.22640087502077222,
+            "cpu": 0.07,
+            "rss_kib": 32288,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [30777344, 20697088]
+            },
+            "written": 480,
+            "incremental": 0
+          },
+          {
+            "wall": 0.19603704201290384,
+            "cpu": 0.07,
+            "rss_kib": 32048,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [25481216, 15728640]
+            },
+            "written": 480,
+            "incremental": 0
+          },
+          {
+            "wall": 0.199340499995742,
+            "cpu": 0.07,
+            "rss_kib": 33216,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [29569024, 15728640]
+            },
+            "written": 480,
+            "incremental": 0
+          }
+        ]
+      }
+    },
+    "solid": {
+      "baseline": {
+        "median": 0.09884849999798462,
+        "samples": [
+          {
+            "wall": 0.1261206250055693,
+            "cpu": 0.04,
+            "rss_kib": 30816,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [17616896, 4194304]
+            },
+            "written": 32,
+            "incremental": 0
+          },
+          {
+            "wall": 0.09696275001624599,
+            "cpu": 0.03,
+            "rss_kib": 30304,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [6799360, 4194304]
+            },
+            "written": 32,
+            "incremental": 0
+          },
+          {
+            "wall": 0.09884849999798462,
+            "cpu": 0.03,
+            "rss_kib": 30992,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [9617408, 4194304]
+            },
+            "written": 32,
+            "incremental": 0
+          }
+        ]
+      },
+      "updated": {
+        "median": 0.09970862499903888,
+        "samples": [
+          {
+            "wall": 0.10418604098958895,
+            "cpu": 0.03,
+            "rss_kib": 31968,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [14729216, 4214784]
+            },
+            "written": 32,
+            "incremental": 0
+          },
+          {
+            "wall": 0.09754524996969849,
+            "cpu": 0.03,
+            "rss_kib": 31424,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [9064448, 4263936]
+            },
+            "written": 32,
+            "incremental": 0
+          },
+          {
+            "wall": 0.09970862499903888,
+            "cpu": 0.03,
+            "rss_kib": 30848,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [11460608, 4194304]
+            },
+            "written": 32,
+            "incremental": 0
+          }
+        ]
+      }
+    },
+    "password": {
+      "baseline": {
+        "median": 0.0997234579990618,
+        "samples": [
+          {
+            "wall": 0.09770895802648738,
+            "cpu": 0.03,
+            "rss_kib": 30480,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [10805248, 4870144]
+            },
+            "written": 1,
+            "incremental": 0
+          },
+          {
+            "wall": 0.0997234579990618,
+            "cpu": 0.04,
+            "rss_kib": 30464,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [13160448, 131072]
+            },
+            "written": 1,
+            "incremental": 0
+          },
+          {
+            "wall": 0.10134316701442003,
+            "cpu": 0.03,
+            "rss_kib": 30432,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [12701696, 5521408]
+            },
+            "written": 1,
+            "incremental": 0
+          }
+        ]
+      },
+      "updated": {
+        "median": 0.09747329103993252,
+        "samples": [
+          {
+            "wall": 0.09747329103993252,
+            "cpu": 0.03,
+            "rss_kib": 30896,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [16834560, 741376]
+            },
+            "written": 1,
+            "incremental": 0
+          },
+          {
+            "wall": 0.09867941698757932,
+            "cpu": 0.03,
+            "rss_kib": 31120,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [11227136, 131072]
+            },
+            "written": 1,
+            "incremental": 0
+          },
+          {
+            "wall": 0.09565545903751627,
+            "cpu": 0.04,
+            "rss_kib": 31120,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [12333056, 131072]
+            },
+            "written": 1,
+            "incremental": 0
+          }
+        ]
+      }
+    },
+    "store": {
+      "baseline": {
+        "median": 0.1844487909693271,
+        "samples": [
+          {
+            "wall": 0.166631874977611,
+            "cpu": 0.03,
+            "rss_kib": 30016,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [14295040, 134217728]
+            },
+            "written": 1,
+            "incremental": 0
+          },
+          {
+            "wall": 0.1890872080111876,
+            "cpu": 0.04,
+            "rss_kib": 29984,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [16457728, 134217728]
+            },
+            "written": 1,
+            "incremental": 0
+          },
+          {
+            "wall": 0.1844487909693271,
+            "cpu": 0.03,
+            "rss_kib": 29984,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [16453632, 134217728]
+            },
+            "written": 1,
+            "incremental": 0,
+            "fsync": {
+              "seconds": 0.01751487498404458,
+              "device_io": {
+                "disk0": [2506752, 0]
+              }
+            }
+          }
+        ]
+      },
+      "updated": {
+        "median": 0.1780278340447694,
+        "samples": [
+          {
+            "wall": 0.1780278340447694,
+            "cpu": 0.03,
+            "rss_kib": 31856,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [16441344, 134217728]
+            },
+            "written": 1,
+            "incremental": 0
+          },
+          {
+            "wall": 0.1880465000285767,
+            "cpu": 0.04,
+            "rss_kib": 30704,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [13717504, 134217728]
+            },
+            "written": 1,
+            "incremental": 0
+          },
+          {
+            "wall": 0.17185899999458343,
+            "cpu": 0.03,
+            "rss_kib": 30640,
+            "block_ops": [
+              null,
+              null
+            ],
+            "device_io": {
+              "disk0": [14880768, 134217728]
+            },
+            "written": 1,
+            "incremental": 0,
+            "fsync": {
+              "seconds": 0.017525582981761545,
+              "device_io": {
+                "disk0": [2248704, 0]
+              }
+            }
+          }
+        ]
+      }
+    }
+  }
+}

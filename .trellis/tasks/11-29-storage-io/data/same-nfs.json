@@ -1,0 +1,463 @@
+{
+  "host": "Linux x86_64",
+  "cold": true,
+  "small_count": 120,
+  "cases": {
+    "small": {
+      "baseline": {
+        "median": 1.6341458620154299,
+        "samples": [
+          {
+            "wall": 1.6845039179897867,
+            "cpu": 0.04,
+            "rss_kib": 32000.0,
+            "block_ops": [64.0, 0.0],
+            "device_io": {
+              "nfs": [159614, 15360, 0, 0, 28702, 15360, 8, 120],
+              "rpc_ACCESS": [125, 17, 17],
+              "rpc_CREATE": [4, 1, 1],
+              "rpc_DELEGRETURN": [1, 0, 0],
+              "rpc_GETATTR": [2, 0, 0],
+              "rpc_LINK": [120, 30, 31],
+              "rpc_LOOKUP": [2, 0, 0],
+              "rpc_OPEN": [120, 34, 36],
+              "rpc_READ": [2, 1, 1],
+              "rpc_READDIR": [2, 0, 1],
+              "rpc_REMOVE": [121, 21, 21],
+              "rpc_SETATTR": [240, 50, 50],
+              "rpc_STATFS": [2, 1, 0],
+              "rpc_WRITE": [120, 1546, 1548]
+            },
+            "written": 120,
+            "incremental": 0
+          },
+          {
+            "wall": 1.6341458620154299,
+            "cpu": 0.03,
+            "rss_kib": 32380.0,
+            "block_ops": [64.0, 0.0],
+            "device_io": {
+              "nfs": [159614, 15360, 0, 0, 28702, 15360, 8, 120],
+              "nvme0n1": [35233792, 1789952],
+              "nvme1n1": [12324864, 1789952],
+              "rpc_ACCESS": [124, 17, 17],
+              "rpc_CREATE": [4, 1, 1],
+              "rpc_DELEGRETURN": [1, 0, 0],
+              "rpc_GETATTR": [2, 1, 0],
+              "rpc_LINK": [120, 31, 32],
+              "rpc_LOOKUP": [2, 0, 0],
+              "rpc_OPEN": [120, 35, 35],
+              "rpc_READ": [2, 1, 0],
+              "rpc_READDIR": [2, 0, 0],
+              "rpc_REMOVE": [121, 21, 23],
+              "rpc_SETATTR": [240, 47, 49],
+              "rpc_STATFS": [2, 0, 1],
+              "rpc_WRITE": [120, 1495, 1496]
+            },
+            "written": 120,
+            "incremental": 0
+          },
+          {
+            "wall": 1.623197809967678,
+            "cpu": 0.03,
+            "rss_kib": 31924.0,
+            "block_ops": [64.0, 0.0],
+            "device_io": {
+              "nfs": [159614, 15360, 0, 0, 28702, 15360, 8, 120],
+              "nvme0n1": [0, 69632],
+              "nvme1n1": [0, 69632],
+              "rpc_ACCESS": [124, 16, 16],
+              "rpc_CREATE": [4, 1, 1],
+              "rpc_DELEGRETURN": [1, 1, 0],
+              "rpc_GETATTR": [2, 0, 0],
+              "rpc_LINK": [120, 30, 30],
+              "rpc_LOOKUP": [2, 0, 0],
+              "rpc_OPEN": [120, 36, 39],
+              "rpc_READ": [2, 0, 1],
+              "rpc_READDIR": [2, 1, 0],
+              "rpc_REMOVE": [121, 24, 24],
+              "rpc_SETATTR": [240, 49, 50],
+              "rpc_STATFS": [2, 0, 0],
+              "rpc_WRITE": [120, 1480, 1482]
+            },
+            "written": 120,
+            "incremental": 0
+          }
+        ]
+      },
+      "updated": {
+        "median": 0.5045538839767687,
+        "samples": [
+          {
+            "wall": 0.5401484459871426,
+            "cpu": 0.04,
+            "rss_kib": 30976.0,
+            "block_ops": [64.0, 960.0],
+            "device_io": {
+              "nfs": [101954, 15360, 0, 0, 28702, 15360, 8, 120],
+              "nvme0n1": [77824, 253952],
+              "nvme1n1": [73728, 229376],
+              "rpc_ACCESS": [4, 0, 1],
+              "rpc_CREATE": [4, 17, 16],
+              "rpc_DELEGRETURN": [1, 0, 0],
+              "rpc_GETATTR": [2, 0, 0],
+              "rpc_LINK": [120, 58, 59],
+              "rpc_LOOKUP": [2, 0, 1],
+              "rpc_OPEN": [120, 119, 120],
+              "rpc_READ": [3, 1, 1],
+              "rpc_READDIR": [2, 1, 0],
+              "rpc_REMOVE": [121, 120, 120],
+              "rpc_SETATTR": [120, 100, 101],
+              "rpc_STATFS": [2, 0, 1],
+              "rpc_WRITE": [120, 3215, 3217]
+            },
+            "written": 120,
+            "incremental": 0
+          },
+          {
+            "wall": 0.49094689497724175,
+            "cpu": 0.04,
+            "rss_kib": 30728.0,
+            "block_ops": [64.0, 960.0],
+            "device_io": {
+              "nfs": [101954, 15360, 0, 0, 28702, 15360, 8, 120],
+              "rpc_ACCESS": [11, 13, 13],
+              "rpc_CREATE": [4, 1, 1],
+              "rpc_DELEGRETURN": [1, 0, 0],
+              "rpc_GETATTR": [2, 0, 1],
+              "rpc_LINK": [120, 38, 38],
+              "rpc_LOOKUP": [2, 1, 0],
+              "rpc_OPEN": [120, 97, 99],
+              "rpc_READ": [3, 0, 1],
+              "rpc_READDIR": [2, 0, 1],
+              "rpc_REMOVE": [121, 67, 68],
+              "rpc_SETATTR": [120, 129, 130],
+              "rpc_STATFS": [2, 1, 0],
+              "rpc_WRITE": [120, 2865, 2865]
+            },
+            "written": 120,
+            "incremental": 0
+          },
+          {
+            "wall": 0.5045538839767687,
+            "cpu": 0.04,
+            "rss_kib": 30632.0,
+            "block_ops": [64.0, 960.0],
+            "device_io": {
+              "nfs": [101954, 15360, 0, 0, 28702, 15360, 8, 120],
+              "rpc_ACCESS": [4, 1, 1],
+              "rpc_CREATE": [4, 0, 1],
+              "rpc_DELEGRETURN": [1, 1, 0],
+              "rpc_GETATTR": [2, 0, 0],
+              "rpc_LINK": [120, 41, 42],
+              "rpc_LOOKUP": [2, 0, 0],
+              "rpc_OPEN": [120, 51, 52],
+              "rpc_READ": [3, 1, 0],
+              "rpc_READDIR": [2, 1, 0],
+              "rpc_REMOVE": [121, 38, 38],
+              "rpc_SETATTR": [120, 108, 108],
+              "rpc_STATFS": [2, 1, 0],
+              "rpc_WRITE": [120, 3154, 3155]
+            },
+            "written": 120,
+            "incremental": 0
+          }
+        ]
+      }
+    },
+    "store": {
+      "baseline": {
+        "median": 1.5740545750013553,
+        "samples": [
+          {
+            "wall": 1.5692169989924878,
+            "cpu": 0.03,
+            "rss_kib": 31948.0,
+            "block_ops": [232.0, 0.0],
+            "device_io": {
+              "nfs": [134685662, 134217728, 0, 0, 134217856, 134217728, 32769, 1024],
+              "nvme0n1": [45056, 36864],
+              "nvme1n1": [0, 36864],
+              "rpc_ACCESS": [6, 0, 0],
+              "rpc_COMMIT": [1, 606, 606],
+              "rpc_CREATE": [4, 1, 1],
+              "rpc_DELEGRETURN": [1, 0, 0],
+              "rpc_GETATTR": [2, 0, 1],
+              "rpc_LINK": [1, 0, 0],
+              "rpc_LOOKUP": [2, 1, 0],
+              "rpc_OPEN": [1, 0, 0],
+              "rpc_READ": [517, 858, 864],
+              "rpc_READDIR": [2, 0, 1],
+              "rpc_REMOVE": [2, 0, 0],
+              "rpc_SETATTR": [2, 1, 1],
+              "rpc_STATFS": [2, 1, 1],
+              "rpc_WRITE": [128, 1558, 29470]
+            },
+            "written": 1,
+            "incremental": 0
+          },
+          {
+            "wall": 1.6053819989901967,
+            "cpu": 0.03,
+            "rss_kib": 31460.0,
+            "block_ops": [232.0, 0.0],
+            "device_io": {
+              "nfs": [134685662, 134217728, 0, 0, 134217856, 134217728, 32769, 1024],
+              "nvme0n1": [180224, 40960],
+              "nvme1n1": [20480, 36864],
+              "rpc_ACCESS": [5, 1, 1],
+              "rpc_COMMIT": [1, 644, 644],
+              "rpc_CREATE": [4, 0, 1],
+              "rpc_DELEGRETURN": [1, 0, 0],
+              "rpc_GETATTR": [2, 1, 1],
+              "rpc_LINK": [1, 0, 0],
+              "rpc_LOOKUP": [2, 0, 1],
+              "rpc_OPEN": [1, 0, 0],
+              "rpc_READ": [517, 860, 865],
+              "rpc_READDIR": [2, 0, 0],
+              "rpc_REMOVE": [2, 0, 0],
+              "rpc_SETATTR": [2, 1, 1],
+              "rpc_STATFS": [2, 2, 1],
+              "rpc_WRITE": [128, 1547, 29472]
+            },
+            "written": 1,
+            "incremental": 0
+          },
+          {
+            "wall": 1.5740545750013553,
+            "cpu": 0.03,
+            "rss_kib": 31496.0,
+            "block_ops": [232.0, 0.0],
+            "device_io": {
+              "nfs": [134685662, 134217728, 0, 0, 134217856, 134217728, 32769, 1024],
+              "nvme0n1": [7766016, 0],
+              "nvme1n1": [32768, 8192],
+              "rpc_ACCESS": [5, 1, 1],
+              "rpc_COMMIT": [1, 613, 612],
+              "rpc_CREATE": [4, 1, 0],
+              "rpc_DELEGRETURN": [1, 0, 0],
+              "rpc_GETATTR": [2, 0, 0],
+              "rpc_LINK": [1, 1, 0],
+              "rpc_LOOKUP": [2, 0, 0],
+              "rpc_OPEN": [1, 0, 0],
+              "rpc_READ": [517, 858, 865],
+              "rpc_READDIR": [2, 0, 0],
+              "rpc_REMOVE": [2, 0, 0],
+              "rpc_SETATTR": [2, 0, 0],
+              "rpc_STATFS": [2, 1, 1],
+              "rpc_WRITE": [128, 1547, 29478]
+            },
+            "written": 1,
+            "incremental": 0,
+            "fsync": {
+              "seconds": 0.001599240000359714,
+              "device_io": {
+                "rpc_GETATTR": [3, 1, 1],
+                "rpc_READDIR": [3, 0, 0]
+              }
+            }
+          }
+        ]
+      },
+      "updated": {
+        "median": 1.5905223609879613,
+        "samples": [
+          {
+            "wall": 1.5905223609879613,
+            "cpu": 0.04,
+            "rss_kib": 30792.0,
+            "block_ops": [232.0, 0.0],
+            "device_io": {
+              "nfs": [134554242, 134217728, 0, 0, 134217856, 134217728, 32769, 1024],
+              "nvme0n1": [2994176, 36864],
+              "nvme1n1": [16384, 36864],
+              "rpc_ACCESS": [5, 1, 1],
+              "rpc_COMMIT": [1, 626, 625],
+              "rpc_CREATE": [4, 1, 1],
+              "rpc_DELEGRETURN": [1, 0, 0],
+              "rpc_GETATTR": [2, 0, 0],
+              "rpc_LINK": [1, 1, 0],
+              "rpc_LOOKUP": [2, 0, 1],
+              "rpc_OPEN": [1, 1, 0],
+              "rpc_READ": [518, 864, 870],
+              "rpc_READDIR": [2, 1, 0],
+              "rpc_REMOVE": [2, 0, 0],
+              "rpc_SETATTR": [2, 0, 0],
+              "rpc_STATFS": [2, 1, 1],
+              "rpc_WRITE": [128, 1560, 29469]
+            },
+            "written": 1,
+            "incremental": 0
+          },
+          {
+            "wall": 1.6258478069794364,
+            "cpu": 0.03,
+            "rss_kib": 30780.0,
+            "block_ops": [232.0, 0.0],
+            "device_io": {
+              "nfs": [134554242, 134217728, 0, 0, 134217856, 134217728, 32769, 1024],
+              "nvme0n1": [0, 1175552],
+              "nvme1n1": [0, 1167360],
+              "rpc_ACCESS": [5, 1, 1],
+              "rpc_COMMIT": [1, 660, 661],
+              "rpc_CREATE": [4, 1, 1],
+              "rpc_DELEGRETURN": [1, 0, 1],
+              "rpc_GETATTR": [2, 0, 0],
+              "rpc_LINK": [1, 0, 1],
+              "rpc_LOOKUP": [2, 1, 0],
+              "rpc_OPEN": [1, 0, 1],
+              "rpc_READ": [518, 860, 865],
+              "rpc_READDIR": [2, 1, 0],
+              "rpc_REMOVE": [2, 0, 0],
+              "rpc_SETATTR": [2, 0, 0],
+              "rpc_STATFS": [2, 1, 1],
+              "rpc_WRITE": [128, 1554, 29464]
+            },
+            "written": 1,
+            "incremental": 0
+          },
+          {
+            "wall": 1.5505016719689593,
+            "cpu": 0.04,
+            "rss_kib": 30952.0,
+            "block_ops": [232.0, 0.0],
+            "device_io": {
+              "nfs": [134554242, 134217728, 0, 0, 134217856, 134217728, 32769, 1024],
+              "nvme0n1": [55697408, 700416],
+              "nvme1n1": [598016, 217088],
+              "rpc_ACCESS": [5, 0, 0],
+              "rpc_COMMIT": [1, 587, 587],
+              "rpc_CREATE": [4, 1, 1],
+              "rpc_DELEGRETURN": [1, 0, 0],
+              "rpc_GETATTR": [2, 0, 0],
+              "rpc_LINK": [1, 0, 0],
+              "rpc_LOOKUP": [2, 0, 0],
+              "rpc_OPEN": [1, 0, 0],
+              "rpc_READ": [518, 857, 863],
+              "rpc_READDIR": [2, 1, 0],
+              "rpc_REMOVE": [2, 0, 0],
+              "rpc_SETATTR": [2, 1, 1],
+              "rpc_STATFS": [2, 0, 1],
+              "rpc_WRITE": [128, 1544, 29472]
+            },
+            "written": 1,
+            "incremental": 0,
+            "fsync": {
+              "seconds": 0.0013136430061422288,
+              "device_io": {
+                "rpc_GETATTR": [3, 0, 0],
+                "rpc_READDIR": [3, 0, 1]
+              }
+            }
+          }
+        ]
+      }
+    },
+    "reuse": {
+      "baseline": {
+        "median": 0.054399212007410824,
+        "samples": [
+          {
+            "wall": 0.05555784504394978,
+            "cpu": 0.03,
+            "rss_kib": 32744.0,
+            "block_ops": [64.0, 0.0],
+            "device_io": {
+              "nfs": [138254, 0, 0, 0, 28702, 0, 8, 0],
+              "rpc_GETATTR": [124, 11, 12],
+              "rpc_LOOKUP": [1, 0, 1],
+              "rpc_READ": [2, 0, 1],
+              "rpc_STATFS": [2, 0, 0]
+            },
+            "written": 0,
+            "incremental": 120
+          },
+          {
+            "wall": 0.05302314896835014,
+            "cpu": 0.03,
+            "rss_kib": 31912.0,
+            "block_ops": [64.0, 0.0],
+            "device_io": {
+              "nfs": [138254, 0, 0, 0, 28702, 0, 8, 0],
+              "rpc_GETATTR": [124, 11, 12],
+              "rpc_LOOKUP": [1, 0, 0],
+              "rpc_READ": [2, 1, 1],
+              "rpc_STATFS": [2, 0, 0]
+            },
+            "written": 0,
+            "incremental": 120
+          },
+          {
+            "wall": 0.054399212007410824,
+            "cpu": 0.03,
+            "rss_kib": 31432.0,
+            "block_ops": [64.0, 0.0],
+            "device_io": {
+              "nfs": [138254, 0, 0, 0, 28702, 0, 8, 0],
+              "rpc_GETATTR": [124, 12, 13],
+              "rpc_LOOKUP": [1, 0, 1],
+              "rpc_READ": [2, 0, 1],
+              "rpc_STATFS": [2, 0, 0]
+            },
+            "written": 0,
+            "incremental": 120
+          }
+        ]
+      },
+      "updated": {
+        "median": 0.04553450603270903,
+        "samples": [
+          {
+            "wall": 0.04540523001924157,
+            "cpu": 0.03,
+            "rss_kib": 31016.0,
+            "block_ops": [64.0, 0.0],
+            "device_io": {
+              "nfs": [80594, 0, 0, 0, 28702, 0, 8, 0],
+              "rpc_GETATTR": [5, 1, 1],
+              "rpc_LOOKUP": [1, 0, 0],
+              "rpc_READ": [3, 1, 0],
+              "rpc_READDIR": [1, 0, 1],
+              "rpc_STATFS": [2, 1, 1]
+            },
+            "written": 0,
+            "incremental": 120
+          },
+          {
+            "wall": 0.04553450603270903,
+            "cpu": 0.03,
+            "rss_kib": 30832.0,
+            "block_ops": [64.0, 0.0],
+            "device_io": {
+              "nfs": [80594, 0, 0, 0, 28702, 0, 8, 0],
+              "rpc_GETATTR": [5, 1, 1],
+              "rpc_LOOKUP": [1, 0, 1],
+              "rpc_READ": [3, 1, 1],
+              "rpc_READDIR": [1, 1, 0],
+              "rpc_STATFS": [2, 1, 1]
+            },
+            "written": 0,
+            "incremental": 120
+          },
+          {
+            "wall": 0.0474113030359149,
+            "cpu": 0.03,
+            "rss_kib": 30976.0,
+            "block_ops": [64.0, 0.0],
+            "device_io": {
+              "nfs": [80594, 0, 0, 0, 28702, 0, 8, 0],
+              "nvme0n1": [32768, 266240],
+              "rpc_GETATTR": [5, 1, 1],
+              "rpc_LOOKUP": [1, 1, 0],
+              "rpc_READ": [3, 1, 0],
+              "rpc_READDIR": [1, 1, 1],
+              "rpc_STATFS": [2, 1, 1]
+            },
+            "written": 0,
+            "incremental": 120
+          }
+        ]
+      }
+    }
+  }
+}

@@ -16,7 +16,14 @@ pub struct VolumeGroupDetails {
 /// Independent groups may run concurrently. Overlapping hypotheses form one
 /// control group, preserving every seed until the workflow resolves the winner.
 pub fn group_root_inputs(inputs: &[PathBuf], discover: bool) -> Vec<VolumeGroupDetails> {
-    let mut resolver = crate::volumes::VolumeResolver::new();
+    group_with_resolver(inputs, discover, &mut crate::volumes::VolumeResolver::new())
+}
+
+pub(crate) fn group_with_resolver(
+    inputs: &[PathBuf],
+    discover: bool,
+    resolver: &mut crate::volumes::VolumeResolver,
+) -> Vec<VolumeGroupDetails> {
     let seeds = inputs
         .iter()
         .map(|input| {

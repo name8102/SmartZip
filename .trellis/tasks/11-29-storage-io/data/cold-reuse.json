@@ -1,0 +1,68 @@
+[
+  {
+    "case": "baseline",
+    "wall": 0.1568462909781374,
+    "rpc": {
+      "ACCESS": [4, 1, 1],
+      "LOOKUP": [1002, 98, 101],
+      "CREATE": [1, 0, 0],
+      "STATFS": [2, 0, 0]
+    }
+  },
+  {
+    "case": "updated",
+    "wall": 0.05732820701086894,
+    "rpc": {
+      "ACCESS": [2, 0, 0],
+      "GETATTR": [1, 0, 0],
+      "LOOKUP": [2, 0, 0],
+      "CREATE": [1, 0, 0],
+      "STATFS": [2, 1, 0],
+      "READDIR": [3, 5, 5]
+    }
+  },
+  {
+    "case": "updated",
+    "wall": 0.05796632100827992,
+    "rpc": {
+      "ACCESS": [2, 1, 0],
+      "GETATTR": [1, 0, 0],
+      "LOOKUP": [2, 1, 0],
+      "CREATE": [1, 0, 0],
+      "STATFS": [2, 0, 0],
+      "READDIR": [3, 6, 6]
+    }
+  },
+  {
+    "case": "baseline",
+    "wall": 0.17019747401354834,
+    "rpc": {
+      "ACCESS": [2, 0, 0],
+      "LOOKUP": [1002, 119, 122],
+      "CREATE": [1, 0, 1],
+      "STATFS": [2, 0, 1]
+    }
+  },
+  {
+    "case": "baseline",
+    "wall": 0.12250816699815914,
+    "rpc": {
+      "ACCESS": [2, 0, 1],
+      "LOOKUP": [1002, 76, 77],
+      "CREATE": [1, 0, 0],
+      "STATFS": [2, 0, 0]
+    }
+  },
+  {
+    "case": "updated",
+    "wall": 0.054045396973378956,
+    "rpc": {
+      "ACCESS": [2, 0, 0],
+      "GETATTR": [1, 0, 0],
+      "LOOKUP": [2, 0, 1],
+      "CREATE": [1, 0, 0],
+      "STATFS": [2, 1, 1],
+      "READDIR": [3, 5, 5]
+    }
+  }
+]

@@ -1,0 +1,115 @@
+{
+  "host": "Linux x86_64",
+  "cold": false,
+  "small_count": 120,
+  "cases": {
+    "small": {
+      "baseline": {
+        "median": 1.5605927810247522,
+        "samples": [
+          {
+            "wall": 1.4800614140112884,
+            "cpu": 0.03,
+            "rss_kib": 31948.0,
+            "block_ops": [0.0, 0.0],
+            "device_io": {
+              "nfs": [0, 15360, 0, 0, 0, 15360, 0, 120],
+              "rpc_ACCESS": [125, 15, 15],
+              "rpc_CREATE": [4, 1, 1],
+              "rpc_DELEGRETURN": [1, 1, 0],
+              "rpc_GETATTR": [2, 0, 0],
+              "rpc_LINK": [120, 27, 28],
+              "rpc_LOOKUP": [2, 0, 0],
+              "rpc_OPEN": [120, 32, 34],
+              "rpc_READDIR": [2, 0, 0],
+              "rpc_REMOVE": [121, 19, 19],
+              "rpc_SETATTR": [240, 44, 45],
+              "rpc_STATFS": [2, 1, 0],
+              "rpc_WRITE": [120, 1350, 1351]
+            },
+            "written": 120,
+            "incremental": 0
+          },
+          {
+            "wall": 1.641124148038216,
+            "cpu": 0.04,
+            "rss_kib": 31612.0,
+            "block_ops": [0.0, 0.0],
+            "device_io": {
+              "nfs": [0, 15360, 0, 0, 0, 15360, 0, 120],
+              "rpc_ACCESS": [124, 18, 20],
+              "rpc_CREATE": [4, 0, 0],
+              "rpc_DELEGRETURN": [1, 0, 1],
+              "rpc_GETATTR": [2, 0, 0],
+              "rpc_LINK": [120, 30, 30],
+              "rpc_LOOKUP": [2, 0, 1],
+              "rpc_OPEN": [120, 30, 31],
+              "rpc_READDIR": [2, 0, 0],
+              "rpc_REMOVE": [121, 22, 22],
+              "rpc_SETATTR": [240, 42, 44],
+              "rpc_STATFS": [2, 0, 1],
+              "rpc_WRITE": [120, 1510, 1510]
+            },
+            "written": 120,
+            "incremental": 0
+          }
+        ]
+      },
+      "updated": {
+        "median": 0.4806892795022577,
+        "samples": [
+          {
+            "wall": 0.4849185940111056,
+            "cpu": 0.05,
+            "rss_kib": 30860.0,
+            "block_ops": [0.0, 960.0],
+            "device_io": {
+              "nfs": [0, 15360, 0, 0, 0, 15360, 0, 120],
+              "rpc_ACCESS": [4, 9, 10],
+              "rpc_CREATE": [4, 1, 1],
+              "rpc_DELEGRETURN": [1, 0, 0],
+              "rpc_GETATTR": [2, 0, 0],
+              "rpc_LINK": [120, 44, 45],
+              "rpc_LOOKUP": [2, 1, 0],
+              "rpc_OPEN": [120, 36, 37],
+              "rpc_READDIR": [2, 0, 0],
+              "rpc_REMOVE": [121, 31, 32],
+              "rpc_SETATTR": [120, 44, 45],
+              "rpc_STATFS": [2, 0, 0],
+              "rpc_WRITE": [120, 2997, 2999]
+            },
+            "written": 120,
+            "incremental": 0
+          },
+          {
+            "wall": 0.4764599649934098,
+            "cpu": 0.04,
+            "rss_kib": 31040.0,
+            "block_ops": [0.0, 960.0],
+            "device_io": {
+              "nfs": [0, 15360, 0, 0, 0, 15360, 0, 120],
+              "rpc_ACCESS": [4, 1, 0],
+              "rpc_CREATE": [4, 1, 1],
+              "rpc_DELEGRETURN": [1, 0, 0],
+              "rpc_GETATTR": [2, 1, 0],
+              "rpc_LINK": [120, 41, 42],
+              "rpc_LOOKUP": [2, 0, 0],
+              "rpc_OPEN": [120, 44, 45],
+              "rpc_READDIR": [2, 0, 0],
+              "rpc_REMOVE": [121, 26, 26],
+              "rpc_SETATTR": [120, 42, 42],
+              "rpc_STATFS": [2, 0, 0],
+              "rpc_WRITE": [120, 3004, 3005]
+            },
+            "written": 120,
+            "incremental": 0
+          }
+        ]
+      }
+    }
+  },
+  "strace": {
+    "baseline": "% time     seconds  usecs/call     calls    errors syscall\n------ ----------- ----------- --------- --------- ----------------\n 24.81    0.002242          10       206        34 openat\n 19.62    0.001773          14       120           fchmod\n 18.07    0.001633           2       665         2 read\n 12.13    0.001096           9       120           linkat\n  6.34    0.000573           3       150           write\n  5.30    0.000479           3       120           unlink\n  3.92    0.000354           1       180           close\n  3.60    0.000325           2       120       120 renameat2\n  2.20    0.000199           1       120           utimensat\n  1.05    0.000095           1        49        12 statx\n  0.87    0.000079           0       260        18 newfstatat\n  0.79    0.000071          14         5         1 mkdir\n  0.51    0.000046           1        42        42 readlink\n  0.35    0.000032           5         6           getdents64\n  0.28    0.000025          12         2           statfs\n  0.09    0.000008           8         1           unlinkat\n  0.07    0.000006           6         1           getcwd\n  0.00    0.000000           0         2         2 access\n  0.00    0.000000           0         2           execve\n------ ----------- ----------- --------- --------- ----------------\n100.00    0.009036           4      2171       231 total\n",
+    "updated": "% time     seconds  usecs/call     calls    errors syscall\n------ ----------- ----------- --------- --------- ----------------\n 46.48    0.045857         382       120           fdatasync\n 19.21    0.018948         157       120           linkat\n 15.51    0.015297          74       205        32 openat\n 13.29    0.013115         109       120           unlink\n  1.75    0.001730           9       181           close\n  1.60    0.001579           2       599         1 read\n  0.75    0.000740           5       136           write\n  0.70    0.000688           3       173        15 statx\n  0.18    0.000180           1       120           utimensat\n  0.14    0.000142           0       260        18 newfstatat\n  0.14    0.000139          69         2           execve\n  0.08    0.000078           0        88        84 readlink\n  0.05    0.000046           3        12           getdents64\n  0.04    0.000040          40         1           unlinkat\n  0.03    0.000029          14         2           statfs\n  0.03    0.000026           5         5         1 mkdir\n  0.02    0.000017          17         1           getcwd\n  0.00    0.000003           3         1         1 renameat2\n  0.00    0.000002           1         2         2 access\n------ ----------- ----------- --------- --------- ----------------\n100.00    0.098656          45      2148       154 total\n"
+  }
+}

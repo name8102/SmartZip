@@ -5,6 +5,7 @@ import ctypes
 import json
 import os
 from pathlib import Path
+import plistlib
 import random
 import re
 import shutil
@@ -19,10 +20,11 @@ import zipfile
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("baseline", type=lambda p: Path(p).resolve())
 parser.add_argument("updated", type=lambda p: Path(p).resolve())
+parser.add_argument("--single", action="store_true", help="only measure updated binary")
 parser.add_argument("--source", type=Path, required=True)
 parser.add_argument("--dest", type=Path)
 parser.add_argument("--device", action="append", default=[])
-parser.add_argument("--nfs", type=Path, help="NFS mount to sample in /proc/self/mountstats")
+parser.add_argument("--nfs", type=Path, action="append", default=[], help="NFS mount to sample (repeatable)")
 parser.add_argument("--samples", type=int, default=3)
 parser.add_argument("--small-count", type=int, default=3000)
 parser.add_argument("--timeout", type=float, default=90)
@@ -33,24 +35,41 @@ parser.add_argument("--trace", action="store_true", help="Linux: separate syscal
 parser.add_argument("--publish", action="store_true", help="measure synthetic publication syscalls")
 parser.add_argument("--slots", type=int, nargs="+", help="batch only; experimental variant must support the slots knob")
 args = parser.parse_args()
+args.source = args.source.resolve()
+if args.dest: args.dest = args.dest.resolve()
 
 def meter():
     result = {}
+    if sys.platform == "darwin" and args.device:
+        drivers = plistlib.loads(subprocess.check_output(["ioreg", "-a", "-r", "-l", "-c", "IOBlockStorageDriver", "-d", "2"]))
+        for driver in drivers:
+            for media in driver.get("IORegistryEntryChildren", []):
+                name = media.get("BSD Name")
+                if name in args.device:
+                    stats = driver["Statistics"]
+                    result[name] = (stats["Bytes (Read)"], stats["Bytes (Write)"])
+        if set(args.device) != result.keys():
+            raise ValueError(f"missing IOBlockStorageDriver: {args.device}, found {list(result)}")
+        return result
     for device in args.device:
         fields = list(map(int, Path(f"/sys/class/block/{device}/stat").read_text().split()))
         result[device] = (fields[2] * 512, fields[6] * 512)
-    if args.nfs:
+    for mount in args.nfs:
+        prefix = "" if len(args.nfs) == 1 else str(mount) + ":"
         entries = Path("/proc/self/mountstats").read_text().split("\ndevice ")
         for item in entries:
-            if f" mounted on {args.nfs} with fstype nfs" in item:
+            if f" mounted on {mount} with fstype nfs" in item:
                 counters = re.search(r"(?m)^\s*bytes:[ \t]+(\d+(?:[ \t]+\d+)*)", item)
                 if counters:
-                    result["nfs"] = list(map(int, counters[1].split()))
+                    result[prefix + "nfs"] = list(map(int, counters[1].split()))
+                    for op in re.finditer(r"(?m)^\s*([A-Z][A-Z0-9_]+):[ \t]+(\d+(?:[ \t]+\d+){7,})", item):
+                        v = list(map(int, op[2].split()))
+                        result[prefix + "rpc_" + op[1]] = [v[0], v[6], v[7]]  # operations, cumulative RTT and execution ms
                     break
     return result
 
 def delta(a, b):
-    return {k: [y-x for x,y in zip(a[k], b[k])] for k in a.keys() & b.keys()}
+    return {k: [y-x for x,y in zip(a[k], b[k])] for k in sorted(a.keys() & b.keys()) if a[k] != b[k]}
 
 def warm_up(path):
     with path.open('rb') as f:
@@ -161,7 +180,8 @@ with tempfile.TemporaryDirectory(prefix="sz-in-", dir=args.source) as source, \
 
     for name in selected:
         inputs, options, count = cases[name]
-        variants = [("ca53777", args.baseline, None), ("updated", args.updated, None)]
+        variants = [("baseline", args.baseline, None), ("updated", args.updated, None)]
+        if args.single: variants = variants[1:]
         if name in ("batch", "batchio") and args.slots:
             variants = [(f"slots-{n}", args.updated, n) for n in args.slots]
         rows = {variant: [] for variant, _, _ in variants}
@@ -182,10 +202,10 @@ with tempfile.TemporaryDirectory(prefix="sz-in-", dir=args.source) as source, \
         result["cases"][name] = {v: {"median": statistics.median(r["wall"] for r in group), "samples": group} for v, group in rows.items()}
     if args.trace:
         result["strace"] = {}
-        for variant, binary in (("ca53777", args.baseline), ("updated", args.updated)):
+        for variant, binary in ([("updated", args.updated)] if args.single else [("baseline", args.baseline), ("updated", args.updated)]):
             output, trace = dest/"trace-out", source/"trace.txt"
             cmd = command(binary, [small], output, [])
-            subprocess.run(["strace", "-f", "-c", "-qq", "-e", "trace=%file,read,write", "-o", trace, *cmd],
+            subprocess.run(["strace", "-f", "-c", "-qq", "-e", "trace=%file,read,write,close,fchmod,fsync,fdatasync,getdents64", "-o", trace, *cmd],
                            env=environment(binary), stdout=subprocess.DEVNULL, check=True, timeout=90)
             result["strace"][variant] = trace.read_text()
             shutil.rmtree(output)

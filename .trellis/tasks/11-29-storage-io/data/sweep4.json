@@ -1,0 +1,60 @@
+{
+  "host": "Linux x86_64",
+  "cold": false,
+  "small_count": 300,
+  "cases": {
+    "plain": {
+      "updated": {
+        "median": 2.307292416022392,
+        "samples": [
+          {
+            "wall": 2.23617606703192,
+            "cpu": 0.06,
+            "rss_kib": 31472.0,
+            "block_ops": [0.0, 2400.0],
+            "device_io": {
+              "nfs": [0, 38400, 0, 0, 0, 38400, 0, 300],
+              "rpc_ACCESS": [5, 1, 1],
+              "rpc_CREATE": [4, 2, 1],
+              "rpc_DELEGRETURN": [1, 0, 0],
+              "rpc_GETATTR": [2, 1, 0],
+              "rpc_LINK": [300, 113, 114],
+              "rpc_LOOKUP": [2, 0, 0],
+              "rpc_OPEN": [300, 84, 87],
+              "rpc_READDIR": [2, 0, 1],
+              "rpc_REMOVE": [301, 74, 75],
+              "rpc_SETATTR": [300, 51, 53],
+              "rpc_STATFS": [2, 0, 1],
+              "rpc_WRITE": [300, 8206, 8209]
+            },
+            "written": 300,
+            "incremental": 0
+          },
+          {
+            "wall": 2.378408765012864,
+            "cpu": 0.06,
+            "rss_kib": 31256.0,
+            "block_ops": [0.0, 2400.0],
+            "device_io": {
+              "nfs": [0, 38400, 0, 0, 0, 38400, 0, 300],
+              "rpc_ACCESS": [4, 0, 0],
+              "rpc_CREATE": [4, 0, 1],
+              "rpc_DELEGRETURN": [1, 0, 0],
+              "rpc_GETATTR": [2, 0, 1],
+              "rpc_LINK": [300, 109, 112],
+              "rpc_LOOKUP": [2, 1, 0],
+              "rpc_OPEN": [300, 80, 83],
+              "rpc_READDIR": [2, 0, 0],
+              "rpc_REMOVE": [301, 72, 72],
+              "rpc_SETATTR": [300, 49, 50],
+              "rpc_STATFS": [2, 1, 0],
+              "rpc_WRITE": [300, 8800, 8802]
+            },
+            "written": 300,
+            "incremental": 0
+          }
+        ]
+      }
+    }
+  }
+}

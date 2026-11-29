@@ -1,0 +1,87 @@
+{
+  "platform": "Linux 7.3.5-cachyos x86_64",
+  "mount": "192.168.1.1:/data2 nfs4 rw,relatime,vers=4.2,rsize=1048576,wsize=1048576,namlen=255,hard,fatal_neterrors=none,proto=tcp,timeo=14,retrans=2,sec=sys,clientaddr=192.168.1.116,local_lock=none,addr=192.168.1.1",
+  "smartzip_sha256": "68d6e269d246cb4aeac551aa623d2b490ef4f3c847f3a210869e13dc6c85390f",
+  "worker_sha256": "d356c81c8e3004e338899b0150943cc900ebacc7cdc63382e87974e6994e6a0a",
+  "cases": {
+    "mixed": {
+      "status": "completed",
+      "exit": 0,
+      "written": 4,
+      "writer_decision": "NFS: 2 writers, private staged publication",
+      "failures": {}
+    },
+    "rename": {
+      "status": "completed",
+      "exit": 0,
+      "written": 4,
+      "writer_decision": "NFS: 2 writers, private staged publication",
+      "failures": {}
+    },
+    "overwrite": {
+      "status": "completed",
+      "exit": 0,
+      "written": 4,
+      "writer_decision": "NFS: 2 writers, private staged publication",
+      "failures": {}
+    },
+    "crc": {
+      "status": "partial",
+      "exit": 2,
+      "written": 2,
+      "writer_decision": "NFS: 3 writers, private staged publication",
+      "failures": {
+        "bad.bin": "checksum_mismatch"
+      }
+    },
+    "password": {
+      "status": "partial",
+      "exit": 2,
+      "written": 2,
+      "writer_decision": "NFS: 3 writers, private staged publication",
+      "failures": {
+        "secret.bin": "wrong_password"
+      }
+    },
+    "sync-new": {
+      "status": "partial",
+      "exit": 2,
+      "written": 4,
+      "writer_decision": "NFS: 8 writers, private staged publication",
+      "failures": {
+        "small-00.bin": "io",
+        "small-01.bin": "io",
+        "small-02.bin": "io",
+        "small-03.bin": "io",
+        "small-04.bin": "io",
+        "small-05.bin": "io",
+        "small-06.bin": "io",
+        "small-07.bin": "io",
+        "large.bin": "io"
+      },
+      "injected_fdatasync": 9,
+      "successful_fdatasync": 4,
+      "failed_final_publication_syscalls": 0
+    },
+    "sync-overwrite": {
+      "status": "partial",
+      "exit": 2,
+      "written": 4,
+      "writer_decision": "NFS: 8 writers, private staged publication",
+      "failures": {
+        "small-00.bin": "io",
+        "small-01.bin": "io",
+        "small-02.bin": "io",
+        "small-03.bin": "io",
+        "small-04.bin": "io",
+        "small-05.bin": "io",
+        "small-06.bin": "io",
+        "small-07.bin": "io",
+        "large.bin": "io"
+      },
+      "injected_fdatasync": 9,
+      "successful_fdatasync": 4,
+      "failed_final_publication_syscalls": 0
+    }
+  }
+}

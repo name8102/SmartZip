@@ -107,6 +107,14 @@ impl TaskRouteContext {
     }
 }
 
+pub type VerifiedBytesSink = dyn Fn(
+        u32,
+        Vec<u8>,
+        &std::path::Path,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>
+    + Send
+    + Sync;
+
 /// Per-workflow routing context. It keeps route observations and negative
 /// decisions isolated when one router serves concurrent tasks.
 #[derive(Clone)]
@@ -118,7 +126,9 @@ pub struct TaskExecutionContext {
     archive_input: Option<crate::ArchiveInput>,
     output_budget: Option<Arc<dyn crate::OutputBudget>>,
     member_results: bool,
+    sync_output: bool,
     verified_member: Option<Arc<dyn Fn(u32, &std::path::Path) + Send + Sync>>,
+    verified_bytes: Option<Arc<VerifiedBytesSink>>,
     header_password: Option<Arc<str>>,
     signature_patterns: Option<Arc<Vec<Vec<u8>>>>,
     pause: Option<tokio::sync::watch::Receiver<bool>>,
@@ -144,7 +154,9 @@ impl TaskExecutionContext {
             archive_input: None,
             output_budget: None,
             member_results: false,
+            sync_output: false,
             verified_member: None,
+            verified_bytes: None,
             header_password: None,
             signature_patterns: None,
             pause: None,
@@ -176,6 +188,16 @@ impl TaskExecutionContext {
         self
     }
 
+    /// Surface deferred remote write errors on the original file descriptor.
+    pub fn with_output_sync(mut self, sync: bool) -> Self {
+        self.sync_output = sync;
+        self
+    }
+
+    pub fn sync_output(&self) -> bool {
+        self.sync_output
+    }
+
     pub fn member_results(&self) -> bool {
         self.member_results
     }
@@ -204,6 +226,16 @@ impl TaskExecutionContext {
         } else {
             false
         }
+    }
+
+    /// Optional fast path for a verified member that fits in one worker frame.
+    pub fn on_verified_bytes(mut self, publish: Arc<VerifiedBytesSink>) -> Self {
+        self.verified_bytes = Some(publish);
+        self
+    }
+
+    pub fn verified_bytes(&self) -> Option<&VerifiedBytesSink> {
+        self.verified_bytes.as_deref()
     }
 
     pub fn publishes_members(&self) -> bool {
@@ -247,7 +279,9 @@ impl TaskExecutionContext {
             archive_input: self.archive_input.clone(),
             output_budget: self.output_budget.clone(),
             member_results: self.member_results,
+            sync_output: self.sync_output,
             verified_member: self.verified_member.clone(),
+            verified_bytes: self.verified_bytes.clone(),
             header_password: self.header_password.clone(),
             signature_patterns: self.signature_patterns.clone(),
             pause: self.pause.clone(),

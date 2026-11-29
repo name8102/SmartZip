@@ -225,6 +225,45 @@ pub(crate) fn inspect(path: &Path) -> io::Result<Option<fs::Metadata>> {
     }
 }
 
+/// Consume attributes while iterating: NFS clients can request READDIRPLUS
+/// for subsequent directory pages. Cap speculative work by this catalog's
+/// demand, not the total size of an unrelated destination directory.
+#[derive(Default)]
+pub(crate) struct DirectoryInventory {
+    empty: HashSet<PathBuf>,
+}
+impl DirectoryInventory {
+    pub fn prefetch(&mut self, directory: &Path, demand: usize) {
+        let mut entries = match fs::read_dir(directory) {
+            Ok(iter) => iter,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.empty.insert(directory.into());
+                return;
+            }
+            Err(_) => return, // A searchable directory need not be listable.
+        };
+        let Some(first) = entries.next() else {
+            self.empty.insert(directory.into());
+            return;
+        };
+        for entry in std::iter::once(first).chain(entries).take(demand).flatten() {
+            // Warm the kernel's attribute cache. In particular do not hold
+            // stale size/type evidence across an interactive collision prompt.
+            let _ = entry.metadata();
+        }
+    }
+
+    pub fn inspect(&self, path: &Path) -> io::Result<Option<fs::Metadata>> {
+        if path.parent().is_some_and(|p| self.empty.contains(p)) {
+            Ok(None)
+        } else {
+            // Case folding, an incomplete listing or a concurrent creator:
+            // never infer absence from a nonempty directory's spelling.
+            inspect(path)
+        }
+    }
+}
+
 pub(crate) fn already_present(
     path: &Path,
     metadata: &fs::Metadata,
@@ -254,62 +293,71 @@ pub(crate) fn already_present(
     Ok(hasher.finalize() == expected)
 }
 
-pub(crate) fn rename_no_replace(from: &Path, to: &Path) -> std::io::Result<()> {
+#[derive(Default)]
+pub(crate) struct NoReplace {
     #[cfg(any(target_os = "linux", target_os = "macos"))]
-    {
-        use std::os::unix::ffi::OsStrExt;
-        let from_c = std::ffi::CString::new(from.as_os_str().as_bytes())?;
-        let to_c = std::ffi::CString::new(to.as_os_str().as_bytes())?;
-        // SAFETY: both C strings remain alive for the syscall; no borrowed
-        // descriptor is closed.
-        #[cfg(target_os = "linux")]
-        let result = unsafe {
-            libc::renameat2(
-                libc::AT_FDCWD,
-                from_c.as_ptr(),
-                libc::AT_FDCWD,
-                to_c.as_ptr(),
-                libc::RENAME_NOREPLACE,
-            )
-        };
-        #[cfg(target_os = "macos")]
-        let result = unsafe { libc::renamex_np(from_c.as_ptr(), to_c.as_ptr(), libc::RENAME_EXCL) };
-        let result = if result == 0 {
-            Ok(())
-        } else {
-            Err(std::io::Error::last_os_error())
-        };
-        #[cfg(target_os = "linux")]
-        {
-            finish_no_replace_rename(from, to, result)
+    link_only: std::sync::atomic::AtomicBool,
+}
+
+impl NoReplace {
+    pub(crate) fn commit(&self, from: &Path, to: &Path) -> std::io::Result<()> {
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        if self.link_only.load(std::sync::atomic::Ordering::Relaxed) {
+            return link_no_replace(from, to);
         }
-        #[cfg(target_os = "macos")]
-        result
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    {
-        let _ = (from, to);
-        Err(std::io::Error::new(
-            ErrorKind::Unsupported,
-            "atomic no-replace commit requires Linux or macOS",
-        ))
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let from_c = std::ffi::CString::new(from.as_os_str().as_bytes())?;
+            let to_c = std::ffi::CString::new(to.as_os_str().as_bytes())?;
+            // SAFETY: both C strings remain alive for the syscall; no borrowed
+            // descriptor is closed.
+            #[cfg(target_os = "linux")]
+            let result = unsafe {
+                libc::renameat2(
+                    libc::AT_FDCWD,
+                    from_c.as_ptr(),
+                    libc::AT_FDCWD,
+                    to_c.as_ptr(),
+                    libc::RENAME_NOREPLACE,
+                )
+            };
+            #[cfg(target_os = "macos")]
+            let result =
+                unsafe { libc::renamex_np(from_c.as_ptr(), to_c.as_ptr(), libc::RENAME_EXCL) };
+            if result == 0 {
+                return Ok(());
+            }
+            let error = io::Error::last_os_error();
+            if error.kind() == io::ErrorKind::Unsupported
+                || matches!(
+                    error.raw_os_error(),
+                    Some(libc::EINVAL | libc::EOPNOTSUPP | libc::ENOSYS)
+                )
+            {
+                link_no_replace(from, to)?;
+                self.link_only
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                Ok(())
+            } else {
+                Err(error)
+            }
+        }
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        {
+            let _ = (from, to);
+            Err(std::io::Error::new(
+                io::ErrorKind::Unsupported,
+                "atomic no-replace commit requires Linux or macOS",
+            ))
+        }
     }
 }
 
 // A same-volume hard link is an atomic no-replace fallback on filesystems
 // without renameat2; staging owns the other link until it is dropped.
-#[cfg(target_os = "linux")]
-fn finish_no_replace_rename(from: &Path, to: &Path, result: io::Result<()>) -> io::Result<()> {
-    match result {
-        Err(error)
-            if matches!(
-                error.raw_os_error(),
-                Some(libc::EINVAL | libc::EOPNOTSUPP | libc::ENOSYS)
-            ) =>
-        {
-            fs::hard_link(from, to)?;
-            fs::remove_file(from)
-        }
-        other => other,
-    }
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn link_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    fs::hard_link(from, to)?;
+    fs::remove_file(from)
 }

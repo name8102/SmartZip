@@ -1,9 +1,9 @@
 //! Read-only integrity testing, password attempts, and independent diagnosis.
-use crate::backend_util::backend_call;
 use crate::events::{EventSink, TaskEventListener};
 use crate::history::{FileExtractionRow, TaskCompletionStatus, TaskHistoryRecorder, TaskOutcome};
 use crate::interactive::InteractivePasswordPrompter;
-use crate::test_reduce::reduce;
+use crate::{access::scan_file, backend_util::backend_call};
+use crate::{storage_admission::IoPlan, task_manager::RootControl, test_reduce::reduce};
 use serde::{Deserialize, Serialize};
 use smartzip_archive::diagnostic::{self, DiagnosticControl};
 use smartzip_archive::integrity::*;
@@ -13,7 +13,8 @@ use smartzip_core::{EncodingMode, Result, SmartZipError, TaskEvent, TaskEventKin
 use smartzip_passwords::{
     PasswordCandidate, PasswordCandidateRequest, PasswordService, PasswordSource,
 };
-use smartzip_scanner::{EmbeddedScanner, ScannerConfig};
+use smartzip_platform::storage::StorageProbe;
+use smartzip_scanner::ScannerConfig;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -156,6 +157,8 @@ pub(crate) async fn run(
         files.push(TestArchiveReport::new(set, path.clone()));
     }
     let mut pass_id = 0u32;
+    let mut storage_probe = StorageProbe::new();
+    let io_control = RootControl::new(context.cancellation_token());
     for report in &mut files {
         let mut password_id = None;
         let mut verified_candidate = None;
@@ -169,10 +172,23 @@ pub(crate) async fn run(
             }
             continue;
         }
+        let storage = IoPlan::read(
+            |path| storage_probe.probe(path),
+            std::iter::once(report.entrypoint.as_path())
+                .chain(report.volumes.members.iter().map(|m| m.path.as_path())),
+        );
+        storage.report(&events, &task_id, "test", &report.entrypoint);
         if report.volumes.format.is_none() && report.entrypoint.is_file() {
-            let scanner = EmbeddedScanner::new(request.scanner.clone());
-            match scanner
-                .scan_path_cancellable(&report.entrypoint, &|| request.control.is_cancelled())
+            match storage
+                .run(
+                    &io_control,
+                    scan_file(
+                        &report.entrypoint,
+                        request.scanner.clone(),
+                        io_control.token.clone(),
+                    ),
+                )
+                .await
             {
                 Ok(findings) => {
                     report.volumes.format = findings
@@ -230,13 +246,17 @@ pub(crate) async fn run(
                 pass_id = pass_id.saturating_add(1);
                 phase(&events, &task_id, report, pass_id, "integrity");
                 let test_request = backend_request(report, &request.encoding, Some(&candidate));
-                let result = backend_call(
-                    "archive-executor",
-                    "testing",
-                    &report.entrypoint,
-                    backend.test_with_context(test_request, context.clone()),
-                )
-                .await;
+                let result = storage
+                    .run(
+                        &io_control,
+                        backend_call(
+                            "archive-executor",
+                            "testing",
+                            &report.entrypoint,
+                            backend.test_with_context(test_request, context.clone()),
+                        ),
+                    )
+                    .await;
                 let result = executed_result(result);
                 let failure = result.diagnostics.failure;
                 let ok = result.ok;
@@ -317,12 +337,18 @@ pub(crate) async fn run(
                 report.damaged_files.clone()
             };
             let local_control = control.clone();
-            let local = tokio::task::spawn_blocking(move || {
-                diagnostic::inspect(&set, &failed_files, &local_control, pass_id)
-            })
-            .await;
+            let permit = diagnostic_admission(&storage, &io_control, control.deadline).await;
+            let local = match permit {
+                Ok(Some(_permit)) => Some(
+                    tokio::task::spawn_blocking(move || {
+                        diagnostic::inspect(&set, &failed_files, &local_control, pass_id)
+                    })
+                    .await,
+                ),
+                _ => None,
+            };
             match local {
-                Ok(local) => {
+                Some(Ok(local)) => {
                     report.evidence.extend(local.evidence);
                     report.checked_scopes.extend(local.checked_scopes);
                     report.missing_volumes.extend(local.missing);
@@ -332,9 +358,10 @@ pub(crate) async fn run(
                         report.password_status = PasswordStatus::NotNeeded;
                     }
                 }
-                Err(error) => report
+                Some(Err(error)) => report
                     .stop_reasons
                     .push(format!("local diagnostic worker failed: {error}")),
+                None => {}
             }
             reduce(report);
             let previous = report.passes.last().map(|pass| pass.diagnostics.clone());
@@ -354,19 +381,27 @@ pub(crate) async fn run(
                         Arc::new(events.clone()),
                         context.cancellation_token().child_token(),
                     );
-                    let mut future = std::pin::pin!(backend.diagnose_test_with_context(
-                        test_request,
-                        &previous,
-                        diagnostic_context.clone()
-                    ));
-                    let result = tokio::select! {
-                        result = &mut future => result,
-                        _ = deadline(control.deadline) => {
-                            diagnostic_context.cancel();
-                            let _ = future.await;
-                            report.stop_reasons.push("diagnostic timeout reached before backend completion".into());
-                            Ok(None)
+                    let result = match diagnostic_admission(&storage, &io_control, control.deadline)
+                        .await
+                    {
+                        Ok(Some(_permit)) => {
+                            let mut future = std::pin::pin!(backend.diagnose_test_with_context(
+                                test_request,
+                                &previous,
+                                diagnostic_context.clone()
+                            ));
+                            tokio::select! {
+                                result = &mut future => result,
+                                _ = deadline(control.deadline) => {
+                                    diagnostic_context.cancel();
+                                    let _ = future.await;
+                                    report.stop_reasons.push("diagnostic timeout reached before backend completion".into());
+                                    Ok(None)
+                                }
+                            }
                         }
+                        Ok(None) => Ok(None),
+                        Err(error) => Err(error),
                     };
                     match result {
                         Ok(Some(result))=>{
@@ -586,6 +621,18 @@ async fn cancelled(control: &DiagnosticControl) {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
 }
+async fn diagnostic_admission<'a>(
+    storage: &'a IoPlan,
+    control: &RootControl,
+    limit: Option<Instant>,
+) -> Result<Option<impl Drop + 'a>> {
+    tokio::select! {
+        biased;
+        _ = deadline(limit) => Ok(None),
+        permit = storage.acquire(control) => permit.map(Some),
+    }
+}
+
 async fn deadline(limit: Option<Instant>) {
     if let Some(limit) = limit {
         tokio::time::sleep_until(tokio::time::Instant::from_std(limit)).await;

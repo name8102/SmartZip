@@ -3,6 +3,7 @@
 use smartzip_archive::ArchiveExecutor;
 use smartzip_core::{EncodingMode, TaskEvent, TaskEventKind, TaskId};
 use smartzip_passwords::PasswordService;
+use smartzip_platform::storage::StorageProbe;
 use smartzip_scanner::EmbeddedScanner;
 
 use crate::access::{
@@ -15,6 +16,8 @@ use crate::events::{EventSink, TaskEventListener};
 use crate::interactive::{InteractiveEncodingPrompter, InteractivePasswordPrompter};
 use crate::password_order::load_password_candidates;
 use crate::policy::full_root_scanner_config;
+use crate::storage_admission::{archive_paths, IoPlan};
+use crate::task_manager::RootControl;
 use crate::types::{
     DetectRequest, DetectResult, FileAwareDetectResult, InspectRequest, ListArchiveRequest,
     ListArchiveResult,
@@ -101,13 +104,17 @@ pub(crate) async fn inspect_file_with_listener(
 
     let scan_root = run_policy
         .is_none_or(|p| p.values().extraction.embedded.root != smartzip_config::RootScan::Off);
+    let mut probe = StorageProbe::new();
+    let control = RootControl::new(task_context.cancellation_token());
     let findings = if scan_root {
-        scan_embedded_findings(
-            &request.path,
-            &request.scanner,
-            task_context.cancellation_token(),
-        )
-        .await?
+        let storage = IoPlan::read(|path| probe.probe(path), [request.path.as_path()]);
+        storage.report(&events, &task_id, "scan", &request.path);
+        storage
+            .run(
+                &control,
+                scan_embedded_findings(&request.path, &request.scanner, control.token.clone()),
+            )
+            .await?
     } else {
         Vec::new()
     };
@@ -149,14 +156,19 @@ pub(crate) async fn inspect_file_with_listener(
             .known_hit
             .as_ref()
             .and_then(|hit| hit.confirmed_encoding.clone());
-        let probe = backend
-            .probe_with_context(
-                &resolved.archive_path,
-                std::sync::Arc::new(
-                    task_context
-                        .as_ref()
-                        .clone()
-                        .with_archive_input(resolved.input.clone()),
+        let storage = IoPlan::read(|path| probe.probe(path), archive_paths(&resolved.input));
+        storage.report(&events, &task_id, "inspect", &request.path);
+        let probe = storage
+            .run(
+                &control,
+                backend.probe_with_context(
+                    &resolved.archive_path,
+                    std::sync::Arc::new(
+                        task_context
+                            .as_ref()
+                            .clone()
+                            .with_archive_input(resolved.input.clone()),
+                    ),
                 ),
             )
             .await
@@ -292,13 +304,17 @@ pub(crate) async fn list_archive_with_listener_interactive(
     // List and extract share the same resolver/materialization entrypoint.
     let scan_root = run_policy
         .is_none_or(|p| p.values().extraction.embedded.root != smartzip_config::RootScan::Off);
+    let mut probe = StorageProbe::new();
+    let control = RootControl::new(task_context.cancellation_token());
     let findings = if scan_root {
-        scan_embedded_findings(
-            &request.path,
-            &request.scanner,
-            task_context.cancellation_token(),
-        )
-        .await?
+        let storage = IoPlan::read(|path| probe.probe(path), [request.path.as_path()]);
+        storage.report(&events, &task_id, "scan", &request.path);
+        storage
+            .run(
+                &control,
+                scan_embedded_findings(&request.path, &request.scanner, control.token.clone()),
+            )
+            .await?
     } else {
         Vec::new()
     };
@@ -375,8 +391,12 @@ pub(crate) async fn list_archive_with_listener_interactive(
     }
     let password_candidates =
         load_password_candidates(passwords, request.password_candidates.clone())?;
+    let storage = IoPlan::read(|path| probe.probe(path), archive_paths(&resolved.input));
+    storage.report(&events, &task_id, "list", &request.path);
     let outcome = access_archive_with_password(
         backend,
+        &storage,
+        &control,
         std::sync::Arc::clone(&task_context),
         passwords,
         &resolved,

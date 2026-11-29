@@ -1,0 +1,537 @@
+{
+  "mount": "/mnt/data2",
+  "large_mib": 96,
+  "client_cache": "DONTNEED",
+  "cases": {
+    "large-store": {
+      "raw": {
+        "median": {
+          "wall": 0.3838552930392325,
+          "nfs_client_bytes": 100999786,
+          "nfs_server_bytes": 100663412,
+          "nfs_reads": 390
+        },
+        "samples": [
+          {
+            "wall": 0.3885538019821979,
+            "nfs_client_bytes": 100999786,
+            "nfs_server_bytes": 100663412,
+            "nfs_reads": 390
+          },
+          {
+            "wall": 0.3838552930392325,
+            "nfs_client_bytes": 100999786,
+            "nfs_server_bytes": 100663412,
+            "nfs_reads": 390
+          },
+          {
+            "wall": 0.3837281180312857,
+            "nfs_client_bytes": 100999786,
+            "nfs_server_bytes": 100663412,
+            "nfs_reads": 390
+          }
+        ],
+        "worker_trace": {
+          "bytes_returned": 100925671,
+          "seeks": 16,
+          "common_requests_by_size": {
+            "131072": 770,
+            "4": 3,
+            "5": 3,
+            "16": 3,
+            "2": 2,
+            "8": 2,
+            "9": 2,
+            "3": 1,
+            "12": 1,
+            "26": 1
+          },
+          "requests": 789,
+          "distinct_sizes": 11
+        }
+      },
+      "64k": {
+        "median": {
+          "wall": 0.3869049860513769,
+          "nfs_client_bytes": 102048208,
+          "nfs_server_bytes": 100663412,
+          "nfs_reads": 392
+        },
+        "samples": [
+          {
+            "wall": 0.5666808679816313,
+            "nfs_client_bytes": 102048208,
+            "nfs_server_bytes": 100663412,
+            "nfs_reads": 392
+          },
+          {
+            "wall": 0.3869049860513769,
+            "nfs_client_bytes": 102048208,
+            "nfs_server_bytes": 100663412,
+            "nfs_reads": 392
+          },
+          {
+            "wall": 0.38577945000724867,
+            "nfs_client_bytes": 102048208,
+            "nfs_server_bytes": 100663412,
+            "nfs_reads": 392
+          }
+        ],
+        "worker_trace": {
+          "bytes_returned": 101974093,
+          "seeks": 19,
+          "common_requests_by_size": {
+            "131072": 770,
+            "65536": 16,
+            "77": 1
+          },
+          "requests": 787,
+          "distinct_sizes": 3
+        }
+      },
+      "1m": {
+        "median": {
+          "wall": 0.38975098403170705,
+          "nfs_client_bytes": 118694352,
+          "nfs_server_bytes": 100663412,
+          "nfs_reads": 104
+        },
+        "samples": [
+          {
+            "wall": 0.38975098403170705,
+            "nfs_client_bytes": 118694352,
+            "nfs_server_bytes": 100663412,
+            "nfs_reads": 104
+          },
+          {
+            "wall": 0.3867007520166226,
+            "nfs_client_bytes": 118694352,
+            "nfs_server_bytes": 100663412,
+            "nfs_reads": 104
+          },
+          {
+            "wall": 0.3915511650266126,
+            "nfs_client_bytes": 118694352,
+            "nfs_server_bytes": 100663412,
+            "nfs_reads": 104
+          }
+        ],
+        "worker_trace": {
+          "bytes_returned": 118620237,
+          "seeks": 19,
+          "common_requests_by_size": {
+            "1048576": 113,
+            "77": 1,
+            "131072": 1
+          },
+          "requests": 115,
+          "distinct_sizes": 3
+        }
+      },
+      "sequential": {
+        "median": {
+          "wall": 0.3862235749838874,
+          "nfs_client_bytes": 100999786,
+          "nfs_server_bytes": 100663412,
+          "nfs_reads": 199
+        },
+        "samples": [
+          {
+            "wall": 0.3870508679538034,
+            "nfs_client_bytes": 100999786,
+            "nfs_server_bytes": 100663412,
+            "nfs_reads": 199
+          },
+          {
+            "wall": 0.383797588001471,
+            "nfs_client_bytes": 100999786,
+            "nfs_server_bytes": 100663412,
+            "nfs_reads": 199
+          },
+          {
+            "wall": 0.3862235749838874,
+            "nfs_client_bytes": 100999786,
+            "nfs_server_bytes": 100663412,
+            "nfs_reads": 199
+          }
+        ],
+        "worker_trace": {
+          "bytes_returned": 100925671,
+          "seeks": 16,
+          "common_requests_by_size": {
+            "131072": 770,
+            "4": 3,
+            "5": 3,
+            "16": 3,
+            "2": 2,
+            "8": 2,
+            "9": 2,
+            "3": 1,
+            "12": 1,
+            "26": 1
+          },
+          "requests": 789,
+          "distinct_sizes": 11
+        }
+      }
+    },
+    "small-store": {
+      "raw": {
+        "median": {
+          "wall": 0.07737535797059536,
+          "nfs_client_bytes": 752200,
+          "nfs_server_bytes": 278422,
+          "nfs_reads": 9
+        },
+        "samples": [
+          {
+            "wall": 0.07682512397877872,
+            "nfs_client_bytes": 752200,
+            "nfs_server_bytes": 278422,
+            "nfs_reads": 9
+          },
+          {
+            "wall": 0.07737535797059536,
+            "nfs_client_bytes": 752200,
+            "nfs_server_bytes": 278422,
+            "nfs_reads": 9
+          },
+          {
+            "wall": 0.07885095302481204,
+            "nfs_client_bytes": 752200,
+            "nfs_server_bytes": 278422,
+            "nfs_reads": 9
+          }
+        ],
+        "worker_trace": {
+          "bytes_returned": 540681,
+          "seeks": 16,
+          "common_requests_by_size": {
+            "4": 1202,
+            "14": 1200,
+            "26": 1200,
+            "128": 1200,
+            "5": 3,
+            "16": 3,
+            "2": 2,
+            "8": 2,
+            "131072": 2,
+            "3": 1
+          },
+          "requests": 4818,
+          "distinct_sizes": 13
+        }
+      },
+      "64k": {
+        "median": {
+          "wall": 0.07954457798041403,
+          "nfs_client_bytes": 158815125,
+          "nfs_server_bytes": 278422,
+          "nfs_reads": 8
+        },
+        "samples": [
+          {
+            "wall": 0.07923441403545439,
+            "nfs_client_bytes": 158815125,
+            "nfs_server_bytes": 278422,
+            "nfs_reads": 8
+          },
+          {
+            "wall": 0.07954457798041403,
+            "nfs_client_bytes": 158815125,
+            "nfs_server_bytes": 278422,
+            "nfs_reads": 8
+          },
+          {
+            "wall": 0.08071727002970874,
+            "nfs_client_bytes": 158815125,
+            "nfs_server_bytes": 278422,
+            "nfs_reads": 8
+          }
+        ],
+        "worker_trace": {
+          "bytes_returned": 158603606,
+          "seeks": 2417,
+          "common_requests_by_size": {
+            "65536": 2415,
+            "131072": 2,
+            "72022": 1
+          },
+          "requests": 2418,
+          "distinct_sizes": 3
+        }
+      },
+      "1m": {
+        "median": {
+          "wall": 0.08715388097334653,
+          "nfs_client_bytes": 425482628,
+          "nfs_server_bytes": 278422,
+          "nfs_reads": 8
+        },
+        "samples": [
+          {
+            "wall": 0.08715388097334653,
+            "nfs_client_bytes": 425482628,
+            "nfs_server_bytes": 278422,
+            "nfs_reads": 8
+          },
+          {
+            "wall": 0.08693714899709448,
+            "nfs_client_bytes": 425482628,
+            "nfs_server_bytes": 278422,
+            "nfs_reads": 8
+          },
+          {
+            "wall": 0.0895862840116024,
+            "nfs_client_bytes": 425482628,
+            "nfs_server_bytes": 278422,
+            "nfs_reads": 8
+          }
+        ],
+        "worker_trace": {
+          "bytes_returned": 425271109,
+          "seeks": 2417,
+          "common_requests_by_size": {
+            "278422": 3,
+            "72022": 1,
+            "72150": 1,
+            "72194": 1,
+            "72322": 1,
+            "72366": 1,
+            "72494": 1,
+            "72538": 1,
+            "72666": 1,
+            "72710": 1
+          },
+          "requests": 2418,
+          "distinct_sizes": 2416
+        }
+      },
+      "sequential": {
+        "median": {
+          "wall": 0.08529926900519058,
+          "nfs_client_bytes": 752200,
+          "nfs_server_bytes": 278422,
+          "nfs_reads": 9
+        },
+        "samples": [
+          {
+            "wall": 0.08831733895931393,
+            "nfs_client_bytes": 752200,
+            "nfs_server_bytes": 278422,
+            "nfs_reads": 9
+          },
+          {
+            "wall": 0.08529926900519058,
+            "nfs_client_bytes": 752200,
+            "nfs_server_bytes": 278422,
+            "nfs_reads": 9
+          },
+          {
+            "wall": 0.07850617100484669,
+            "nfs_client_bytes": 752200,
+            "nfs_server_bytes": 278422,
+            "nfs_reads": 9
+          }
+        ],
+        "worker_trace": {
+          "bytes_returned": 540681,
+          "seeks": 16,
+          "common_requests_by_size": {
+            "4": 1202,
+            "14": 1200,
+            "26": 1200,
+            "128": 1200,
+            "5": 3,
+            "16": 3,
+            "2": 2,
+            "8": 2,
+            "131072": 2,
+            "3": 1
+          },
+          "requests": 4818,
+          "distinct_sizes": 13
+        }
+      }
+    },
+    "header-password": {
+      "raw": {
+        "median": {
+          "wall": 0.0825271179783158,
+          "nfs_client_bytes": 273134,
+          "nfs_server_bytes": 131298,
+          "nfs_reads": 5
+        },
+        "samples": [
+          {
+            "wall": 0.0825271179783158,
+            "nfs_client_bytes": 273134,
+            "nfs_server_bytes": 131298,
+            "nfs_reads": 5
+          },
+          {
+            "wall": 0.08295573899522424,
+            "nfs_client_bytes": 273134,
+            "nfs_server_bytes": 131298,
+            "nfs_reads": 5
+          },
+          {
+            "wall": 0.08170025196159258,
+            "nfs_client_bytes": 273134,
+            "nfs_server_bytes": 131298,
+            "nfs_reads": 5
+          }
+        ],
+        "worker_trace": {
+          "bytes_returned": 2584,
+          "seeks": 119,
+          "common_requests_by_size": {
+            "5": 24,
+            "16": 24,
+            "2": 16,
+            "4": 16,
+            "8": 16,
+            "3": 8,
+            "9": 8,
+            "12": 8,
+            "32": 8,
+            "50": 8
+          },
+          "requests": 143,
+          "distinct_sizes": 11
+        }
+      },
+      "64k": {
+        "median": {
+          "wall": 0.07899612799519673,
+          "nfs_client_bytes": 8660916,
+          "nfs_server_bytes": 131298,
+          "nfs_reads": 5
+        },
+        "samples": [
+          {
+            "wall": 0.07899612799519673,
+            "nfs_client_bytes": 8660916,
+            "nfs_server_bytes": 131298,
+            "nfs_reads": 5
+          },
+          {
+            "wall": 0.08044956700177863,
+            "nfs_client_bytes": 8660916,
+            "nfs_server_bytes": 131298,
+            "nfs_reads": 5
+          },
+          {
+            "wall": 0.0770132530014962,
+            "nfs_client_bytes": 8660916,
+            "nfs_server_bytes": 131298,
+            "nfs_reads": 5
+          }
+        ],
+        "worker_trace": {
+          "bytes_returned": 8390366,
+          "seeks": 135,
+          "common_requests_by_size": {
+            "65536": 128,
+            "50": 8,
+            "194": 7
+          },
+          "requests": 143,
+          "distinct_sizes": 3
+        }
+      },
+      "1m": {
+        "median": {
+          "wall": 0.07809272798476741,
+          "nfs_client_bytes": 16493550,
+          "nfs_server_bytes": 131298,
+          "nfs_reads": 5
+        },
+        "samples": [
+          {
+            "wall": 0.07798023003851995,
+            "nfs_client_bytes": 16493550,
+            "nfs_server_bytes": 131298,
+            "nfs_reads": 5
+          },
+          {
+            "wall": 0.07809272798476741,
+            "nfs_client_bytes": 16493550,
+            "nfs_server_bytes": 131298,
+            "nfs_reads": 5
+          },
+          {
+            "wall": 0.07895088102668524,
+            "nfs_client_bytes": 16493550,
+            "nfs_server_bytes": 131298,
+            "nfs_reads": 5
+          }
+        ],
+        "worker_trace": {
+          "bytes_returned": 16222806,
+          "seeks": 135,
+          "common_requests_by_size": {
+            "131298": 16,
+            "50": 8,
+            "98529": 8,
+            "98530": 8,
+            "127202": 8,
+            "130218": 8,
+            "130274": 8,
+            "130786": 8,
+            "130788": 8,
+            "131041": 8
+          },
+          "requests": 143,
+          "distinct_sizes": 17
+        }
+      },
+      "sequential": {
+        "median": {
+          "wall": 0.07990896701812744,
+          "nfs_client_bytes": 273134,
+          "nfs_server_bytes": 131298,
+          "nfs_reads": 5
+        },
+        "samples": [
+          {
+            "wall": 0.07779820100404322,
+            "nfs_client_bytes": 273134,
+            "nfs_server_bytes": 131298,
+            "nfs_reads": 5
+          },
+          {
+            "wall": 0.08090632199309766,
+            "nfs_client_bytes": 273134,
+            "nfs_server_bytes": 131298,
+            "nfs_reads": 5
+          },
+          {
+            "wall": 0.07990896701812744,
+            "nfs_client_bytes": 273134,
+            "nfs_server_bytes": 131298,
+            "nfs_reads": 5
+          }
+        ],
+        "worker_trace": {
+          "bytes_returned": 2584,
+          "seeks": 119,
+          "common_requests_by_size": {
+            "5": 24,
+            "16": 24,
+            "2": 16,
+            "4": 16,
+            "8": 16,
+            "3": 8,
+            "9": 8,
+            "12": 8,
+            "32": 8,
+            "50": 8
+          },
+          "requests": 143,
+          "distinct_sizes": 11
+        }
+      }
+    }
+  }
+}

@@ -1,8 +1,5 @@
 use super::{VolumeProbeResult, VolumeStructure};
 use smartzip_core::ArchiveFormat;
-use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
-use std::path::Path;
 
 const RAR4_MAGIC: &[u8] = b"Rar!\x1a\x07\x00";
 const RAR5_MAGIC: &[u8] = b"Rar!\x1a\x07\x01\x00";
@@ -10,23 +7,20 @@ const RAR5_MAGIC: &[u8] = b"Rar!\x1a\x07\x01\x00";
 /// Probe RAR volume structure.
 /// - Uses flags in main header where cheaply readable.
 /// - Covers RAR5 and RAR3/4 sufficiently for resolver needs.
-pub fn probe_rar(path: &Path) -> Option<VolumeProbeResult> {
-    let mut file = File::open(path).ok()?;
-    let mut header = [0u8; 64];
-    let n = file.read(&mut header).ok()?;
-    if n < 8 {
+pub(super) fn probe_rar(header: &[u8]) -> Option<VolumeProbeResult> {
+    if header.len() < 8 {
         return None;
     }
-    if n >= 8 && header[..8] == RAR5_MAGIC[..8] {
-        return Some(probe_rar5(&header[..n], path, &mut file));
+    if header.starts_with(RAR5_MAGIC) {
+        return Some(probe_rar5(header));
     }
-    if n >= 7 && header[..7] == RAR4_MAGIC[..7] {
-        return Some(probe_rar4(&header[..n], path, &mut file));
+    if header.starts_with(RAR4_MAGIC) {
+        return Some(probe_rar4(header));
     }
     None
 }
 
-fn probe_rar5(header: &[u8], _path: &Path, _file: &mut File) -> VolumeProbeResult {
+fn probe_rar5(header: &[u8]) -> VolumeProbeResult {
     // RAR5 after 8-byte signature: sequence of headers each starting with CRC32.
     // Main header (type 1) general flags 0x0001 = extra area present, 0x0002 = data area present.
     // Archive flags (volume 0x0001, volume number present 0x0002) are inside data area, not header flags.
@@ -130,7 +124,7 @@ fn read_vint(data: &[u8], pos: &mut usize) -> Option<u64> {
     Some(result)
 }
 
-fn probe_rar4(header: &[u8], _path: &Path, file: &mut File) -> VolumeProbeResult {
+fn probe_rar4(header: &[u8]) -> VolumeProbeResult {
     // header is already truncated to actually read bytes (&header[..n])
     if header.len() < 13 {
         return VolumeProbeResult::PossiblyMultiVolume(VolumeStructure {
@@ -163,8 +157,6 @@ fn probe_rar4(header: &[u8], _path: &Path, file: &mut File) -> VolumeProbeResult
         // Assume standalone if no volume flag.
         // Additionally, if file size is small and we cannot see end header, keep as standalone.
         // To be safe, treat as standalone; resolver will fallback to filename hypotheses if needed.
-        // We could also verify by seeking to see if file ends with end header.
-        let _ = file.seek(SeekFrom::End(-10)).is_ok();
         VolumeProbeResult::Standalone(ArchiveFormat::Rar)
     }
 }
