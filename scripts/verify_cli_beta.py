@@ -76,6 +76,19 @@ def main():
             assert report["processed_count"] == 1
             assert (dest / "ordinary" / "one.txt").read_text() == "hello"
         checks.append("real ZIP extraction and repeated input to a new destination")
+        # On APFS an overwrite can silently lose a member even on a fresh target.
+        collisions = root / "equivalent.zip"
+        names = ["Readme.txt", "README.txt", "é.txt", "e\u0301.txt", "a" * 256]
+        with zipfile.ZipFile(collisions, "w") as z:
+            for i, name in enumerate(names):
+                z.writestr(name, f"member-{i}")
+        dest = root / "collisions"
+        run(["extract", collisions, "--output", dest, "--layout", "raw",
+             "--on-conflict", "overwrite", "--json"])
+        contents = sorted(p.read_text() for p in (dest / "equivalent").iterdir())
+        assert contents == [f"member-{i}" for i in range(len(names))], contents
+        checks.append("equivalent and overlong names retain distinct payloads")
+
         disguised = root / "ordinary.jpg"
         disguised.write_bytes(archive.read_bytes())
         report = run(["extract", disguised, "--output", root / "disguised", "--layout", "raw", "--json"])
