@@ -1,15 +1,15 @@
-# Research Notes
+# 技术取舍与验证边界
 
-研究与验证类文档集中放在本目录。
+[产品需求](../requirements.md)定义范围。以下材料解释选型和待核对的场景，不是功能清单。
 
-- 这里的文件用于记录技术评估、可行性验证、专项研究和历史分析。
-- 这些文件不是当前实现状态的单一事实来源。
-- 当前实现状态以源码、`docs/implementation-progress.md` 和 `.trellis/tasks/` 下的任务文档为准。
+## 为什么扫描器不执行解压
 
-当前包含：
+[binwalk](https://github.com/ReFirmLabs/binwalk) 面向固件，返回的签名不一定是用户要提取的归档。扫描器只提供候选：既不能因为命中签名就自动拆开文档容器，也不能因为启发式置信度低就否决用户明确选择的文件。扫描字节范围还影响内存和漏检风险；只读头尾不能证明中间没有归档。
 
-- `binwalk-evaluation.md`
-- `embedded-archive-detection.md`
-- `gpui-verification.md`
-- `tech-evaluation.md`
-- [7-Zip 原生库替换 CLI：研究与迁移设计](../../.trellis/tasks/11-10-sevenzip-library/design.md)（直接 Rust FFI、Linux 原型、能力驱动的组件重设计与跨平台迁移边界）
+解压交给[原生后端](../native-sevenzip.md)，避免绕过密码策略、任务事件和输出路径保护。[7-Zip 库选型](../../.trellis/tasks/11-10-sevenzip-library/design.md)记录了 Rust FFI 和平台限制。[内嵌检测场景](embedded-archive-detection.md)保留伪装、分卷、业务容器和损坏尾部的用例。
+
+## 验证时容易漏掉的差异
+
+- 输出布局：忽略元数据条目后再判断顶层形状。多项、单文件和单目录分别检查；归档名或内层名只有通用词、哈希、相似版本号时，确认更有意义的名称没有丢失。保留原始结构与自动去掉重复目录是不同的用户选择。冲突处理见[任务与输出](../task-system.md)。
+- 桌面交互：GPUI 0.2.2 的源码评估只确认了接口可用。Linux 上中文显示不等于 Fcitx/IBus 能输入；Wayland 和 X11 下的文件拖入、文件选择、剪贴板及后台解压时的窗口响应需在图形会话观察。
+- [后端验收记录](../../.trellis/tasks/11-29-backend-followup/implement.md)保留当时的负载、已知缺口和验证范围，未自动验收原生 GUI 视觉效果。

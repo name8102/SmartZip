@@ -2,8 +2,6 @@
 
 SmartZip 是一个用 Rust 重写的跨平台压缩包辅助工具，目标是把**检测、递归解压、密码管理、编码处理**整合到统一工作流中。
 
-> 说明：仓库已经从旧版 AHK 实现迁移到 Rust 工作区，旧脚本、旧截图和相关遗留资源已清理。
-
 ## 当前能力
 
 - **检测**：识别嵌入式压缩包和伪装成普通文件的压缩数据
@@ -12,17 +10,13 @@ SmartZip 是一个用 Rust 重写的跨平台压缩包辅助工具，目标是�
 - **解压**：支持递归/嵌套解压，并可按需控制最大递归深度
 - **密码管理**：支持密码列表查看、添加、删除、导入、导出与清理
 - **编码处理**：支持自动识别与手动指定文件名编码
-- **工作区**：CLI、GUI、核心库、扫描、密码、平台适配等模块分层组织
 
-## 当前状态与下一步
+## 使用指南
 
-- 能力路由整合已落地：后端按能力、配置与归档要求选择，CLI 与 engine 使用统一执行入口；文件级历史与密码/编码记忆保留。
-- `test` 已接通后端、自动诊断、JSON 和历史报告；[分卷定位说明](.trellis/tasks/2026-07/07-03-test-command-backend-split/design.md) 记录证据规则与格式边界。压缩创建不在当前产品范围；桌面 beta 同时提供 GUI 与 CLI。
-- CLI 提供成员级增量解压、扫描与产出预算、Ctrl+C、非交互策略和 `doctor`。安装、平台范围、退出码、JSON 与限制见 [CLI beta 指南](docs/cli-beta.md)。设计草案中超出本轮的交互能力仍待实现。
-- CLI 与 GUI 已接入[统一配置](docs/configuration.md)；GUI 提供全局与单任务快速配置，以及共享校验的分组设置表单。
-- GUI 在同一窗口内切换快速/完整模式，提供深浅主题、任务队列、归档浏览、历史与密码管理。校验和内嵌检测位于当前归档的操作菜单；任务排序、暂停及重试见 [任务系统](docs/task-system.md)。
-- 安装、升级与队列边界和发布验收见 [桌面 beta 指南](docs/desktop-beta.md)。
-- 当前核对结果与已知缺口见 [实现进度](docs/implementation-progress.md)。
+- [CLI](docs/cli-beta.md)：成员级增量解压、扫描与产出预算、Ctrl+C、非交互策略、退出码、JSON 和 `doctor`。
+- [桌面版](docs/desktop-beta.md)：安装、升级、快速与完整模式、归档浏览和预览。任务排序、暂停、重试和未执行队列的保存边界见[任务系统](docs/task-system.md)。
+- [统一配置](docs/configuration.md)：CLI 与 GUI 共用的策略和单任务设置。
+- [分卷诊断](.trellis/tasks/2026-07/07-03-test-command-backend-split/design.md)：证据规则与格式边界。
 
 ## 快速开始
 
@@ -195,18 +189,11 @@ scripts/crap-scan.sh
 - `scripts/crap-scan.sh --quick` 可跳过覆盖率采集，只看复杂度热点
 - 当前建议把它作为调查/重构前的辅助检查，不作为全 workspace CI 阻塞门禁
 
-## 文档
+## 设计与研究
 
-- `docs/requirements.md`
-- `docs/design.md`
-- `docs/backend-refactor.md`
-- `docs/implementation-progress.md`
-- [CLI 交互设计草案](.trellis/tasks/09-05-cli-interaction-design/design.md)
-- [GUI 桌面体验计划与实施](.trellis/tasks/09-26-gui-experience/prd.md)（单窗口显示模式、UI、主题与主流程）
-- `docs/agents/`
-- `docs/compose/plans/`
-- `docs/research/`
-- `CONTEXT.md`
+- [产品范围](docs/requirements.md) · [后端架构](docs/design.md) · [领域决策](CONTEXT.md)
+- [CLI 交互设计草案](.trellis/tasks/09-05-cli-interaction-design/design.md) · [桌面体验目标](.trellis/tasks/09-26-gui-experience/prd.md)
+- [研究与验证边界](docs/research/README.md)
 
 ## 许可证
 
