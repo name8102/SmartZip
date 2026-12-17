@@ -24,26 +24,7 @@ graphify-out/
 .claude/
 .codex/
 .pi/
-.trellis/.developer
-.trellis/.gitignore
-.trellis/.runtime/
-.trellis/.template-hashes.json
-.trellis/.version
-.trellis/agents/
-.trellis/config.yaml
-.trellis/scripts/
-.trellis/spec/
-.trellis/tasks/00-bootstrap-guidelines/
-.trellis/tasks/06-28-p0-contract-regression-tests/
-.trellis/tasks/06-28-p0-main-backend-resource-budget/
-.trellis/tasks/06-28-p0-nested-output-path-model/
-.trellis/tasks/06-28-p1-cli-contracts/
-.trellis/tasks/06-28-p1-zip-encoding-contract/
-.trellis/tasks/06-28-p2-followup-cleanup/
-.trellis/tasks/06-28-smartzip-fix-roadmap/
-.trellis/workflow.md
-.trellis/workspace/index.md
-.trellis/workspace/charl/round-01-facts.md
+.trellis/
 .work/
 
 # Local analysis outputs
@@ -60,6 +41,3 @@ __pycache__/
 
 # Generated test fixtures (rebuild with tests/fixtures/embedded/generate.py)
 tests/fixtures/embedded/root_embedded_zip_low_ratio.bin
-
-# Task attachment assets (screenshots, mockups, etc.)
-.trellis/tasks/*/assets/

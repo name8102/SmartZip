@@ -35,4 +35,4 @@
 
 ### 原生归档数据流
 
-`ArchiveInput` 描述文件范围和选定卷映射；库直接读取视图，只有 Unrar 才按需物化路径。`EntryRef` 绑定来源快照、库实例与原生索引，编码切换只重建名称视图。原生 worker 一次打开后共享目录、安全规划和批量解码；父进程控制写出、显式预算和 manifest，engine 不再重复扫描原生输出树。完整性报告 schema 2 区分 Native、Process 与 Host 证据。实施和验收见 `.trellis/tasks/11-10-sevenzip-library/implement.md`。
+`ArchiveInput` 描述文件范围和选定卷映射；库直接读取视图，只有 Unrar 才按需物化路径。`EntryRef` 绑定来源快照、库实例与原生索引，编码切换只重建名称视图。原生 worker 一次打开后共享目录、安全规划和批量解码；父进程控制写出、显式预算和 manifest，engine 不再重复扫描原生输出树。完整性报告 schema 2 区分 Native、Process 与 Host 证据。

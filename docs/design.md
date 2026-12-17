@@ -18,4 +18,4 @@
 
 已经列过的归档优先在原 worker 和 session 中按索引解码。无显式通量预算时，字节直接落入单一受控暂存目录；要求逐写入预算时由主进程负责准入。原生 worker 只写数字索引文件，不解读最终输出路径。目录规划和成员发布由 Rust engine 负责。路径冲突、源身份和结果更新不依赖跨进程事务恢复。
 
-对运行期输出读取和解码成本的取舍见[实验及验收](../.trellis/tasks/11-29-backend-refactor/implement.md)。原生库部署见[原生 7-Zip](native-sevenzip.md)。
+[存储研究](research/README.md)说明发布和解码成本。原生库部署见[原生 7-Zip](native-sevenzip.md)。

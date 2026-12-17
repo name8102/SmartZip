@@ -6,10 +6,16 @@
 
 [binwalk](https://github.com/ReFirmLabs/binwalk) 面向固件，返回的签名不一定是用户要提取的归档。扫描器只提供候选：既不能因为命中签名就自动拆开文档容器，也不能因为启发式置信度低就否决用户明确选择的文件。扫描字节范围还影响内存和漏检风险；只读头尾不能证明中间没有归档。
 
-解压交给[原生后端](../native-sevenzip.md)，避免绕过密码策略、任务事件和输出路径保护。[7-Zip 库选型](../../.trellis/tasks/11-10-sevenzip-library/design.md)记录了 Rust FFI 和平台限制。[内嵌检测场景](embedded-archive-detection.md)保留伪装、分卷、业务容器和损坏尾部的用例。
+解压交给[原生后端](../native-sevenzip.md)，避免绕过密码策略、任务事件和输出路径保护。[原生接口探针](evidence/native/README.md)说明 Linux ABI 的验证边界。[内嵌检测场景](embedded-archive-detection.md)保留伪装、分卷、业务容器和损坏尾部的用例。
 
 ## 验证时容易漏掉的差异
 
 - 输出布局：忽略元数据条目后再判断顶层形状。多项、单文件和单目录分别检查；归档名或内层名只有通用词、哈希、相似版本号时，确认更有意义的名称没有丢失。保留原始结构与自动去掉重复目录是不同的用户选择。冲突处理见[任务与输出](../task-system.md)。
 - 桌面交互：GPUI 0.2.2 的源码评估只确认了接口可用。Linux 上中文显示不等于 Fcitx/IBus 能输入；Wayland 和 X11 下的文件拖入、文件选择、剪贴板及后台解压时的窗口响应需在图形会话观察。
-- [后端验收记录](../../.trellis/tasks/11-29-backend-followup/implement.md)保留当时的负载、已知缺口和验证范围，未自动验收原生 GUI 视觉效果。
+- [目标卷名称映射](path-mapping.md)区分目标等价冲突、非法名称与 API 路径长度。
+
+## 为什么分开验证、写入和发布
+
+直接写最终文件看似省去 rename，但中断后可能留下恰好满足大小检查的未验证文件。整树一次改名则失去渐进发布，部分成功时用户也看不到已完成的成员。设备许可和小文件写入并发解决的是不同问题：[本地磁盘对照](evidence/publication/measurements.json)中两路归档兼顾 HDD 与 NVMe，四路对大文件收益有限；[NFS 配对实验](evidence/storage/README.md)中主要成本是每个小文件等待网络往返，八个写入线程已接近收益上限。不能把远程结果套到直连硬盘。
+
+[后端基线](evidence/backend/measurements.json)、[数据流探针](evidence/dataflow/)和[分卷诊断样本](evidence/volumes/)用于复核特定工作负载，不代表当前版本验收。

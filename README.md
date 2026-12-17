@@ -16,7 +16,7 @@ SmartZip 是一个用 Rust 重写的跨平台压缩包辅助工具，目标是�
 - [CLI](docs/cli-beta.md)：成员级增量解压、扫描与产出预算、Ctrl+C、非交互策略、退出码、JSON 和 `doctor`。
 - [桌面版](docs/desktop-beta.md)：安装、升级、快速与完整模式、归档浏览和预览。任务排序、暂停、重试和未执行队列的保存边界见[任务系统](docs/task-system.md)。
 - [统一配置](docs/configuration.md)：CLI 与 GUI 共用的策略和单任务设置。
-- [分卷诊断](.trellis/tasks/2026-07/07-03-test-command-backend-split/design.md)：证据规则与格式边界。
+- [分卷诊断](docs/volume-diagnosis.md)：证据规则与格式边界。
 
 ## 快速开始
 
@@ -192,7 +192,7 @@ scripts/crap-scan.sh
 ## 设计与研究
 
 - [产品范围](docs/requirements.md) · [后端架构](docs/design.md) · [领域决策](CONTEXT.md)
-- [CLI 交互设计草案](.trellis/tasks/09-05-cli-interaction-design/design.md) · [桌面体验目标](.trellis/tasks/09-26-gui-experience/prd.md)
+- [CLI 交互设计草案](docs/cli-interaction.md) · [桌面体验目标](docs/desktop-interaction.md)
 - [研究与验证边界](docs/research/README.md)
 
 ## 许可证

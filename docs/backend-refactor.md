@@ -1,6 +1,6 @@
 # 后端精简与性能优化方案
 
-状态：历史设计基线。实际契约见[任务、输出与历史](task-system.md)，两轮实测见[重构验收](../.trellis/tasks/11-29-backend-refactor/implement.md)及[定向收尾](../.trellis/tasks/11-29-backend-followup/implement.md)。原始基线：`bdec034579645dc90490c15977b488d4116d86f9`。
+状态：历史设计基线。实际契约见[任务、输出与历史](task-system.md)，性能取舍见[存储研究](research/README.md)。原始基线：`bdec034579645dc90490c15977b488d4116d86f9`。
 
 ## 1. 目标与范围
 
@@ -80,8 +80,6 @@ SmartZip 的长期定位是以智能解压为特色的通用归档管理工具�
 SQLite 采用短事务、批量写入及本地 WAL 等常规机制；CLI/GUI 不因共享密码库而全局互斥。历史写入失败不应中断正常解压。一次性迁移现有密码、已知提示、成功历史及有价值的诊断；旧中间执行状态丢弃，待执行任务转换为普通队列项，不维护旧 schema 的运行时兼容层。
 
 ## 7. 性能与替代实现
-
-既有 11 月数据流优化已实现范围读取、逻辑分卷流、选择性成员读取、原生 manifest 及同盘 rename，应保留成果。参见 `.trellis/tasks/11-10-dataflow-optimization/` 的实验记录。
 
 本阶段测量并择优采用能替代现有机制的方案：
 - worker/session 复用：比较当前每操作启动、加载、枚举和打开与可复用 worker 的成本；保持独立 worker 故障隔离，避免新建常驻服务。先验证原生 session 在不同密码、成员选择下的实际复用能力。

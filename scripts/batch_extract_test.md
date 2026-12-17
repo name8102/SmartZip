@@ -42,7 +42,6 @@ python3 scripts/batch_extract_test.py /源目录 /目标目录 --ask-password
 人为破坏载荷的 ZIP、AES 加密 ZIP、加密 7z 分卷、缺少中间卷、中文和空格路径。
 损坏 ZIP 被确认，缺卷单独归类；只校验历史中的失败输入，报告未包含输入密码。
 
-验证发现的 `.7z` 卷号误识别及完整候选组试解压已在源码修复，见
-[修复与验证记录](../.trellis/tasks/09-19-volume-grouping-fallback/implement.md)。
+分卷入口和损坏证据的区别见[分卷诊断](../docs/volume-diagnosis.md)。
 使用旧二进制仍可能遇到 `grouping_ambiguous`；用 `--smartzip` 指向重新构建的
 程序。脚本不自动重命名源文件，也不把解压失败直接当作确认损坏。

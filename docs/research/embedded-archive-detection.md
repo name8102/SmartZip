@@ -366,3 +366,7 @@ smartzip detect <path> --max-scan-bytes 0
 | 尾部垃圾 | ZIP + 1MB garbage | EOCD 修正后解压 |
 | 无 binwalk size | size=None, offset..EOF | 尝试 EOCD 修正 |
 | EOCD 损坏 | corrupted EOCD | fallback 7zz 或报错 |
+
+## AES ZIP 反例
+
+用户样本在 MP4 偏移 43,324,603 处拼接 AES-256 ZIP，尾部还有 14,353 字节附加数据。binwalk 3.1.0 的方法白名单没包含 AES 标记 99，导致中央目录验证之前就被过滤。检测时应同时覆盖文件与内存扫描、加密扩展和尾随数据，不能仅凭压缩方法或末尾位置排除候选。
