@@ -16,6 +16,4 @@
 
 ## 为什么分开验证、写入和发布
 
-直接写最终文件看似省去 rename，但中断后可能留下恰好满足大小检查的未验证文件。整树一次改名则失去渐进发布，部分成功时用户也看不到已完成的成员。设备许可和小文件写入并发解决的是不同问题：[本地磁盘对照](evidence/publication/measurements.json)中两路归档兼顾 HDD 与 NVMe，四路对大文件收益有限；[NFS 配对实验](evidence/storage/README.md)中主要成本是每个小文件等待网络往返，八个写入线程已接近收益上限。不能把远程结果套到直连硬盘。
-
-[后端基线](evidence/backend/measurements.json)、[数据流探针](evidence/dataflow/)和[分卷诊断样本](evidence/volumes/)用于复核特定工作负载，不代表当前版本验收。
+直接写最终文件看似省去 rename，但中断后可能留下恰好满足大小检查的未验证文件。整树一次改名则失去渐进发布，部分成功时用户也看不到已完成的成员。设备许可和小文件写入并发解决的是不同问题：[本地磁盘对照](evidence/publication/storage.py)中两路归档兼顾 HDD 与 NVMe，四路对大文件收益有限；[NFS 配对实验](evidence/storage/README.md)中主要成本是每个小文件等待网络往返，八个写入线程已接近收益上限。不能把远程结果套到直连硬盘。

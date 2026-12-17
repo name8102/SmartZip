@@ -20,16 +20,13 @@ result-*
 graphify-out/
 
 # Local agent / workflow runtime artifacts
-.agents/skills/trellis-*/
 .claude/
 .codex/
 .pi/
-.trellis/
 .work/
 
 # Local analysis outputs
 lcov.info
-mimocode.json
 smartzip-passwords.txt
 
 # macOS / editor junk
