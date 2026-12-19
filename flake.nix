@@ -78,6 +78,7 @@
         // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
           default = project.smartzip;
           smartzip = project.smartzip;
+          smartzip-cli = project.smartzip.override { withGui = false; };
         }
       );
 

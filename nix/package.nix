@@ -7,6 +7,7 @@
   sevenzip,
   xdg-utils,
   desktop-file-utils,
+  withGui ? true,
 }:
 let
   root = ../.;
@@ -29,7 +30,7 @@ let
   };
 in
 rustPlatform.buildRustPackage {
-  pname = "smartzip";
+  pname = if withGui then "smartzip" else "smartzip-cli";
   version = (builtins.fromTOML (builtins.readFile ../crates/smartzip-cli/Cargo.toml)).package.version;
   src = lib.fileset.toSource {
     inherit root;
@@ -47,9 +48,11 @@ rustPlatform.buildRustPackage {
     "-p"
     "smartzip-cli"
     "-p"
-    "smartzip-gui"
-    "-p"
     "smartzip-archive"
+  ]
+  ++ lib.optionals withGui [
+    "-p"
+    "smartzip-gui"
   ];
   strictDeps = true;
   nativeBuildInputs = dependencies.nativeBuildInputs ++ [ makeWrapper ];
@@ -63,6 +66,8 @@ rustPlatform.buildRustPackage {
     cp -r ${sevenzip}/share/licenses/7zip "$out/share/licenses/7zip"
     mkdir -p "$out/share/smartzip"
     cp ${sevenzip}/share/smartzip/7zip-source.tar.xz "$out/share/smartzip/"
+  ''
+  + lib.optionalString withGui ''
     install -Dm644 ${../resources/fonts/OFL.txt} "$out/share/licenses/smartzip/NotoSansCJK-OFL.txt"
     install -Dm644 ${desktop}/share/applications/*.desktop \
       "$out/share/applications/org.smartzip.SmartZip.desktop"
@@ -71,6 +76,8 @@ rustPlatform.buildRustPackage {
     wrapProgram "$out/bin/smartzip" \
       --set SMARTZIP_7Z_LIBRARY "$out/lib/smartzip/7z.so" \
       --set SMARTZIP_ARCHIVE_WORKER "$out/bin/smartzip-archive-worker"
+  ''
+  + lib.optionalString withGui ''
     wrapProgram "$out/bin/smartzip-gui" \
       --set SMARTZIP_7Z_LIBRARY "$out/lib/smartzip/7z.so" \
       --set SMARTZIP_ARCHIVE_WORKER "$out/bin/smartzip-archive-worker" \

@@ -72,3 +72,5 @@ nix flake check
 更新 Rust 时同时修改 `flake.nix` 中明确的版本号，检查工具链符合 `Cargo.toml` 的最低版本；完成受影响验证后提交 Nix 配置及 `flake.lock`。升级 Nixpkgs 稳定分支时，同时修改 `flake.nix` 的 input URL。不能只依赖设备的全局 channel 或 registry，否则不同机器的环境无法由仓库锁定。
 
 打包方法采用 [Nixpkgs 的 Rust 构建支持](https://nixos.org/manual/nixpkgs/stable/#rust)；旧二进制的加载路径问题见 [NixOS 二进制打包说明](https://wiki.nixos.org/wiki/Packaging/Binaries)。
+
+服务器可用 `nix build .#smartzip-cli` 单独构建命令行、归档 worker 和原生 7-Zip 库，不引入桌面启动器。两种包使用同一引擎；服务应显式隔离配置、数据库与密码。
