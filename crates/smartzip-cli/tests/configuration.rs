@@ -132,6 +132,31 @@ fn explain_and_config_commands_have_no_archive_backend_or_state_side_effects() {
 }
 
 #[test]
+fn nested_extension_policy_keeps_only_descendants() {
+    let w = Workspace::new("schema_version=1\n[state]\nmode='off'\n");
+    let archive = w.fixture("nested_zip_in_zip.zip");
+    for (extensions, output, expected) in [("['.ZiP']", "keep", 1), ("['cbz']", "unpack", 2)] {
+        let report = w.json(
+            &[
+                "extract",
+                archive.to_str().unwrap(),
+                "--output",
+                output,
+                "--set",
+                &format!("extraction.recursion.keep_extensions={extensions}"),
+                "--set",
+                "extraction.cleanup.nested_archives='keep'",
+                "--json",
+                "--non-interactive",
+            ],
+            0,
+        );
+        assert_eq!(report["processed_count"], expected);
+        assert!(archive.is_file());
+    }
+}
+
+#[test]
 fn stateless_extract_respects_recursion_and_cleanup_without_creating_a_database() {
     let w = Workspace::new("schema_version=1\n[extraction.recursion]\nenabled=false\n[extraction.embedded]\nroot='off'\nnested='off'\n[extraction.encoding]\nmode='backend'\n[extraction.output]\nlayout='raw'\n[extraction.cleanup]\nnested_archives='keep'\n[state]\ndatabase='state/db.sqlite'\nmode='off'\n");
     let archive = w.fixture("nested_zip_in_zip.zip");

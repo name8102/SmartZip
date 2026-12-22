@@ -391,7 +391,23 @@ impl Lane<'_, '_> {
                             .is_none_or(|limit| depth < limit)
                     {
                         for path in outputs {
-                            if consumed.contains(&path) {
+                            // Apply only to descendants: an explicit root still uses
+                            // signature detection even when its suffix is misleading.
+                            let keep =
+                                path.extension()
+                                    .and_then(|s| s.to_str())
+                                    .is_some_and(|ext| {
+                                        self.config().is_some_and(|cfg| {
+                                            cfg.extraction.recursion.keep_extensions.iter().any(
+                                                |suffix| {
+                                                    ext.eq_ignore_ascii_case(
+                                                        suffix.trim_start_matches('.'),
+                                                    )
+                                                },
+                                            )
+                                        })
+                                    });
+                            if keep || consumed.contains(&path) {
                                 continue;
                             }
                             let mut child = ExtractionCandidate::root(path);

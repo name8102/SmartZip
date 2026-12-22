@@ -133,6 +133,7 @@ pub enum LogLevel {
 pub struct Recursion {
     pub enabled: bool,
     pub extract_business_containers: bool,
+    pub keep_extensions: Vec<String>,
     pub max_depth: Option<usize>,
 }
 impl Default for Recursion {
@@ -140,6 +141,7 @@ impl Default for Recursion {
         Self {
             enabled: true,
             extract_business_containers: false,
+            keep_extensions: Vec::new(),
             max_depth: None,
         }
     }

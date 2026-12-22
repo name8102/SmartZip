@@ -86,6 +86,7 @@ mode = "off"
 | `extraction.output.incremental` | `size`（默认，路径与大小）、`crc`、`off` |
 | `extraction.output.independent` | 每次使用独立输出位置，不合并已有目录 |
 | `extraction.reuse.history` | `ask`（默认）、`skip`、`extract`；不依赖旧输出仍存在 |
+| `extraction.recursion.keep_extensions` | 默认 `[]`。例如 `["cbz", "cbr"]` 将解出的漫画包视作最终文件，忽略后缀大小写及开头的点；显式提交的根文件仍按实际格式识别。 |
 | `extraction.recursion.extract_business_containers` | 默认为 false；默认保留真实业务容器，不依据后缀排除伪装归档 |
 | `extraction.cleanup.sources` | `keep/trash/delete`；仅作用于可以回收的成功逻辑归档，默认 `keep` |
 | `extraction.output.destination` | 默认 `first-input-parent`，整个批次使用首个输入的父目录；`directory` 要求同时设置 `directory` 路径 |
