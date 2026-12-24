@@ -778,6 +778,8 @@ fn listing_entry(
                 || entry.unix_mode.is_some_and(|m| m & 0o170000 == 0o120000)
             {
                 EntryKind::SymbolicLink
+            } else if entry.special {
+                EntryKind::Special
             } else {
                 EntryKind::File
             },

@@ -199,3 +199,5 @@ scripts/crap-scan.sh
 ## 许可证
 
 MIT
+
+服务接入与独立成员流见[服务接口](docs/service.md)。

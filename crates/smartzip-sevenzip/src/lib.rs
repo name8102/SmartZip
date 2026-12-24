@@ -66,6 +66,8 @@ pub struct Entry {
     pub encrypted: Option<bool>,
     pub link: Option<String>,
     pub hard_link: Option<String>,
+    #[serde(default)]
+    pub special: bool,
     pub unix_mode: Option<u32>,
     /// Windows FILETIME ticks (100 ns since 1601), when supplied by the handler.
     pub modified: Option<u64>,
@@ -686,8 +688,7 @@ impl Session {
             .collect()
     }
     /// Additional member kinds without a regular data stream (PropID.h:
-    /// kpidIsAnti, kpidIsAltStream and kpidCopyLink). Check only when required;
-    /// ordinary directory listings do not need these extra native calls.
+    /// kpidIsAnti, kpidIsAltStream and kpidCopyLink).
     pub fn special_member(&self, index: u32) -> Result<bool, Error> {
         // Native 7z stores POSIX file types in the high word of kpidAttrib
         // with FILE_ATTRIBUTE_UNIX_EXTENSION; kpidPosixAttrib can be absent.
@@ -725,6 +726,7 @@ impl Session {
             encrypted: self.property(index, 15)?.boolean(),
             link: self.property(index, 54)?.text(),
             hard_link: self.property(index, 90)?.text(),
+            special: self.special_member(index)?,
             unix_mode: self.property(index, 53)?.number().map(|n| n as u32),
             modified: self.property(index, 12)?.filetime(),
             method: self.property(index, 22)?.text(),

@@ -49,13 +49,20 @@ impl ConfigForm {
             .map(|field| {
                 let current = smartzip_config::value_at(&values, field.key);
                 let text = match field.kind {
+                    Kind::Extensions => current
+                        .and_then(toml::Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter_map(toml::Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(", "),
                     Kind::Text | Kind::Choice(_) => current
                         .and_then(toml::Value::as_str)
                         .unwrap_or("")
                         .to_owned(),
                     _ => current.map(ToString::to_string).unwrap_or_default(),
                 };
-                let input = matches!(field.kind, Kind::Text | Kind::Number)
+                let input = matches!(field.kind, Kind::Text | Kind::Number | Kind::Extensions)
                     .then(|| cx.new(|cx| InputState::new(window, cx).default_value(text.clone())));
                 let select = if let Kind::Choice(options) = field.kind {
                     let labels: Vec<SharedString> =
@@ -203,7 +210,7 @@ impl ConfigForm {
                 .large()
                 .disabled(self.saving)
                 .into_any_element(),
-                Kind::Text | Kind::Number => Input::new(
+                Kind::Text | Kind::Number | Kind::Extensions => Input::new(
                     draft
                         .input
                         .as_ref()
@@ -352,6 +359,17 @@ fn encode_edit(kind: Kind, value: String) -> Option<String> {
     match kind {
         Kind::Text | Kind::Number if value.trim().is_empty() => None,
         Kind::Text | Kind::Choice(_) => Some(toml::Value::String(value).to_string()),
+        Kind::Extensions => Some(
+            toml::Value::Array(
+                value
+                    .split([',', '，'])
+                    .map(|s| s.trim().trim_start_matches('.'))
+                    .filter(|s| !s.is_empty())
+                    .map(|s| toml::Value::String(s.to_ascii_lowercase()))
+                    .collect(),
+            )
+            .to_string(),
+        ),
         _ => Some(value),
     }
 }

@@ -200,6 +200,7 @@ pub struct Output {
     pub on_conflict: Conflict,
     pub incremental: Incremental,
     pub independent: bool,
+    pub reject_links: bool,
 }
 impl Default for Output {
     fn default() -> Self {
@@ -211,6 +212,7 @@ impl Default for Output {
             on_conflict: Conflict::Rename,
             incremental: Incremental::Size,
             independent: false,
+            reject_links: false,
         }
     }
 }

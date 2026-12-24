@@ -89,7 +89,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             || e.hard_link.is_some()
             || e.unix_mode
                 .is_some_and(|m| !matches!(m & 0o170000, 0 | 0o040000 | 0o100000))
-            || session.special_member(e.index)?
+            || e.special
         {
             return Err("unsupported special member".into());
         }

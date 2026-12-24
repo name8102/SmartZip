@@ -92,6 +92,23 @@ impl Lane<'_, '_> {
         validated_passwords: &[PasswordCandidate],
         context: &Arc<TaskExecutionContext>,
     ) -> Result<(ArchiveResult, Vec<PathBuf>)> {
+        if self
+            .config()
+            .is_some_and(|c| c.extraction.output.reject_links)
+        {
+            if let Some(entry) = listing.entries.iter().find(|e| {
+                !e.native.as_ref().is_some_and(|n| {
+                    matches!(n.kind, EntryKind::File | EntryKind::Directory)
+                        && n.link_target.is_none()
+                        && n.unix_mode
+                            .is_none_or(|m| matches!(m & 0o170000, 0 | 0o040000 | 0o100000))
+                })
+            }) {
+                return Err(SmartZipError::UnsafeArchivePath {
+                    entry: entry.path.display().to_string(),
+                });
+            }
+        }
         let Targets {
             _locks,
             base,

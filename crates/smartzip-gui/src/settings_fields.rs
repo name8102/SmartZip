@@ -5,6 +5,7 @@ pub enum Kind {
     Bool,
     Choice(&'static [(&'static str, &'static str)]),
     Text,
+    Extensions,
     Number,
     List,
     ReadOnly,
@@ -64,6 +65,12 @@ pub const SECTIONS: &[Section] = &[
                 Kind::Number
             ),
             field!(
+                "extraction.recursion.keep_extensions",
+                "保留的归档类型",
+                "递归解压时不再展开这些扩展名，用逗号分隔，例如 cbz, epub。",
+                Kind::Extensions
+            ),
+            field!(
                 "extraction.output.destination",
                 "输出位置",
                 "选择指定目录时，必须同时填写输出目录。",
@@ -116,6 +123,12 @@ pub const SECTIONS: &[Section] = &[
                 "目标文件增量",
                 "按路径和大小跳过，或额外核对归档提供的 CRC。",
                 Kind::Choice(&[("size", "路径与大小"), ("crc", "CRC 校验"), ("off", "关闭")])
+            ),
+            field!(
+                "extraction.output.reject_links",
+                "拒绝链接和特殊成员",
+                "在写入前拒绝包含符号链接、硬链接或特殊文件的归档。",
+                Kind::Bool
             ),
             field!(
                 "extraction.output.independent",

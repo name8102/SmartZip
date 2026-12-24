@@ -291,6 +291,9 @@ pub(super) fn build_extract_json_output(
         "task_id": result.task_id,
         "status": result.status,
         "failed_count": result.failed_count,
+        "category": result.archive_results.iter().find_map(|a| {
+            a.error_category.as_deref().or_else(|| a.member_failures.first().map(|m| m.category.as_str()))
+        }),
         "processed_count": result.processed.len(),
         "skipped_count": result.skipped.len(),
         "enqueued_count": result.enqueued.len(),
