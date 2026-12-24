@@ -93,12 +93,6 @@ fn prepare(original: Cli, request: Request) -> Result<(Cli, Option<clap::ArgMatc
     if original.stateless {
         args.push("--stateless".into());
     }
-    if temporary {
-        args.extend([
-            "--set=passwords.save_success=false".into(),
-            "--set=passwords.record_statistics=false".into(),
-        ]);
-    }
     for (name, value) in [
         ("max-files", rules.max_files),
         ("max-output-bytes", rules.max_output_bytes),
@@ -149,6 +143,14 @@ fn prepare(original: Cli, request: Request) -> Result<(Cli, Option<clap::ArgMatc
         Operation::List => args.push("list".into()),
         Operation::Test => args.push("test".into()),
         Operation::Detect => args.push("detect".into()),
+    }
+    // clap propagates a global repeatable option from only one command
+    // level. Keep all --set patches together below the subcommand.
+    if temporary {
+        args.extend([
+            "--set=passwords.save_success=false".into(),
+            "--set=passwords.record_statistics=false".into(),
+        ]);
     }
     if let Some(encoding) = rules.encoding {
         args.push(format!("--encoding={encoding}"));
@@ -203,6 +205,7 @@ mod tests {
         assert!(resolve(req.clone()).is_err());
         req["members"] = json!([9, 7]);
         req["password"] = json!("  example  ");
+        req["temporary"] = json!(true);
         req["rules"] =
             json!({"recursive":true, "keep_extensions":["cbz"],"max_files":123, "layout":"raw"});
         let (cli, matches) = resolve(req).unwrap();
@@ -211,6 +214,9 @@ mod tests {
         apply_cli_overrides(&cli, &matches.unwrap(), &mut cfg).unwrap();
         assert_eq!(cfg.values.extraction.recursion.keep_extensions, ["cbz"]);
         assert_eq!(cfg.values.limits.max_files, 123);
+        assert!(!cfg.values.passwords.save_success);
+        assert!(!cfg.values.passwords.record_statistics);
+        assert!(cfg.values.extraction.output.reject_links);
         let Command::Extract(x) = cli.command else {
             panic!()
         };
