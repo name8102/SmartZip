@@ -61,11 +61,11 @@ rustPlatform.buildRustPackage {
   # Workspace tests remain available through `nix develop -c cargo test --workspace --locked`.
   doCheck = false;
   postInstall = ''
-    mkdir -p "$out/share/licenses"
-    install -Dm755 ${sevenzip}/lib/smartzip/7z.so "$out/lib/smartzip/7z.so"
-    cp -r ${sevenzip}/share/licenses/7zip "$out/share/licenses/7zip"
+    mkdir -p "$out/share/licenses" "$out/lib/smartzip"
+    ln -s ${sevenzip}/lib/smartzip/7z.so "$out/lib/smartzip/7z.so"
+    ln -s ${sevenzip}/share/licenses/7zip "$out/share/licenses/7zip"
     mkdir -p "$out/share/smartzip"
-    cp ${sevenzip}/share/smartzip/7zip-source.tar.xz "$out/share/smartzip/"
+    ln -s ${sevenzip}/share/smartzip/7zip-source.tar.xz "$out/share/smartzip/"
   ''
   + lib.optionalString withGui ''
     install -Dm644 ${../resources/fonts/OFL.txt} "$out/share/licenses/smartzip/NotoSansCJK-OFL.txt"
@@ -73,6 +73,7 @@ rustPlatform.buildRustPackage {
       "$out/share/applications/org.smartzip.SmartZip.desktop"
   '';
   postFixup = ''
+    wrapProgram "$out/bin/smartzip-stream" --set SMARTZIP_7Z_LIBRARY "${sevenzip}/lib/smartzip/7z.so"
     wrapProgram "$out/bin/smartzip" \
       --set SMARTZIP_7Z_LIBRARY "$out/lib/smartzip/7z.so" \
       --set SMARTZIP_ARCHIVE_WORKER "$out/bin/smartzip-archive-worker"
