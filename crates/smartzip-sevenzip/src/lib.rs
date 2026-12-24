@@ -685,6 +685,20 @@ impl Session {
             })
             .collect()
     }
+    /// Additional member kinds without a regular data stream (PropID.h:
+    /// kpidIsAnti, kpidIsAltStream and kpidCopyLink). Check only when required;
+    /// ordinary directory listings do not need these extra native calls.
+    pub fn special_member(&self, index: u32) -> Result<bool, Error> {
+        // Native 7z stores POSIX file types in the high word of kpidAttrib
+        // with FILE_ATTRIBUTE_UNIX_EXTENSION; kpidPosixAttrib can be absent.
+        let attributes = self.property(index, 9)?.number().unwrap_or(0);
+        Ok(attributes & 0x400 != 0 // FILE_ATTRIBUTE_REPARSE_POINT
+            || (attributes & 0x8000 != 0
+                && !matches!((attributes >> 16) & 0o170000, 0 | 0o040000 | 0o100000))
+            || self.property(index, 21)?.boolean() == Some(true)
+            || self.property(index, 63)?.boolean() == Some(true)
+            || self.property(index, 95)?.text().is_some())
+    }
     pub fn missing_file_results(
         &self,
         successful: &std::collections::HashSet<u32>,

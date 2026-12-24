@@ -67,3 +67,13 @@ nmake /f makefile
 ## 许可证与替换
 
 SmartZip 自身保持 MIT 许可；7-Zip 的 LGPL、BSD 与 unRAR 限制见包内原文。RAR 解码代码不得用于开发 RAR 兼容压缩器。库通过运行时动态加载，可通过 `SMARTZIP_7Z_LIBRARY` 换成 ABI 兼容的重建库；同包提供含上游 makefile 的固定源码和完整许可证，重建不需要 SmartZip 私有材料。
+
+## 向自有写入器提供成员流
+
+[`smartzip-stream`](../crates/smartzip-archive/src/bin/smartzip-stream.rs) 是基于独立 FFI 的只读子进程，不读取配置、密码库或历史。适合由调用方编写目标容器的转换；分卷、密码、递归展开和路径落盘使用完整工作流。传入一个常规归档路径，运行环境提供受信的 `SMARTZIP_7Z_LIBRARY`。同一次打开完成目录和批量读取，源文件的授权、版本复验、成员命名、输出预算和取消（终止子进程）由调用方管理。
+
+1. stdout 首行是 ASCII `SZS1` 紧跟 JSON [Entry](../crates/smartzip-sevenzip/src/lib.rs) 数组和 LF。拒绝链接等特殊成员。只列目录则关闭 stdin 并检查退出状态。
+2. 读取首行后向 stdin 写一行严格递增的成员索引 JSON 数组（LF 结尾，最多 16 MiB）；只选已知长度、未加密的普通文件。一次批量解码，solid 包无需逐成员重开。
+3. stdout 逐成员输出小端 `u32 index`、小端 `u64 size` 和对应长度字节。空文件也有帧头。核对索引、长度、完整覆盖和流结束；**仅在进程成功退出后**才可发布输出。非零退出可能发生在最后一帧之后（例如 CRC 校验失败）。
+
+在开发环境用 `cargo test -p smartzip-archive --test stream -- --include-ignored` 验证；7zz 仅用于生成合成链接样本。
