@@ -31,6 +31,7 @@ pub(super) struct Workspace {
     pub(super) history_detail: Option<library::TaskDetail>,
     pub(super) history_detail_request: Option<String>,
     pub(super) passwords: Vec<PasswordSummary>,
+    pub(super) password_sync: String,
     pub(super) library_busy: bool,
     pub(super) preferences: crate::preferences::Preferences,
     pub(super) preferences_writer: mpsc::Sender<(u64, crate::preferences::Preferences)>,
@@ -47,7 +48,7 @@ pub(super) enum LibraryMessage {
     Drafts(Result<Vec<JobRequest>, String>),
     ConfigSaved(Result<Box<ConfigSnapshot>, String>),
     History(u64, Result<library::Page<library::HistorySummary>, String>),
-    Passwords(u64, Result<library::Page<PasswordSummary>, String>),
+    Passwords(u64, Result<library::PasswordPage, String>),
     TaskDetail(String, Result<library::TaskDetail, String>),
     Mutation(Result<String, String>),
 }
@@ -210,6 +211,7 @@ impl Workspace {
                                         Ok(page) => {
                                             state.passwords = page.rows;
                                             state.password_more = page.has_more;
+                                            state.password_sync = page.sync;
                                         }
                                         Err(e) => state.message = e,
                                     }
@@ -283,6 +285,7 @@ impl Workspace {
             history_detail: None,
             history_detail_request: None,
             passwords: vec![],
+            password_sync: String::new(),
             library_busy: false,
             preferences,
             preferences_writer,

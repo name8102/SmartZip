@@ -111,7 +111,7 @@ impl View {
                 window,
                 "删除密码记录？",
                 Some(&format!(
-                    "将从本地密码库删除 {} 条记录。已有归档和输出不受影响，此操作无法撤销。",
+                    "将删除 {} 条记录。已启用同步时其他设备也会删除此密码。已有归档和输出不受影响，此操作无法撤销。",
                     ids.len()
                 )),
                 &["保留", "删除"],
@@ -149,6 +149,7 @@ impl View {
     pub(super) fn passwords(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.shared.read(cx);
         let rows = state.passwords.clone();
+        let sync = state.password_sync.clone();
         let query = state.password_query.clone();
         let more = state.password_more;
         let busy = state.library_busy;
@@ -176,6 +177,49 @@ impl View {
             .child(
                 div()
                     .flex()
+                    .gap_2()
+                    .items_center()
+                    .flex_wrap()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(sync),
+                    )
+                    .child(
+                        control("refresh-memory")
+                            .label("刷新")
+                            .disabled(loading)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.shared.update(cx, |s, cx| {
+                                    s.reload_passwords();
+                                    cx.notify();
+                                })
+                            })),
+                    ),
+            )
+            .when_some(self.editing_password, |el, id| {
+                el.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .items_center()
+                        .flex_wrap()
+                        .child(format!("编辑 #{id} · 更改密码后不沿用原验证记录"))
+                        .child(
+                            control("cancel-pw-edit")
+                                .label("取消编辑")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.editing_password = None;
+                                    this.input.update(cx, |s, cx| s.set_value("", window, cx));
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
+            .child(
+                div()
+                    .flex()
                     .items_center()
                     .gap_2()
                     .flex_wrap()
@@ -188,15 +232,29 @@ impl View {
                     .child(
                         control("add-password")
                             .primary()
-                            .label("添加密码")
+                            .label(if self.editing_password.is_some() {
+                                "保存修改"
+                            } else {
+                                "添加密码"
+                            })
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 let value = this.input.read(cx).value().to_string();
                                 if value.is_empty() {
                                     return;
                                 }
+                                let editing = this.editing_password.take();
                                 this.shared.update(cx, |s, cx| {
                                     s.background(move || {
+                                        if let Some(id) = editing {
+                                            return LibraryMessage::Mutation(
+                                                library::edit_password(
+                                                    &LibraryOptions::default(),
+                                                    id,
+                                                    &value,
+                                                ),
+                                            );
+                                        }
                                         LibraryMessage::Mutation(
                                             library::add_password(
                                                 &LibraryOptions::default(),
@@ -371,12 +429,12 @@ impl View {
                     .children(rows.into_iter().map(|row| {
                         let id = row.id;
                         let selected = self.password_selection.contains(&id);
-                        let value = self
+                        let shown = self
                             .revealed_password
                             .as_ref()
                             .filter(|(shown, _)| *shown == id)
-                            .map(|(_, v)| v.clone())
-                            .unwrap_or_else(|| row.masked.into());
+                            .map(|(_, v)| v.clone());
+                        let value = shown.clone().unwrap_or_else(|| row.masked.into());
                         div()
                             .flex()
                             .items_center()
@@ -443,11 +501,35 @@ impl View {
                                             .text_color(cx.theme().muted_foreground)
                                             .text_ellipsis()
                                             .child(format!(
-                                                "#{} · {} · 成功 {}",
-                                                id, row.source, row.success_count
+                                                "#{} · {} · 成功 {} · 关联 {} 个归档",
+                                                id, row.source, row.success_count, row.archives
                                             )),
                                     ),
                             )
+                            .when_some(shown, |el, value| {
+                                let copy = value.clone();
+                                el.child(
+                                    control(("copy-password", id as u64))
+                                        .label("复制")
+                                        .on_click(move |_, _, cx| {
+                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+                                                copy.clone(),
+                                            ))
+                                        }),
+                                )
+                                .child(
+                                    control(("edit-password", id as u64))
+                                        .label("编辑")
+                                        .disabled(busy)
+                                        .on_click(cx.listener(move |this, _, window, cx| {
+                                            this.editing_password = Some(id);
+                                            this.input.update(cx, |input, cx| {
+                                                input.set_value(value.clone(), window, cx)
+                                            });
+                                            cx.notify();
+                                        })),
+                                )
+                            })
                             .child(
                                 control(("pw-reveal", id as u64))
                                     .tooltip(format!(

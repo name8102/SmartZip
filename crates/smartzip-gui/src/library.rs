@@ -51,6 +51,7 @@ pub struct PasswordSummary {
     pub disabled: bool,
     pub success_count: i64,
     pub last_success_at: Option<String>,
+    pub archives: i64,
 }
 
 fn config_selection(options: &LibraryOptions) -> Result<(Option<PathBuf>, PathBuf)> {
@@ -160,6 +161,13 @@ pub fn add_password(
             pinned,
         })
         .map_err(|_| "无法保存密码".into())
+}
+
+pub fn edit_password(options: &LibraryOptions, id: i64, value: &str) -> Result<String> {
+    let db = database(options, true)?;
+    smartzip_db::library::edit(db.connection(), id, value, None)
+        .map_err(|_| "无法更新密码，请检查密码是否已存在，或刷新后重试".to_owned())?;
+    Ok("已保存修改".into())
 }
 
 pub fn import_passwords(options: &LibraryOptions, path: &Path, source: &str) -> Result<u64> {

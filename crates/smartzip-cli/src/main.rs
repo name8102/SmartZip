@@ -1,4 +1,6 @@
+mod bridge;
 mod render;
+mod service;
 use render::*;
 mod commands;
 use commands::*;
@@ -182,6 +184,16 @@ enum Command {
         json: bool,
     },
 
+    /// Non-interactive archive request on stdin.
+    Service,
+    /// Manage passwords and archive memory using one JSON request on stdin.
+    Library,
+    /// Exchange incremental archive memory with a local FileFlux adapter.
+    SyncBridge {
+        #[arg(value_enum)]
+        role: bridge::Role,
+    },
+
     /// Manage password database.
     #[command(subcommand, visible_alias = "pw")]
     Password(PasswordCmd),
@@ -197,6 +209,7 @@ enum Command {
 impl Command {
     fn json_output(&self) -> bool {
         match self {
+            Self::Service => true,
             Self::Doctor { json } | Self::EncodingPreview { json, .. } => *json,
             Self::Detect(request) => request.json,
             Self::List(request) => request.json,
@@ -397,6 +410,7 @@ impl From<SingleRootNameArg> for smartzip_engine::layout::SingleRootNamePolicy {
 async fn main() -> std::process::ExitCode {
     let matches = Cli::command().get_matches();
     let cli = Cli::from_arg_matches(&matches).expect("clap validated arguments");
+    let library = matches!(cli.command, Command::Library);
     let json = cli.command.json_output();
     if let Err(error) = run(cli, &matches).await {
         if let Some(exit) = error.downcast_ref::<CommandExit>() {
@@ -407,10 +421,15 @@ async fn main() -> std::process::ExitCode {
             Some(smartzip_core::SmartZipError::Cancelled)
         );
         let code = if cancelled { 130 } else { 1 };
-        if json {
+        if library {
             println!(
                 "{}",
-                serde_json::json!({"schema_version": 1, "status": if cancelled { "cancelled" } else { "failed" }, "exit_code": code, "error": error.to_string()})
+                serde_json::json!({"ok":false,"error":error.to_string()})
+            );
+        } else if json {
+            println!(
+                "{}",
+                serde_json::json!({"schema_version": 1, "status": if cancelled { "cancelled" } else { "failed" }, "exit_code": code, "error": error.to_string(),"category":error.downcast_ref::<smartzip_core::SmartZipError>().map(|e|e.category())})
             );
         } else {
             eprintln!("error: {error}");
@@ -421,6 +440,8 @@ async fn main() -> std::process::ExitCode {
 }
 
 async fn run(cli: Cli, matches: &clap::ArgMatches) -> Result<(), Box<dyn std::error::Error>> {
+    let (cli, service_matches) = service::resolve(cli)?;
+    let matches = service_matches.as_ref().unwrap_or(matches);
     let (selected, default_path) = config_selection(&cli)?;
     if let Command::Config(command) = &cli.command {
         return config_command(command, selected.as_deref(), &default_path);
@@ -468,6 +489,16 @@ async fn run(cli: Cli, matches: &clap::ArgMatches) -> Result<(), Box<dyn std::er
         }
     }
     match cli.command {
+        Command::Library | Command::SyncBridge { .. } => {
+            if !policy.writes_state() {
+                return Err("management command requires writable state".into());
+            }
+            let db = open_state_db(db_path, policy.values().state.mode)?;
+            return match cli.command {
+                Command::SyncBridge { role } => bridge::run(db, role),
+                _ => bridge::library(&db),
+            };
+        }
         Command::Password(command) => {
             let db = open_state_db(db_path, policy.values().state.mode)?;
             return password(&db, command);
@@ -602,7 +633,12 @@ async fn run(cli: Cli, matches: &clap::ArgMatches) -> Result<(), Box<dyn std::er
             )
             .await
         }
-        Command::Config(_) | Command::Password(_) | Command::History { .. } => {
+        Command::Service
+        | Command::SyncBridge { .. }
+        | Command::Library
+        | Command::Config(_)
+        | Command::Password(_)
+        | Command::History { .. } => {
             unreachable!("handled before creating backends")
         }
     };

@@ -58,8 +58,13 @@ impl View {
                         .map_or_else(|| "未知".into(), |p| p.display().to_string())
                 ),
             ),
-            InteractionRequest::Password { path, .. } => {
-                ("需要归档密码", 0, path.display().to_string())
+            InteractionRequest::Password { path, remember, .. } => {
+                let note = if *remember {
+                    "输入的密码将加入密码库"
+                } else {
+                    "本次输入不加入密码库"
+                };
+                ("需要归档密码", 0, format!("{}\n{note}", path.display()))
             }
             InteractionRequest::Output { path, output, .. } => (
                 "输出位置已存在",

@@ -47,7 +47,7 @@ impl<'a> PasswordRepository<'a> {
         )?)
     }
 
-    /// Import nonempty trimmed UTF-8 lines atomically, counting duplicates as input rows.
+    /// Import nonempty UTF-8 lines without trimming significant whitespace atomically, counting duplicates as input rows.
     pub fn import_lines(&self, reader: impl std::io::BufRead, source: &str) -> Result<u64> {
         let tx = self.conn.unchecked_transaction()?;
         let mut count = 0;
@@ -55,7 +55,7 @@ impl<'a> PasswordRepository<'a> {
             let mut statement = tx.prepare(UPSERT_PASSWORD)?;
             for line in reader.lines() {
                 let line = line?;
-                let value = line.trim();
+                let value = line.as_str();
                 if !value.is_empty() {
                     statement.execute(params![value, source, false])?;
                     count += 1;
@@ -186,6 +186,7 @@ mod tests {
             3
         );
         let kept = repo.get_by_id(id).unwrap().unwrap();
+        assert!(repo.get_by_value(" kept ").unwrap().is_some());
         assert!(kept.pinned && !kept.disabled);
         assert_eq!(kept.success_count, 1);
         assert_eq!(kept.source, "import");

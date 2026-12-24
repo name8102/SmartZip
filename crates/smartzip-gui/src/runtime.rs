@@ -50,6 +50,7 @@ pub enum InteractionRequest {
     },
     Password {
         path: PathBuf,
+        remember: bool,
         respond: oneshot::Sender<Option<String>>,
     },
     Output {
@@ -316,6 +317,7 @@ pub fn spawn_job_at(request: JobRequest, queue_position: i64) -> Result<JobHandl
 
 #[derive(Clone)]
 struct Prompter {
+    remember_at: Option<PathBuf>,
     mailbox: Mailbox,
     cancellation: CancellationToken,
     gate: Arc<tokio::sync::Mutex<()>>,
@@ -334,8 +336,33 @@ impl InteractivePasswordPrompter for Prompter {
             .push(JobMessage::Prompt(InteractionRequest::Password {
                 path: path.into(),
                 respond,
+                remember: self.remember_at.is_some(),
             }));
-        self.receive(receiver, None).await
+        let value = self.receive(receiver, None).await?;
+        if let Some(db_path) = self
+            .remember_at
+            .as_ref()
+            .filter(|_| !value.is_empty())
+            .cloned()
+        {
+            let candidate = value.clone();
+            // Archive success is recorded separately, only after verification.
+            // A busy/unavailable library must not prevent a manual attempt.
+            let _ = tokio::task::spawn_blocking(move || -> smartzip_db::Result<()> {
+                let db = smartzip_db::SmartZipDb::open(db_path)?;
+                let repo = smartzip_db::password::PasswordRepository::new(db.connection());
+                if repo.get_by_value(&candidate)?.is_none() {
+                    repo.upsert(smartzip_db::password::NewPassword {
+                        value: &candidate,
+                        source: "manual",
+                        pinned: false,
+                    })?;
+                }
+                Ok(())
+            })
+            .await;
+        }
+        Some(value)
     }
 }
 #[async_trait]
@@ -529,6 +556,11 @@ async fn run_job_inner(
         .with_source_recycling(request.settings.delete_source)
         .with_run_policy(policy.clone());
     let prompts = Prompter {
+        remember_at: db
+            .as_ref()
+            .filter(|_| policy.writes_state() && c.passwords.save_success)
+            .and_then(smartzip_db::SmartZipDb::db_path)
+            .map(Path::to_owned),
         mailbox: mailbox.clone(),
         cancellation: cancellation.clone(),
         gate: Arc::new(tokio::sync::Mutex::new(())),
@@ -733,6 +765,7 @@ mod tests {
         let (respond, _reply) = oneshot::channel();
         mailbox.push(JobMessage::Prompt(InteractionRequest::Password {
             path: "input.zip".into(),
+            remember: false,
             respond,
         }));
         for _ in 0..10_000 {
@@ -749,8 +782,45 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn entered_candidate_is_available_before_it_is_verified() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("test.db");
+        let prompts = Prompter {
+            remember_at: Some(path.clone()),
+            mailbox: Mailbox::default(),
+            cancellation: CancellationToken::new(),
+            gate: Arc::new(tokio::sync::Mutex::new(())),
+        };
+        let pending = InteractivePasswordPrompter::prompt(&prompts, Path::new("fixture.zip"));
+        tokio::pin!(pending);
+        tokio::select! {
+            _=&mut pending=>panic!("prompt unexpectedly resolved"),
+            _=tokio::task::yield_now()=>{}
+        }
+        let JobMessage::Prompt(InteractionRequest::Password {
+            respond,
+            remember: true,
+            ..
+        }) = prompts.mailbox.drain().remove(0)
+        else {
+            panic!("missing prompt")
+        };
+        respond.send(Some(" first candidate ".into())).unwrap();
+        assert_eq!(pending.await.as_deref(), Some(" first candidate "));
+        let db = smartzip_db::SmartZipDb::open(path).unwrap();
+        let repo = smartzip_db::password::PasswordRepository::new(db.connection());
+        assert_eq!(
+            repo.get_by_value(" first candidate ")
+                .unwrap()
+                .unwrap()
+                .success_count,
+            0
+        );
+    }
+    #[tokio::test]
     async fn cancellation_releases_unanswered_password_prompt() {
         let prompts = Prompter {
+            remember_at: None,
             mailbox: Mailbox::default(),
             cancellation: CancellationToken::new(),
             gate: Arc::new(tokio::sync::Mutex::new(())),
@@ -777,6 +847,7 @@ mod tests {
     async fn cloned_prompters_serialize_prompts_and_share_cancellation() {
         let mailbox = Mailbox::default();
         let prompts = Prompter {
+            remember_at: None,
             mailbox: mailbox.clone(),
             cancellation: CancellationToken::new(),
             gate: Arc::new(tokio::sync::Mutex::new(())),

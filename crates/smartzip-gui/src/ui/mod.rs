@@ -69,6 +69,7 @@ pub struct View {
     input: Entity<InputState>,
     revealed_password: Option<(i64, String)>,
     password_reveal_request: Option<i64>,
+    editing_password: Option<i64>,
     password_reveal_generation: u64,
     task_password: Entity<InputState>,
     task_password_target: Option<u64>,
@@ -397,7 +398,7 @@ impl View {
         let history_search =
             cx.new(|cx| InputState::new(window, cx).placeholder("搜索归档路径、输出或日期…"));
         let password_search =
-            cx.new(|cx| InputState::new(window, cx).placeholder("搜索来源或密码编号…"));
+            cx.new(|cx| InputState::new(window, cx).placeholder("搜索密码、来源或编号…"));
         let archive_search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索当前目录…"));
         let archive_changed = cx.observe(&archive_search, |_, _, cx| cx.notify());
         let cleanup_limit = cx.new(|cx| InputState::new(window, cx).default_value("128"));
@@ -424,6 +425,7 @@ impl View {
             }),
             revealed_password: None,
             password_reveal_request: None,
+            editing_password: None,
             password_reveal_generation: 0,
             task_password: cx.new(|cx| {
                 InputState::new(window, cx)

@@ -1,4 +1,4 @@
-//! Bounded, parameterized GUI queries. Searches never read plaintext passwords.
+//! Bounded, parameterized GUI queries. The database can match a password by substring, but returns only masked rows.
 use super::*;
 
 #[derive(Clone, Debug, Default)]
@@ -62,12 +62,37 @@ pub fn history_page(options: &LibraryOptions, query: &Query) -> Result<Page<Hist
     Ok(Page { rows, has_more })
 }
 
-pub fn password_page(options: &LibraryOptions, query: &Query) -> Result<Page<PasswordSummary>> {
+#[derive(Debug)]
+pub struct PasswordPage {
+    pub rows: Vec<PasswordSummary>,
+    pub has_more: bool,
+    pub sync: String,
+}
+fn sync_summary(db: &SmartZipDb) -> Result<String> {
+    let status = smartzip_db::library::status(db.connection())
+        .map_err(|_| "无法读取同步状态".to_string())?;
+    if status["role"].is_null() {
+        return Ok("本机密码库 · 未配置 FileFlux 同步".into());
+    }
+    let state = if status["online"] == true {
+        "同步正常"
+    } else {
+        "等待 FileFlux 连接"
+    };
+    let time = status["last_sync_at"]
+        .as_str()
+        .map(|s| format!(" · 最近同步 {s} UTC"))
+        .unwrap_or_default();
+    Ok(format!("{state} · {} 项待发送{time}", status["pending"]))
+}
+
+pub fn password_page(options: &LibraryOptions, query: &Query) -> Result<PasswordPage> {
     let db = database(options, false)?;
     let mut statement = db.connection().prepare(
-        "SELECT id,source,pinned,disabled,success_count,last_success_at FROM passwords
+        "SELECT id,source,pinned,disabled,success_count,last_success_at,
+            (SELECT count(*) FROM archive_passwords WHERE password_id=passwords.id) FROM passwords
          WHERE (?1='' OR (?1='enabled' AND disabled=0) OR (?1='disabled' AND disabled=1) OR (?1='pinned' AND pinned=1))
-         AND (?2='' OR instr(lower(source),lower(?2))>0 OR CAST(id AS TEXT)=?2)
+         AND (?2='' OR instr(lower(value),lower(?2))>0 OR instr(lower(source),lower(?2))>0 OR CAST(id AS TEXT)=?2)
          ORDER BY pinned DESC,success_count DESC,COALESCE(last_success_at,'') DESC,id ASC LIMIT ?3 OFFSET ?4"
     ).map_err(|_| "无法读取密码库".to_owned())?;
     let mut rows = statement
@@ -87,6 +112,7 @@ pub fn password_page(options: &LibraryOptions, query: &Query) -> Result<Page<Pas
                     disabled: row.get(3)?,
                     success_count: row.get(4)?,
                     last_success_at: row.get(5)?,
+                    archives: row.get(6)?,
                 })
             },
         )
@@ -95,7 +121,11 @@ pub fn password_page(options: &LibraryOptions, query: &Query) -> Result<Page<Pas
         .map_err(|_| "无法读取密码库".to_owned())?;
     let has_more = rows.len() > PAGE_SIZE;
     rows.truncate(PAGE_SIZE);
-    Ok(Page { rows, has_more })
+    Ok(PasswordPage {
+        rows,
+        has_more,
+        sync: sync_summary(&db)?,
+    })
 }
 
 #[derive(Clone, Copy)]
@@ -196,6 +226,16 @@ mod tests {
         )
         .unwrap();
         assert_eq!(found.rows.len(), 1);
+        let by_value = password_page(
+            &options,
+            &Query {
+                text: "secret-60".into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(by_value.rows[0].id, found.rows[0].id);
+        assert!(by_value.sync.contains("本机密码库"));
         assert!(!format!("{found:?}").contains("secret-60"));
         change_passwords(&options, &[found.rows[0].id], PasswordAction::Enable(false)).unwrap();
         let disabled = password_page(
