@@ -7,6 +7,7 @@ let
       xz
       bzip2
       zlib
+      zstd
     ]
     ++ lib.optionals stdenv.hostPlatform.isLinux [
       fontconfig
