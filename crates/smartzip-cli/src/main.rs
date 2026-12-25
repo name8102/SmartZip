@@ -608,9 +608,10 @@ async fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<(), Box<dyn std
         resolved.apply_preset(name, smartzip_config::PresetAction::Extract)?;
     }
     apply_cli_overrides(&cli, matches, &mut resolved)?;
-    pipes::configure(&cli, &mut resolved)?;
     if service_matches.is_some() {
         service::configure(&mut resolved.values.backends)?;
+    } else {
+        pipes::configure(&cli, &mut resolved)?;
     }
     let mut policy = smartzip_engine::CompiledRunPolicy::compile(resolved)?;
     if selected_only {
@@ -703,7 +704,13 @@ async fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<(), Box<dyn std
         verbose_routing,
     )?;
 
-    let _spool = pipes::prepare(&mut cli.command, cancellation.clone()).await?;
+    // Service stdin has already supplied the complete request. Its password
+    // candidates are values, not CLI placeholders for additional input lines.
+    let _spool = if service_matches.is_some() {
+        None
+    } else {
+        pipes::prepare(&mut cli.command, cancellation.clone()).await?
+    };
     let result = match cli.command {
         Command::Doctor { json } => {
             let db_path = if let Some(path) = db_path {

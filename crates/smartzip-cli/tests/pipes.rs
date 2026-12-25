@@ -312,3 +312,36 @@ fn cancellation_while_upstream_idle_removes_the_spool() {
     assert!(output.stdout.is_empty());
     assert_eq!(d.read_dir().unwrap().count(), 0);
 }
+
+#[test]
+#[ignore = "native 7-Zip and archive worker"]
+fn service_uses_the_password_in_its_one_request() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let secret = "  synthetic service credential  ";
+    fs::write(dir.join("data"), b"hello").unwrap();
+    run(
+        &dir,
+        &["a", "data", "-o", "archive.zip", "--password-stdin"],
+        secret.as_bytes(),
+        0,
+    );
+    let mut request = smartzip_sdk::Request::selected(
+        smartzip_sdk::Operation::Extract,
+        vec![dir.join("archive.zip")],
+    );
+    request.output = Some(dir.join("result"));
+    request.password = Some(secret.to_owned());
+    request.temporary = true;
+    let output = run(
+        &dir,
+        &["--stateless", "service"],
+        &request.encode().unwrap(),
+        0,
+    );
+    for bytes in [&output.stdout, &output.stderr] {
+        assert!(!bytes.windows(secret.len()).any(|s| s == secret.as_bytes()));
+    }
+    let report: smartzip_sdk::Report = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report.status, "completed");
+}
