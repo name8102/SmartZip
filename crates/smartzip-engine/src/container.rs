@@ -54,7 +54,7 @@ pub fn classify_zip_path(path: &Path) -> Option<BusinessContainerKind> {
 
     for index in 0..archive.len() {
         let entry = archive.by_index(index).ok()?;
-        let name = entry.name().to_string();
+        let name = entry.name().ok()?.into_owned();
         let lower = name.to_ascii_lowercase();
         has_archive_entries |= matches!(
             Path::new(&lower)

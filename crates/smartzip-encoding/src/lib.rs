@@ -3,7 +3,7 @@
 //! Feeds raw bytes to `chardetng` and validates/cross-checks with the CJK
 //! encodings that SmartZip specifically targets.
 
-use chardetng::EncodingDetector;
+use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::Encoding;
 use serde::{Deserialize, Serialize};
 use std::str;
@@ -40,7 +40,7 @@ pub struct ArchiveEncodingDetector {
 impl Default for ArchiveEncodingDetector {
     fn default() -> Self {
         Self {
-            detector: EncodingDetector::new(),
+            detector: EncodingDetector::new(Iso2022JpDetection::Allow),
         }
     }
 }
@@ -75,14 +75,14 @@ impl ArchiveEncodingDetector {
         // Feed bytes to chardetng
         self.detector.feed(bytes, false);
         self.detector.feed(&[], true); // flush
-        let (encoding, _reliable) = self.detector.guess_assess(None, true);
+        let encoding = self.detector.guess(None, Utf8Detection::Allow);
 
         let primary = primary_candidate(encoding, 0.7, bytes);
         let alternatives = cross_check_candidates(bytes, &primary);
         let best = primary.clone();
 
         // Reset detector for next call
-        self.detector = EncodingDetector::new();
+        self.detector = EncodingDetector::new(Iso2022JpDetection::Allow);
 
         EncodingDetectionResult {
             selected: best.name.clone(),

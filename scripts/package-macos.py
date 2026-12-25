@@ -69,9 +69,10 @@ def package(binary, output, sign=True, worker=None, library=None):
         executable.parent.mkdir(parents=True)
         shutil.copy2(binary, executable)
         executable.chmod(0o755)
-        copy_runtime(binary, executable.parent, worker, library, platform='darwin')
-        licenses = staging / "Contents/Resources/licenses"
-        licenses.mkdir(parents=True)
+        # macOS treats files in Contents/MacOS as nested code during signing.
+        resources = staging / "Contents/Resources"
+        copy_runtime(binary, executable.parent, worker, library, platform='darwin', resources=resources)
+        licenses = resources / "licenses"
         shutil.copy2(ROOT / "resources/fonts/OFL.txt", licenses / "NotoSansCJK-OFL.txt")
         with (staging / "Contents/Info.plist").open("wb") as target:
             plistlib.dump(info_plist(), target)

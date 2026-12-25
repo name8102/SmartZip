@@ -120,7 +120,7 @@ mod mac {
             let path = probe.path().join(format!("archive.{}", format.extension));
             std::fs::write(&path, [])?;
             // NSWorkspace resolves type from the harmless temporary file URL.
-            let application = unsafe {
+            let application = {
                 let url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
                 NSWorkspace::sharedWorkspace()
                     .URLForApplicationToOpenURL(&url)
@@ -163,16 +163,14 @@ mod mac {
             done(result);
         });
         // The OS owns a copy of the completion block and presents consent if needed.
-        unsafe {
-            let app_url = NSURL::fileURLWithPath(&NSString::from_str(&bundle.to_string_lossy()));
-            let type_url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
-            NSWorkspace::sharedWorkspace()
-                .setDefaultApplicationAtURL_toOpenContentTypeOfFileAtURL_completionHandler(
-                    &app_url,
-                    &type_url,
-                    Some(&handler),
-                );
-        }
+        let app_url = NSURL::fileURLWithPath(&NSString::from_str(&bundle.to_string_lossy()));
+        let type_url = NSURL::fileURLWithPath(&NSString::from_str(&path.to_string_lossy()));
+        NSWorkspace::sharedWorkspace()
+            .setDefaultApplicationAtURL_toOpenContentTypeOfFileAtURL_completionHandler(
+                &app_url,
+                &type_url,
+                Some(&handler),
+            );
         Ok(())
     }
 }

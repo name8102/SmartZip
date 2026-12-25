@@ -188,11 +188,7 @@ pub(super) fn apply_cli_overrides(
         let (key, value) = assignment
             .split_once('=')
             .ok_or("--set requires KEY=TOML_VALUE")?;
-        let parsed: toml::Value = format!("value = {value}").parse()?;
-        if parsed.as_table().is_none_or(|t| t.len() != 1) {
-            return Err("--set requires one TOML literal".into());
-        }
-        patches.push((key.trim().into(), parsed["value"].clone()));
+        patches.push((key.trim().into(), value.trim().parse::<toml::Value>()?));
     }
     resolved.apply(&patches)?;
     if resolved.values.passwords.mode == smartzip_config::PasswordMode::Off

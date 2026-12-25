@@ -662,9 +662,18 @@ fn worker_path() -> Option<PathBuf> {
     } else {
         "smartzip-archive-worker"
     };
-    [dir.join(name), dir.join("..").join(name)]
-        .into_iter()
-        .find(|p| p.is_file())
+    let sibling = dir.join(name);
+    if sibling.is_file() {
+        return Some(sibling);
+    }
+    // Cargo runs test binaries in <profile>/build/<crate>/<hash>/out.
+    // Never look for an executable in arbitrary ancestors of an installed app.
+    let build = dir.ancestors().nth(3)?;
+    if !dir.ends_with("out") || !build.ends_with("build") {
+        return None;
+    }
+    let worker = build.parent()?.join(name);
+    worker.is_file().then_some(worker)
 }
 async fn read_frame<'a>(
     stream: &mut (impl tokio::io::AsyncRead + Unpin),

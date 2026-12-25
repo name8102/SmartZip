@@ -82,8 +82,7 @@ impl ResolvedConfig {
         let path = path.map(|p| std::path::absolute(p)).transpose()?;
         if let Some(path) = &path {
             let raw = std::fs::read_to_string(path)?;
-            let mut patch = raw
-                .parse::<toml::Value>()
+            let mut patch = toml::from_str::<toml::Value>(&raw)
                 .map_err(|e| invalid(format!("{}: {e}", path.display())))?;
             // Resolve file paths before CLI patches. Bare backend names stay PATH lookups.
             for key in ["state.database", "extraction.output.directory"] {

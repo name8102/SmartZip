@@ -54,9 +54,11 @@ class InstallDesktopTests(unittest.TestCase):
             for binary in binaries.values():
                 binary.write_text('binary')
             from test_package_native_runtime import fixture_runtime
-            fixture_runtime(root)
+            library = fixture_runtime(root)
             destination = root / 'User Apps/SmartZip'
-            with patch.dict(installer.os.environ, {'XDG_DATA_HOME': str(root / 'data')}), \
+            with patch.object(installer.sys, 'platform', 'linux'), \
+                    patch.dict(installer.os.environ, {'XDG_DATA_HOME': str(root / 'data'),
+                                                      'SMARTZIP_7Z_LIBRARY': str(library)}), \
                     patch.object(installer.subprocess, 'check_output', return_value='smartzip 0.1.0\n'):
                 bundle = installer.install_linux(binaries, destination)
                 binaries['smartzip-gui'].write_text('updated')

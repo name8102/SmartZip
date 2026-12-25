@@ -256,18 +256,26 @@ fn open_view(shared: Entity<Workspace>, quick: bool, cx: &mut App) {
     cx.defer(move |cx| open_view_now(shared, quick, cx));
 }
 fn open_view_now(shared: Entity<Workspace>, quick: bool, cx: &mut App) {
-    if let Some(handle) = shared.read(cx).window {
-        if handle
+    // GPUI opens windows asynchronously. Launches arriving before the handle
+    // resolves still enqueue every archive, but only the last mode wins.
+    let reuse = match shared.read(cx).window {
+        DesktopWindow::Closed => false,
+        DesktopWindow::Opening => true,
+        DesktopWindow::Open(handle) => handle
             .update(cx, |_, window, _| window.activate_window())
-            .is_ok()
-        {
-            shared.update(cx, |state, cx| {
-                state.requested_mode = Some(quick);
-                cx.notify();
-            });
-            return;
-        }
+            .is_ok(),
+    };
+    if reuse {
+        shared.update(cx, |state, cx| {
+            state.requested_mode = Some(quick);
+            cx.notify();
+        });
+        return;
     }
+    shared.update(cx, |state, _| {
+        state.window = DesktopWindow::Opening;
+        state.requested_mode = None;
+    });
     let mut bounds = Bounds::centered(
         None,
         size(
@@ -294,8 +302,6 @@ fn open_view_now(shared: Entity<Workspace>, quick: bool, cx: &mut App) {
             bounds = candidate;
         }
     }
-    // Creation is synchronous inside the deferred callback. Consecutive launch requests
-    // therefore see the same handle instead of racing to create separate windows.
     let shared_for_window = shared.clone();
     let result = cx.open_window(
         WindowOptions {
@@ -317,20 +323,23 @@ fn open_view_now(shared: Entity<Workspace>, quick: bool, cx: &mut App) {
             cx.new(|cx| Root::new(view, window, cx))
         },
     );
-    match result {
-        Ok(handle) => {
+    cx.spawn(async move |cx| {
+        let result = result.await;
+        cx.update(|cx| {
             shared.update(cx, |state, cx| {
-                state.window = Some(handle);
+                state.window = match result {
+                    Ok(handle) => DesktopWindow::Open(handle),
+                    Err(error) => {
+                        state.message = format!("无法打开窗口：{error}");
+                        eprintln!("{}", state.message);
+                        DesktopWindow::Closed
+                    }
+                };
                 cx.notify();
             });
-        }
-        Err(error) => {
-            shared.update(cx, |state, cx| {
-                state.message = format!("无法打开窗口：{error}");
-                cx.notify();
-            });
-        }
-    }
+        });
+    })
+    .detach();
 }
 impl View {
     fn switch_mode(&mut self, quick: bool, window: &mut Window, cx: &mut Context<Self>) {

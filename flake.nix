@@ -40,10 +40,9 @@
               ];
             overlays = [ rust-overlay.overlays.default ];
           };
-          rustToolchain = pkgs.rust-bin.stable."1.98.1".minimal.override {
-            extensions = [
-              "clippy"
-              "rustfmt"
+          toolchain = (builtins.fromTOML (builtins.readFile ./rust-toolchain.toml)).toolchain;
+          rustToolchain = pkgs.rust-bin.stable.${toolchain.channel}.minimal.override {
+            extensions = toolchain.components ++ [
               "rust-src"
               "rust-analyzer"
             ];

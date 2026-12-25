@@ -29,7 +29,6 @@ jobs:
         run: brew install sevenzip xz pkg-config ripgrep
       - name: Toolchain
         run: |
-          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
           rustup show active-toolchain
           rustc --version --verbose
           command -v 7z || command -v 7zz

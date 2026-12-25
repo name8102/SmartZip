@@ -31,7 +31,7 @@ def runtime_files(binary, worker=None, library=None, platform=None):
     return worker, library, licenses, source
 
 
-def copy_runtime(binary, destination, worker=None, library=None, platform=None):
+def copy_runtime(binary, destination, worker=None, library=None, platform=None, *, resources=None):
     platform = platform or sys.platform
     worker, library, licenses, source = runtime_files(binary, worker, library, platform)
     destination = Path(destination)
@@ -42,6 +42,8 @@ def copy_runtime(binary, destination, worker=None, library=None, platform=None):
     libraries = destination / 'lib'
     libraries.mkdir(exist_ok=True)
     shutil.copy2(library, libraries / LIBRARY_NAMES[platform])
-    shutil.copy2(source, libraries / '7zip-source.tar.xz')
-    shutil.copytree(licenses, libraries / 'licenses/7zip', dirs_exist_ok=True)
+    resources = Path(resources) if resources is not None else libraries
+    resources.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(source, resources / '7zip-source.tar.xz')
+    shutil.copytree(licenses, resources / 'licenses/7zip', dirs_exist_ok=True)
     return worker, library

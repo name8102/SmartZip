@@ -1,6 +1,13 @@
 //! Application lifetime, worker messages and persisted workspace data.
 use super::*;
 
+#[derive(Clone, Copy)]
+pub(super) enum DesktopWindow {
+    Closed,
+    Opening,
+    Open(WindowHandle<Root>),
+}
+
 pub(super) struct Workspace {
     pub(super) queue: Queue,
     pub(super) queue_store: crate::queue_store::QueueStore,
@@ -13,7 +20,7 @@ pub(super) struct Workspace {
     pub(super) config_revision: u64,
     pub(super) settings: TaskSettings,
     pub(super) message: String,
-    pub(super) window: Option<WindowHandle<Root>>,
+    pub(super) window: DesktopWindow,
     pub(super) requested_mode: Option<bool>,
     pub(super) quitting: bool,
     pub(super) exit_allow_queue_loss: bool,
@@ -267,7 +274,7 @@ impl Workspace {
             config_revision: 0,
             settings: TaskSettings::default(),
             message: "正在读取配置…".into(),
-            window: None,
+            window: DesktopWindow::Closed,
             requested_mode: None,
             quitting: false,
             exit_allow_queue_loss: false,

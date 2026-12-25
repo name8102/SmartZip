@@ -41,7 +41,7 @@ lib/
     source.json
 ```
 
-打包脚本只复制现有产物，缺 worker、库、源码包或许可证时直接报错，不自动联网。指定外部库时，其同目录需有上述 `7zip-source.tar.xz` 和 `licenses/7zip/`；Nix 固定库的 `share/` 布局也可直接使用。macOS 将动态库、worker 和应用依次做本地 ad-hoc 签名；发行签名、公证由发布环境负责。
+打包脚本只复制现有产物，缺 worker、库、源码包或许可证时直接报错，不自动联网。指定外部库时，其同目录需有上述 `7zip-source.tar.xz` 和 `licenses/7zip/`；Nix 固定库的 `share/` 布局也可直接使用。macOS 应用包把源码包和许可证放在 `Contents/Resources/`，避免签名器把它们当作嵌套代码；将动态库、worker 和应用依次做本地 ad-hoc 签名；发行签名、公证由发布环境负责。
 
 ```sh
 python3 scripts/package_cli_beta.py target/release/smartzip x86_64-unknown-linux-gnu dist

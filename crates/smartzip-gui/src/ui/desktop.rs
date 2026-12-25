@@ -20,26 +20,22 @@ gpui::actions!(
 );
 
 pub(super) fn install_actions(cx: &mut App) {
-    let modifier = if cfg!(target_os = "macos") {
-        "cmd"
-    } else {
-        "ctrl"
+    let context = std::rc::Rc::new(gpui::KeyBindingContextPredicate::parse("SmartZip").unwrap());
+    let bind = |keys: &str, action: Box<dyn gpui::Action>| {
+        KeyBinding::load(keys, action, Some(context.clone()), false, None, cx)
+            .expect("valid SmartZip shortcut")
     };
     cx.bind_keys([
-        KeyBinding::new(&format!("{modifier}-o"), OpenArchive, Some("SmartZip")),
-        KeyBinding::new(&format!("{modifier}-shift-o"), AddExtract, Some("SmartZip")),
-        KeyBinding::new(&format!("{modifier}-,"), ShowSettings, Some("SmartZip")),
-        KeyBinding::new(&format!("{modifier}-f"), Search, Some("SmartZip")),
-        KeyBinding::new(&format!("{modifier}-1"), ShowTasks, Some("SmartZip")),
-        KeyBinding::new(&format!("{modifier}-2"), ShowHistory, Some("SmartZip")),
-        KeyBinding::new(
-            &format!("{modifier}-shift-d"),
-            ToggleDetails,
-            Some("SmartZip"),
-        ),
-        KeyBinding::new(&format!("{modifier}-q"), Quit, Some("SmartZip")),
-        KeyBinding::new(&format!("{modifier}-shift-m"), ToggleMode, Some("SmartZip")),
-        KeyBinding::new("f1", ShowHelp, Some("SmartZip")),
+        bind("secondary-o", Box::new(OpenArchive)),
+        bind("secondary-shift-o", Box::new(AddExtract)),
+        bind("secondary-,", Box::new(ShowSettings)),
+        bind("secondary-f", Box::new(Search)),
+        bind("secondary-1", Box::new(ShowTasks)),
+        bind("secondary-2", Box::new(ShowHistory)),
+        bind("secondary-shift-d", Box::new(ToggleDetails)),
+        bind("secondary-q", Box::new(Quit)),
+        bind("secondary-shift-m", Box::new(ToggleMode)),
+        bind("f1", Box::new(ShowHelp)),
     ]);
     cx.set_menus([
         Menu::new("SmartZip").items([

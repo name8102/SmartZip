@@ -1,6 +1,6 @@
 # Nix 开发环境与 NixOS 安装
 
-SmartZip 的 flake 为 Linux（x86_64 / aarch64）和 macOS（Apple Silicon / Intel）提供开发 shell。CLI 和 GUI 的 Nix 安装包面向 Linux。`flake.lock` 固定 Nixpkgs 26.05 的快照及内容哈希；Rust 1.98.1 通过同样锁定的 rust-overlay 提供，工具链下载也有固定哈希。Cargo 依赖仍由 `Cargo.lock` 固定。首次使用需要启用 Nix 的 `nix-command` 和 `flakes` 实验功能。
+SmartZip 的 flake 为 Linux（x86_64 / aarch64）和 macOS（Apple Silicon / Intel）提供开发 shell。CLI 和 GUI 的 Nix 安装包面向 Linux。`flake.lock` 固定 Nixpkgs 26.05 的快照及内容哈希；Rust 1.100.1 通过同样锁定的 rust-overlay 提供，工具链下载也有固定哈希。Cargo 依赖仍由 `Cargo.lock` 固定。首次使用需要启用 Nix 的 `nix-command` 和 `flakes` 实验功能。
 
 ## Linux 运行、安装与升级
 

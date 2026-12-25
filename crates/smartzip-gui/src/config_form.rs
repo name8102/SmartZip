@@ -388,7 +388,7 @@ mod tests {
         );
         let path = "a \"quoted\" directory\\output";
         let encoded = encode_edit(Kind::Text, path.into()).unwrap();
-        let parsed = format!("value = {encoded}").parse::<toml::Value>().unwrap();
-        assert_eq!(parsed["value"].as_str(), Some(path));
+        let parsed = encoded.parse::<toml::Value>().unwrap();
+        assert_eq!(parsed.as_str(), Some(path));
     }
 }

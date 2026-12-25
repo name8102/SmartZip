@@ -26,6 +26,9 @@ class PackageTests(unittest.TestCase):
             self.assertTrue(all(item["LSHandlerRank"] == "Alternate" for item in info["CFBundleDocumentTypes"]))
             self.assertEqual((target / "Contents/Resources/licenses/NotoSansCJK-OFL.txt").read_bytes(),
                              (module.ROOT / "resources/fonts/OFL.txt").read_bytes())
+            self.assertTrue((target / "Contents/Resources/licenses/7zip/License.txt").is_file())
+            self.assertTrue((target / "Contents/Resources/7zip-source.tar.xz").is_file())
+            self.assertEqual({p.name for p in (target / "Contents/MacOS/lib").iterdir()}, {"7z.dylib"})
             executable = target / "Contents/MacOS/smartzip-gui"
             self.assertTrue((target / "Contents/MacOS/lib/7z.dylib").is_file())
             self.assertTrue((target / "Contents/MacOS/smartzip-archive-worker").is_file())
