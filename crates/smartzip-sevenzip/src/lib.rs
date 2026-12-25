@@ -4,6 +4,7 @@
 //! creating thread; cancellation/progress and output factories can be shared.
 mod callbacks;
 mod ffi;
+mod writer;
 use callbacks::{Callback, Shared};
 use ffi::*;
 use serde::{Deserialize, Serialize};
@@ -17,6 +18,7 @@ use std::{
     rc::Rc,
     sync::{Arc, Mutex},
 };
+pub use writer::{UpdateItem, WriteData, WriterOptions};
 
 pub trait ReadSeek: Read + Seek {}
 impl<T: Read + Seek> ReadSeek for T {}
@@ -235,9 +237,9 @@ impl Api {
         }
         Ok(value)
     }
-    fn password(&self, text: &str) -> Result<*mut Wide, Hr> {
-        // 7z/RAR crypto consumes UTF-16 code units even when Unix wchar_t is
-        // 32-bit. Keep surrogate pairs in separate slots for non-BMP passwords.
+    fn utf16(&self, text: &str) -> Result<*mut Wide, Hr> {
+        // 7z/RAR passwords and 7z/WIM paths consume UTF-16 code units even
+        // with 32-bit wchar_t. Keep surrogate pairs in separate slots.
         let chars: Vec<Wide> = text.encode_utf16().map(|c| c as Wide).collect();
         let len = u32::try_from(chars.len()).map_err(|_| FAIL)?;
         let p = unsafe { (self.alloc)(chars.as_ptr(), len) };
@@ -727,7 +729,14 @@ impl Session {
             link: self.property(index, 54)?.text(),
             hard_link: self.property(index, 90)?.text(),
             special: self.special_member(index)?,
-            unix_mode: self.property(index, 53)?.number().map(|n| n as u32),
+            unix_mode: match self.property(index, 53)?.number() {
+                Some(n) => Some(n as u32),
+                None => self
+                    .property(index, 9)?
+                    .number()
+                    .filter(|n| n & 0x8000 != 0)
+                    .map(|n| (n >> 16) as u32),
+            },
             modified: self.property(index, 12)?.filetime(),
             method: self.property(index, 22)?.text(),
             crc: self.property(index, 19)?.number().map(|n| n as u32),

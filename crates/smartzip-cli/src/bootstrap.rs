@@ -119,6 +119,7 @@ pub(super) fn apply_cli_overrides(
         ("single_root_name", "extraction.output.single_root_name"),
         ("encoding", "extraction.encoding.mode"),
         ("on_conflict", "extraction.output.on_conflict"),
+        ("on_duplicate", "extraction.reuse.history"),
         ("suspicious_encoding", "extraction.encoding.on_suspicious"),
     ] {
         if let Some(value) = explicit(id) {
@@ -190,9 +191,15 @@ pub(super) fn apply_cli_overrides(
             .ok_or("--set requires KEY=TOML_VALUE")?;
         patches.push((key.trim().into(), value.trim().parse::<toml::Value>()?));
     }
+    if explicit("no_save_password").is_some() {
+        for key in ["passwords.save_success", "passwords.record_statistics"] {
+            patches.retain(|(k, _)| k != key);
+            patches.push((key.into(), false.into()));
+        }
+    }
     resolved.apply(&patches)?;
     if resolved.values.passwords.mode == smartzip_config::PasswordMode::Off
-        && explicit("password").is_some()
+        && (explicit("password").is_some() || explicit("password_stdin").is_some())
     {
         return Err("explicit password conflicts with passwords.mode=off".into());
     }

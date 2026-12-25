@@ -16,7 +16,15 @@ fn main() {
             std::process::exit(1);
         }
     }
-    if let Err(error) = smartzip_archive::worker::run() {
+    let result = if std::env::args_os()
+        .nth(1)
+        .is_some_and(|arg| arg == "--write")
+    {
+        smartzip_archive::write::run()
+    } else {
+        smartzip_archive::worker::run()
+    };
+    if let Err(error) = result {
         eprintln!("archive worker: {error}");
         std::process::exit(1);
     }

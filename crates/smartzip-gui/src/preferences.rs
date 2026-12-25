@@ -65,6 +65,10 @@ pub struct Preferences {
     pub font_size: f32,
     pub reduced_motion: bool,
     pub notifications: bool,
+    pub extract_on_open: bool,
+    pub quick_close: bool,
+    /// Zero follows available machine resources.
+    pub parallel_jobs: usize,
     pub sidebar_collapsed: bool,
     pub detail_visible: bool,
     pub detail_width: f32,
@@ -80,6 +84,9 @@ impl Default for Preferences {
             font_size: 16.,
             reduced_motion: false,
             notifications: true,
+            extract_on_open: false,
+            quick_close: true,
+            parallel_jobs: 0,
             sidebar_collapsed: false,
             detail_visible: true,
             detail_width: 340.,
@@ -101,6 +108,7 @@ impl Preferences {
             .map_err(|e| e.to_string())
     }
     pub fn normalize(&mut self) {
+        self.parallel_jobs = self.parallel_jobs.min(16);
         self.font_size = if self.font_size.is_finite() {
             self.font_size.clamp(12., 18.)
         } else {

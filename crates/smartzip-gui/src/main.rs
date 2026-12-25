@@ -3,9 +3,12 @@ mod archive_browser;
 mod assets;
 mod config_form;
 mod config_lists;
+mod draft;
+mod glyphs;
 mod instance;
 mod integration_ui;
 mod library;
+mod media;
 mod member_preview;
 mod model;
 mod new_open_request;
@@ -14,14 +17,15 @@ mod queue_store;
 mod runtime;
 mod settings_fields;
 mod ui;
+mod working_copy;
 
 fn main() {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
     if args
         .first()
-        .is_some_and(|arg| arg == "--finder-quick-extract")
+        .is_some_and(|arg| arg == "--finder-quick-extract" || arg == "--finder-action")
     {
-        if let Err(error) = new_open_request::forward_finder_quick_extract(&args[1..]) {
+        if let Err(error) = new_open_request::forward_finder_action(&args) {
             eprintln!("{error}");
             std::process::exit(1);
         }
@@ -29,7 +33,10 @@ fn main() {
     }
 
     let (open_sender, open_receiver) = std::sync::mpsc::channel();
-    let mut initial = new_open_request::parse_args(args);
+    let mut initial = new_open_request::parse_args(args).unwrap_or_else(|error| {
+        eprintln!("{error}");
+        std::process::exit(2);
+    });
     for path in &mut initial.paths {
         if let Ok(absolute) = std::path::absolute(&*path) {
             *path = absolute;

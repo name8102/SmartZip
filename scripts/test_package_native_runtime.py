@@ -1,4 +1,6 @@
+import hashlib
 import importlib.util
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -57,6 +59,22 @@ class NativeRuntimeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'Missing native runtime material'):
                 runtime.copy_runtime(root / 'smartzip', target, platform='linux')
             self.assertFalse(target.exists())
+
+    def test_runtime_materials_must_match_both_pin_and_actual_source(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            directory = fixture_runtime(root).parent
+            pin = root / 'pin.json'
+            source = directory / '7zip-source.tar.xz'
+            metadata = directory / 'licenses/7zip/source.json'
+            pin.write_text(json.dumps({'version': '26.06', 'sha256': hashlib.sha256(source.read_bytes()).hexdigest()}))
+            with self.assertRaisesRegex(ValueError, 'metadata'):
+                runtime.check_materials(directory, pin)
+            metadata.write_bytes(pin.read_bytes())
+            self.assertEqual(runtime.check_materials(directory, pin), '26.06')
+            source.write_bytes(b'changed')
+            with self.assertRaisesRegex(ValueError, 'SHA-256 mismatch'):
+                runtime.check_materials(directory, pin)
 
     def test_source_hash_is_checked_before_extracting_or_building(self):
         spec = importlib.util.spec_from_file_location('package_sevenzip', Path(__file__).with_name('package_sevenzip.py'))

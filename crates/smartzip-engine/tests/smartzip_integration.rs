@@ -57,7 +57,9 @@ fn engine_with_test_recycler() -> (SmartZipEngine, Arc<Mutex<Vec<PathBuf>>>) {
         Ok(())
     });
     (
-        SmartZipEngine::default().with_archive_recycler(handler),
+        SmartZipEngine::default()
+            .with_nested_cleanup(smartzip_config::Cleanup::Trash)
+            .with_archive_recycler(handler),
         recycled,
     )
 }
@@ -812,7 +814,9 @@ async fn test_nested_archive_recycle_failure_warns_and_preserves_success() {
             "test recycler rejected path",
         ))
     });
-    let engine = SmartZipEngine::default().with_archive_recycler(recycler);
+    let engine = SmartZipEngine::default()
+        .with_nested_cleanup(smartzip_config::Cleanup::Trash)
+        .with_archive_recycler(recycler);
     let output = TempDir::new().unwrap();
 
     let result = engine

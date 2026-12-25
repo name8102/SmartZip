@@ -11,6 +11,7 @@ use crate::{
         TaskOutcome,
     },
     password_order::load_password_candidates,
+    planning::{Placement, Reservations},
     source_cleanup::SourceSnapshot,
     storage_admission::{archive_paths, IoPlan},
     task_manager::{RootControl, TaskManager},
@@ -30,7 +31,7 @@ use smartzip_passwords::{PasswordCandidate, PasswordService, PasswordSource};
 use smartzip_platform::storage::{StorageInfo, StorageProbe};
 use std::{
     cell::RefCell,
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fs, io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -45,7 +46,13 @@ pub(crate) async fn run(
     interaction: ExtractInteraction<'_>,
     observer: ExtractObserver<'_>,
 ) -> Result<ExtractWorkflowResult> {
-    if !engine.member_selection.is_empty() {
+    if let Some(group) = engine.explicit_volumes.as_deref() {
+        group.validate_root(&request.inputs)?;
+    }
+    if !engine.member_selection.is_empty()
+        || !engine.plan_options.omit_indices.is_empty()
+        || !engine.plan_options.renames.is_empty()
+    {
         if request.inputs.len() != 1 {
             return Err(SmartZipError::UnsupportedFormat {
                 path: request.output_dir,
@@ -54,6 +61,10 @@ pub(crate) async fn run(
         }
         request.recursion_limit = Some(0);
         request.force = true;
+    }
+    if engine.plan_options.selective() {
+        request.force = true;
+        request.recursion_limit = Some(0);
     }
     let events = EventSink::new(observer.listener);
     if let Some(history) = observer.history {
@@ -95,7 +106,17 @@ pub(crate) async fn run(
         })
         .collect();
     let mut volumes = VolumeResolver::new();
-    let groups = crate::root_inputs::group_with_resolver(&inputs, discover_volumes, &mut volumes);
+    let groups = if let Some(group) = engine.explicit_volumes.as_deref() {
+        vec![crate::root_inputs::VolumeGroupDetails {
+            inputs: inputs.clone(),
+            members: group.paths(),
+            candidates: vec![group.paths()],
+            selected: vec![group.paths()],
+            diagnostic: "已按指定顺序绑定分卷".into(),
+        }]
+    } else {
+        crate::root_inputs::group_with_resolver(&inputs, discover_volumes, &mut volumes)
+    };
     if let Some(history) = observer.history {
         for duplicate in &duplicate_inputs {
             history.record_file_extraction(
@@ -133,7 +154,33 @@ pub(crate) async fn run(
         ]
         .map(|p| p.to_vec()),
     );
+    let options = &engine.plan_options;
+    let mut stems = HashSet::new();
+    let names = crate::member_output::Names::new(&base);
+    let ordered = groups.len() > 1
+        && (options.here
+            || options.flatten
+            || options.relative_to.is_some()
+            || options.name.is_some()
+            || matches!(
+                options.layout.unwrap_or(request.layout_policy),
+                crate::layout::OutputLayoutPolicy::Smart
+                    | crate::layout::OutputLayoutPolicy::FlatSingle
+            )
+            || inputs.iter().any(|input| {
+                let stem = crate::nested::archive_output_name(input);
+                !stems.insert(names.lock_key(&stem))
+                    || fs::symlink_metadata(base.join(&stem)).is_ok_and(|m| {
+                        !m.is_dir()
+                            || options.independent
+                            || settings.is_some_and(|cfg| cfg.extraction.output.independent)
+                    })
+            }));
     let batch = Batch {
+        turns: ordered.then(PlanTurns::new),
+        reserved: Default::default(),
+        placements: Default::default(),
+        delivered: Default::default(),
         backend,
         passwords,
         request: &request,
@@ -158,7 +205,7 @@ pub(crate) async fn run(
         patterns: Arc::new(patterns),
     };
     let mut lanes = FuturesUnordered::new();
-    for group in groups {
+    for (order, group) in groups.into_iter().enumerate() {
         let (root, control) = batch
             .manager
             .register(group.clone(), cancellation.child_token());
@@ -177,13 +224,18 @@ pub(crate) async fn run(
                 control.token.clone(),
             );
             let lane = Lane {
+                order,
                 batch,
                 root,
                 control,
                 events,
                 context,
             };
-            lane.run(group.inputs).await
+            let reports = lane.run(group.inputs).await;
+            if let Some(turns) = &batch.turns {
+                turns.finish(order);
+            }
+            reports
         });
     }
     let mut result = ExtractWorkflowResult {
@@ -247,7 +299,13 @@ pub(crate) async fn run(
         TaskCompletionStatus::Partial
     } else {
         TaskCompletionStatus::from_counts(
-            completed + usize::from(result.archive_results.iter().any(|r| r.written > 0)),
+            completed
+                + usize::from(
+                    result
+                        .archive_results
+                        .iter()
+                        .any(|r| r.written > 0 || r.incremental > 0),
+                ),
             result.failed_count,
             false,
         )
@@ -279,7 +337,45 @@ pub(crate) async fn run(
     Ok(result)
 }
 
+// Only serialize the naming decision when catalog-dependent roots may
+// collide. Native reads and writes still use the normal resource scheduler.
+struct PlanTurns {
+    next: tokio::sync::watch::Sender<usize>,
+    finished: RefCell<HashSet<usize>>,
+}
+impl PlanTurns {
+    fn new() -> Self {
+        Self {
+            next: tokio::sync::watch::channel(0).0,
+            finished: Default::default(),
+        }
+    }
+    async fn wait(&self, order: usize, control: &RootControl) -> Result<()> {
+        let mut turn = self.next.subscribe();
+        tokio::select! {
+            _=turn.wait_for(|next|*next>=order)=>Ok(()),
+            _=control.token.cancelled()=>Err(SmartZipError::Cancelled),
+        }
+    }
+    fn finish(&self, order: usize) {
+        let mut next = *self.next.borrow();
+        if order < next {
+            return;
+        }
+        let mut finished = self.finished.borrow_mut();
+        finished.insert(order);
+        while finished.remove(&next) {
+            next += 1;
+        }
+        self.next.send_replace(next);
+    }
+}
+
 struct Batch<'a, 'db> {
+    turns: Option<PlanTurns>,
+    reserved: RefCell<Reservations>,
+    placements: RefCell<HashMap<PathBuf, Placement>>,
+    delivered: RefCell<HashMap<PathBuf, SourceSnapshot>>,
     backend: &'a dyn ArchiveExecutor,
     passwords: &'a PasswordService<'db>,
     request: &'a ExtractWorkflowRequest,
@@ -301,6 +397,7 @@ struct Batch<'a, 'db> {
 }
 
 struct Lane<'a, 'db> {
+    order: usize,
     batch: &'a Batch<'a, 'db>,
     root: NodeId,
     control: RootControl,
@@ -410,6 +507,15 @@ impl Lane<'_, '_> {
                             if keep || consumed.contains(&path) {
                                 continue;
                             }
+                            let placement = if report.written + report.incremental == 1 {
+                                Placement::SingleChild
+                            } else {
+                                Placement::SeparateChild
+                            };
+                            self.batch
+                                .placements
+                                .borrow_mut()
+                                .insert(path.clone(), placement);
                             let mut child = ExtractionCandidate::root(path);
                             child.depth = depth + 1;
                             child.source = CandidateSource::ExtractedFile;
@@ -421,14 +527,16 @@ impl Lane<'_, '_> {
             }
             if !self.control.token.is_cancelled()
                 && all[start..].iter().all(|r| {
-                    matches!(
-                        r.status.as_str(),
-                        "extracted"
-                            | "incremental"
-                            | "not_archive"
-                            | "business_container"
-                            | "batch_duplicate"
-                    )
+                    !r.selected
+                        && r.incremental == 0
+                        && matches!(
+                            r.status.as_str(),
+                            "extracted"
+                                | "incremental"
+                                | "not_archive"
+                                | "business_container"
+                                | "batch_duplicate"
+                        )
                 })
             {
                 self.recycle(sources_to_recycle).await;
@@ -453,12 +561,18 @@ impl Lane<'_, '_> {
     }
 
     async fn recycle(&self, sources: Vec<(SourceSnapshot, bool)>) {
-        let nested_policy = self.config().map_or(config::Cleanup::Trash, |c| {
-            c.extraction.cleanup.nested_archives
+        let nested_policy = self.batch.engine.nested_cleanup.unwrap_or_else(|| {
+            self.config().map_or(config::Cleanup::Keep, |c| {
+                c.extraction.cleanup.nested_archives
+            })
         });
         let root_policy = self
             .config()
             .map_or(config::Cleanup::Keep, |c| c.extraction.cleanup.sources);
+        if sources.iter().any(|(source, _)| !source.unchanged()) {
+            self.warn("source group changed; original files preserved");
+            return;
+        }
         for (source, nested) in sources {
             let action = if nested {
                 nested_policy
@@ -515,6 +629,19 @@ impl Lane<'_, '_> {
             ));
         }
         let root = candidate.depth == 0;
+        if let Some(group) = self
+            .batch
+            .engine
+            .explicit_volumes
+            .as_deref()
+            .filter(|_| root)
+        {
+            group.validate_root(std::slice::from_ref(&candidate.path))?;
+            return self
+                .try_variant(group.prepare(candidate), false, true, None, false)
+                .await
+                .map(|result| vec![result]);
+        }
         let header = crate::detect::probe_file_header(&candidate.path)
             .map_err(|e| io_at(&candidate.path, e))?;
         if let Some((format, offset)) = header.clone().filter(|(_, offset)| *offset == 0) {
@@ -549,7 +676,7 @@ impl Lane<'_, '_> {
                         }
                     }
                     if variants.is_empty() {
-                        last_error = Some(SmartZipError::CorruptedArchive {
+                        last_error = Some(SmartZipError::AmbiguousVolumes {
                             path: candidate.path.clone(),
                             detail: "no complete volume grouping".into(),
                         });
@@ -557,7 +684,7 @@ impl Lane<'_, '_> {
                 }
                 VolumePreparation::Incomplete { candidate, problem } => {
                     self.warn(format!("{}: {}", candidate.path.display(), problem.reason));
-                    last_error = Some(SmartZipError::CorruptedArchive {
+                    last_error = Some(SmartZipError::IncompleteVolumes {
                         path: candidate.path,
                         detail: problem.reason,
                     });
@@ -612,6 +739,14 @@ impl Lane<'_, '_> {
             }
         }
 
+        // Never retry a known part as a standalone archive: 7-Zip's
+        // Split handler would publish an incomplete byte copy as a success.
+        // A non-archive carrier may still have a valid embedded payload.
+        let unresolved_group = last_error.is_some();
+        if unresolved_group && (header.is_some() || !variants.is_empty()) {
+            return Err(last_error.unwrap());
+        }
+
         // Normal archives open directly. Weak or disguised inputs use the
         // requested scan, but lack of a finding is not a veto for explicit input.
         let direct_first = candidate.detected_format.is_some()
@@ -656,6 +791,9 @@ impl Lane<'_, '_> {
                     .extract_payloads(candidate, findings, metadata.len(), scan_mode)
                     .await;
             }
+        }
+        if unresolved_group {
+            return Err(last_error.unwrap());
         }
         if !direct_attempted && (root || candidate.detected_format.is_some()) {
             match self
@@ -792,6 +930,17 @@ impl Lane<'_, '_> {
         credential: Option<&PasswordCandidate>,
         rediscover_tail: bool,
     ) -> Result<CandidateOutcome> {
+        let complete_selection = match &preparation {
+            VolumePreparation::Resolved { set, warnings, .. } => {
+                !warnings.contains(&crate::volumes::VolumeWarning::UnverifiedLength)
+                    && (set.format == ArchiveFormat::Rar
+                        || set.expected_volume_count.is_some()
+                        || set.expected_logical_size.is_some()
+                        || set.zip_kind == Some(crate::volumes::ZipSplitKind::Raw))
+            }
+            VolumePreparation::Single(_) => true,
+            _ => false,
+        };
         let (candidate, volume, paths) = match preparation {
             VolumePreparation::Single(candidate) => {
                 let paths = vec![candidate.path.clone()];
@@ -805,7 +954,7 @@ impl Lane<'_, '_> {
                 input,
             } => {
                 for warning in warnings {
-                    self.warn(format!("volume grouping: {warning:?}"));
+                    self.warn(format!("volume grouping: {warning}"));
                 }
                 (
                     candidate,
@@ -871,7 +1020,7 @@ impl Lane<'_, '_> {
         }
         let encoding = tokio::select! {
             _ = self.control.token.cancelled() => return Err(SmartZipError::Cancelled),
-            result = resolve_encoding_mode(&candidate.path, prepared.encoding_mode.clone(), prepared.zip_encoding_assessment.as_ref(), prompter) => result?,
+            result = resolve_encoding_mode(&candidate.path, &prepared, prompter) => result?,
         };
         let Some(encoding) = encoding else {
             return Ok((
@@ -1019,9 +1168,7 @@ impl Lane<'_, '_> {
         result.sample_size = prepared.sample_size;
         result.volumes = paths.clone();
         // Update long-lived history only for a complete logical archive, independently of task logs.
-        if self.batch.engine.member_selection.is_empty()
-            && matches!(result.status.as_str(), "extracted" | "incremental")
-        {
+        if !result.selected && matches!(result.status.as_str(), "extracted" | "incremental") {
             if let Some(history) = self.batch.history {
                 if let (Some(hash), Some(size)) =
                     (prepared.sample_hash.as_deref(), prepared.sample_size)
@@ -1038,7 +1185,19 @@ impl Lane<'_, '_> {
             }
         }
         result.physical = listing_physical;
-        let eligible = self.batch.engine.member_selection.is_empty()
+        // A generic numbered stream can end before the last selected part.
+        // A successful decoder is not evidence that each file belongs to it.
+        let eligible = complete_selection
+            && !result.selected
+            && result.incremental == 0
+            && (root
+                || paths.iter().all(|p| {
+                    self.batch
+                        .delivered
+                        .borrow()
+                        .get(p)
+                        .is_some_and(SourceSnapshot::unchanged)
+                }))
             && result.status == "extracted"
             && result.written > 0
             && !result.physical.offset.is_some_and(|offset| offset != 0)
@@ -1070,18 +1229,33 @@ impl Lane<'_, '_> {
         if policy == DuplicatePolicy::Extract {
             return Ok(None);
         }
-        let Some(hit) = prepared
-            .sample_hash
-            .as_deref()
-            .zip(prepared.sample_size)
-            .and_then(|(hash, size)| self.batch.history?.previous_success(hash, size))
-        else {
+        let Some((hash, size)) = prepared.sample_hash.as_deref().zip(prepared.sample_size) else {
+            return Ok(None);
+        };
+        let Some(history) = self.batch.history else {
+            return Ok(None);
+        };
+        let remote = if policy == DuplicatePolicy::Ask {
+            history.remote_success(hash, size)
+        } else {
+            None
+        };
+        let (last_success_at, output, remote_device) = if let Some(entry) = remote {
+            (
+                entry.finished_at,
+                entry.output_path.map(Into::into),
+                Some(entry.device),
+            )
+        } else if let Some((time, path)) = history.previous_success(hash, size) {
+            (time, path, None)
+        } else {
             return Ok(None);
         };
         let mut duplicate = DuplicateArchive {
             path: prepared.candidate.path.clone(),
-            last_success_at: hit.0,
-            output: hit.1,
+            last_success_at,
+            output,
+            remote_device,
             basis: "sample_hash_and_size".into(),
             pending: policy == DuplicatePolicy::Ask,
         };

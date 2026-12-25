@@ -22,7 +22,11 @@ impl Cli {
     }
 
     fn run(&self, args: &[&str], code: i32) -> Output {
-        let output = Command::new(env!("CARGO_BIN_EXE_smartzip"))
+        self.with_stdin(args, code, b"")
+    }
+    fn with_stdin(&self, args: &[&str], code: i32, input: &[u8]) -> Output {
+        use std::io::Write;
+        let mut process = Command::new(env!("CARGO_BIN_EXE_smartzip"))
             .arg("--db")
             .arg(self.root.path().join("history.db"))
             .arg("--config")
@@ -31,9 +35,13 @@ impl Cli {
             .current_dir(self.root.path())
             .env("XDG_DATA_HOME", self.root.path().join("data"))
             .env("XDG_CONFIG_HOME", self.root.path().join("config"))
-            .stdin(Stdio::null())
-            .output()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
             .unwrap();
+        process.stdin.take().unwrap().write_all(input).unwrap();
+        let output = process.wait_with_output().unwrap();
         assert_eq!(
             output.status.code(),
             Some(code),
@@ -51,17 +59,19 @@ impl Cli {
 #[test]
 fn password_cleanup_preview_preserves_data_and_apply_preserves_pins() {
     let cli = Cli::new();
-    cli.run(&["pw", "add", "keep", "--pin"], 0);
+    cli.with_stdin(&["pw", "add", "--pin"], 0, b"keep\n");
+    let masked = cli.run(&["pw", "list", "--json"], 0);
+    assert!(!String::from_utf8_lossy(&masked.stdout).contains("keep"));
     std::fs::write(cli.root.path().join("passwords.txt"), "old\nold\nspare\n").unwrap();
     cli.run(&["password", "import", "passwords.txt"], 0);
-    let before = cli.json(&["pw", "list", "--json"]);
+    let before = cli.json(&["pw", "list", "--json", "--reveal"]);
     assert_eq!(before.as_array().unwrap().len(), 3);
     assert_eq!(before[0]["value"], "keep");
     cli.run(
         &["pw", "cleanup", "--max-passwords", "1", "--stale-days", "0"],
         0,
     );
-    assert_eq!(cli.json(&["pw", "list", "--json"]), before);
+    assert_eq!(cli.json(&["pw", "list", "--json", "--reveal"]), before);
     cli.run(
         &[
             "pw",
@@ -74,7 +84,7 @@ fn password_cleanup_preview_preserves_data_and_apply_preserves_pins() {
         ],
         0,
     );
-    let after = cli.json(&["pw", "list", "--json"]);
+    let after = cli.json(&["pw", "list", "--json", "--reveal"]);
     assert_eq!(after.as_array().unwrap().len(), 1);
     assert_eq!(after[0]["value"], "keep");
     cli.run(&["pw", "export", "--path", "export.txt"], 0);
@@ -84,13 +94,13 @@ fn password_cleanup_preview_preserves_data_and_apply_preserves_pins() {
     );
     // Reimport re-enables disabled candidates; failed imports leave the database unchanged.
     cli.run(&["pw", "import", "passwords.txt"], 0);
-    let restored = cli.json(&["pw", "list", "--json"]);
+    let restored = cli.json(&["pw", "list", "--json", "--reveal"]);
     assert_eq!(restored.as_array().unwrap().len(), 3);
     cli.run(&["pw", "import", "missing.txt"], 1);
-    assert_eq!(cli.json(&["pw", "list", "--json"]), restored);
+    assert_eq!(cli.json(&["pw", "list", "--json", "--reveal"]), restored);
     cli.run(&["pw", "remove", &after[0]["id"].to_string()], 0);
     assert!(cli
-        .json(&["pw", "list", "--json"])
+        .json(&["pw", "list", "--json", "--reveal"])
         .as_array()
         .unwrap()
         .iter()
@@ -172,4 +182,20 @@ fn history_dispatch_and_combined_filters_return_only_matching_actions() {
     assert!(String::from_utf8(missing.stderr)
         .unwrap()
         .contains("no task with id absent"));
+}
+
+#[test]
+fn legacy_cleartext_arguments_are_not_reflected_or_persisted() {
+    let cli = Cli::new();
+    for args in [
+        vec!["pw", "add", "private-example"],
+        vec!["l", "a.zip", "-p", "private-example", "--json"],
+        vec!["x", "a.zip", "--password=private-example", "--events"],
+    ] {
+        let out = cli.run(&args, 1);
+        for part in [out.stdout, out.stderr] {
+            assert!(!String::from_utf8_lossy(&part).contains("private-example"));
+        }
+    }
+    assert!(!cli.root.path().join("history.db").exists());
 }

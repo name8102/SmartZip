@@ -78,6 +78,15 @@ pub fn load_config(options: &LibraryOptions) -> Result<ConfigSnapshot> {
     })
 }
 
+pub fn database_path(options: &LibraryOptions, configured: Option<&Path>) -> Result<PathBuf> {
+    match options.database_path.as_deref().or(configured) {
+        Some(path) => Ok(path.to_path_buf()),
+        None => Ok(PlatformPaths::try_new()
+            .map_err(|e| e.to_string())?
+            .db_path()),
+    }
+}
+
 fn database(options: &LibraryOptions, write: bool) -> Result<SmartZipDb> {
     let snapshot = load_config(options)?;
     let state = &snapshot.resolved.values.state;
@@ -87,12 +96,7 @@ fn database(options: &LibraryOptions, write: bool) -> Result<SmartZipDb> {
     if write && state.mode == StateMode::ReadOnly {
         return Err("状态存储为只读，无法修改".into());
     }
-    let path = match options.database_path.as_ref().or(state.database.as_ref()) {
-        Some(path) => path.clone(),
-        None => PlatformPaths::try_new()
-            .map_err(|e| e.to_string())?
-            .db_path(),
-    };
+    let path = database_path(options, state.database.as_deref())?;
     if write {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -150,8 +154,12 @@ pub fn add_password(
     source: &str,
     pinned: bool,
 ) -> Result<i64> {
-    if value.is_empty() {
-        return Err("密码不能为空".into());
+    if value.is_empty()
+        || value.len() > 16384
+        || value.contains(['\0', '\r', '\n'])
+        || source.len() > 512
+    {
+        return Err("请输入单行密码和简短的来源说明".into());
     }
     let db = database(options, true)?;
     PasswordRepository::new(db.connection())
@@ -163,48 +171,40 @@ pub fn add_password(
         .map_err(|_| "无法保存密码".into())
 }
 
-pub fn edit_password(options: &LibraryOptions, id: i64, value: &str) -> Result<String> {
+pub fn edit_password(
+    options: &LibraryOptions,
+    id: i64,
+    value: &str,
+    source: &str,
+) -> Result<String> {
     let db = database(options, true)?;
-    smartzip_db::library::edit(db.connection(), id, value, None)
+    smartzip_db::library::edit(db.connection(), id, value, Some(source))
         .map_err(|_| "无法更新密码，请检查密码是否已存在，或刷新后重试".to_owned())?;
     Ok("已保存修改".into())
 }
 
-pub fn import_passwords(options: &LibraryOptions, path: &Path, source: &str) -> Result<u64> {
+pub fn import_passwords(options: &LibraryOptions, path: &Path, source: &str) -> Result<(u64, u64)> {
     let db = database(options, true)?;
     let reader = std::io::BufReader::new(
         std::fs::File::open(path).map_err(|_| "无法读取密码文件".to_string())?,
     );
     PasswordRepository::new(db.connection())
-        .import_lines(reader, source)
-        .map_err(|_| "密码导入失败；本次导入已回滚，请检查文件编码".into())
+        .import_summary(reader, source)
+        .map_err(|_| "密码导入失败；本次导入已回滚，请检查文件编码、行长度或无效字符".into())
 }
 
 /// Export is an explicit reveal action. Never overwrite an existing file or symlink.
 /// tempfile creates a private (0600 on Unix) sibling and publishes it atomically.
 pub fn export_passwords(options: &LibraryOptions, path: &Path) -> Result<usize> {
     let db = database(options, false)?;
-    let rows = PasswordRepository::new(db.connection())
-        .ranked_candidates(i64::MAX as usize)
-        .map_err(|_| "无法读取密码库".to_string())?;
-    if rows.iter().any(|p| p.value.contains(['\n', '\r'])) {
-        return Err("存在包含换行的密码，无法无损导出为逐行文本".into());
-    }
-    let parent = path
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let mut file =
-        tempfile::NamedTempFile::new_in(parent).map_err(|_| "无法创建导出文件".to_string())?;
-    for row in &rows {
-        writeln!(file, "{}", row.value).map_err(|_| "密码导出写入失败".to_string())?;
-    }
-    file.as_file()
-        .sync_all()
-        .map_err(|_| "密码导出同步失败".to_string())?;
-    file.persist_noclobber(path)
-        .map_err(|_| "密码导出失败：目标已存在或不可写，请选择新文件".to_string())?;
-    Ok(rows.len())
+    PasswordRepository::new(db.connection())
+        .export_lines(path)
+        .map_err(|e| match e {
+            smartzip_db::DbError::Io(ref err) if err.kind() == std::io::ErrorKind::InvalidData => {
+                "存在包含换行的密码，不能无损导出为逐行文本".into()
+            }
+            _ => "导出未完成。请选择新文件，并检查目录权限和可用空间。".into(),
+        })
 }
 
 /// Matches CLI ranking and stale cleanup: pinned passwords are always retained.
@@ -292,7 +292,7 @@ mod tests {
     fn state_policy_prevents_writes_and_reading_never_creates_database() {
         let root = tempfile::tempdir().unwrap();
         let options = options(root.path(), "read-write");
-        assert!(history_page(&options, &Query::default())
+        assert!(history_page(&options, &HistoryQuery::default())
             .unwrap()
             .rows
             .is_empty());
@@ -400,12 +400,44 @@ mod tests {
             })
             .unwrap();
         db.connection().execute("INSERT INTO archive_results(task_id, input_path, status, created_at) VALUES ('recorded', '/input.zip', 'extracted', '2026-09-12T01:00:00Z')", []).unwrap();
+        assert!(history_page(&options, &HistoryQuery::default())
+            .unwrap()
+            .rows
+            .is_empty());
+        db.connection().execute("UPDATE tasks SET status='completed',finished_at='2026-09-12T01:00:14Z' WHERE id='recorded'",[]).unwrap();
+        db.connection().execute("INSERT INTO operation_history(device,kind,status,input_path,output_path,finished_at)
+             VALUES('0123456789abcdef0123456789abcdef','extract','completed','/remote.zip','/output','2026-10-12T01:00:14Z')",[]).unwrap();
         drop(db);
+        let page = history_page(&options, &HistoryQuery::default()).unwrap();
+        assert_eq!(page.rows.len(), 2);
+        assert!(!page.rows[0].entry.local);
+        assert_eq!(page.rows[0].local_task, None);
+        assert_eq!(page.rows[1].local_task.as_deref(), Some("recorded"));
         assert_eq!(
-            history_page(&options, &Query::default()).unwrap().rows[0]
-                .task
-                .id,
-            "recorded"
+            history_page(
+                &options,
+                &HistoryQuery {
+                    local_only: true,
+                    ..Default::default()
+                }
+            )
+            .unwrap()
+            .rows
+            .len(),
+            1
+        );
+        assert_eq!(
+            history_page(
+                &options,
+                &HistoryQuery {
+                    text: "remote".into(),
+                    ..Default::default()
+                }
+            )
+            .unwrap()
+            .rows
+            .len(),
+            1
         );
         let detail = load_task_detail(&options, "recorded").unwrap();
         assert_eq!(detail.files[0].input_path, "/input.zip");

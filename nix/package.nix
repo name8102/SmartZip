@@ -6,6 +6,7 @@
   makeDesktopItem,
   sevenzip,
   xdg-utils,
+  mpv,
   desktop-file-utils,
   withGui ? true,
 }:
@@ -15,6 +16,7 @@ let
   desktop = makeDesktopItem {
     name = "org.smartzip.SmartZip";
     desktopName = "SmartZip";
+    icon = "org.smartzip.SmartZip";
     comment = "Extract and browse archives";
     exec = "smartzip-gui -- %F";
     terminal = false;
@@ -55,22 +57,34 @@ rustPlatform.buildRustPackage {
     "smartzip-gui"
   ];
   strictDeps = true;
-  nativeBuildInputs = dependencies.nativeBuildInputs ++ [ makeWrapper ];
+  nativeBuildInputs =
+    dependencies.nativeBuildInputs ++ [ makeWrapper ] ++ lib.optional withGui desktop-file-utils;
   buildInputs = dependencies.buildInputs;
   # The package smoke check exercises the installed wrappers and real backend.
   # Workspace tests remain available through `nix develop -c cargo test --workspace --locked`.
   doCheck = false;
   postInstall = ''
+    for program in smartzip smartzip-archive-worker smartzip-stream; do
+      test -x "$out/bin/$program"
+    done
     mkdir -p "$out/share/licenses" "$out/lib/smartzip"
+    install -Dm644 ${../LICENSE} "$out/share/licenses/smartzip/LICENSE"
     ln -s ${sevenzip}/lib/smartzip/7z.so "$out/lib/smartzip/7z.so"
     ln -s ${sevenzip}/share/licenses/7zip "$out/share/licenses/7zip"
     mkdir -p "$out/share/smartzip"
     ln -s ${sevenzip}/share/smartzip/7zip-source.tar.xz "$out/share/smartzip/"
+    test -s "$out/lib/smartzip/7z.so"
+    cmp ${./sevenzip-source.json} "$out/share/licenses/7zip/source.json"
+    test -s "$out/share/smartzip/7zip-source.tar.xz"
   ''
   + lib.optionalString withGui ''
+    test -x "$out/bin/smartzip-gui"
+    install -Dm644 ${../resources/icons/SmartZip.png} "$out/share/icons/hicolor/512x512/apps/org.smartzip.SmartZip.png"
+    install -Dm644 ${../resources/icons/SmartZip.svg} "$out/share/icons/hicolor/scalable/apps/org.smartzip.SmartZip.svg"
     install -Dm644 ${../resources/fonts/OFL.txt} "$out/share/licenses/smartzip/NotoSansCJK-OFL.txt"
     install -Dm644 ${desktop}/share/applications/*.desktop \
       "$out/share/applications/org.smartzip.SmartZip.desktop"
+    desktop-file-validate "$out/share/applications/org.smartzip.SmartZip.desktop"
   '';
   postFixup = ''
     wrapProgram "$out/bin/smartzip-stream" --set SMARTZIP_7Z_LIBRARY "${sevenzip}/lib/smartzip/7z.so"
@@ -87,6 +101,7 @@ rustPlatform.buildRustPackage {
         lib.makeBinPath [
           xdg-utils
           desktop-file-utils
+          mpv
         ]
       } \
       --prefix LD_LIBRARY_PATH : "/run/opengl-driver/lib:${dependencies.libraryPath}"

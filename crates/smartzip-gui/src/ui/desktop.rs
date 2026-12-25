@@ -6,12 +6,16 @@ gpui::actions!(
     smartzip,
     [
         OpenArchive,
+        NewArchive,
+        VerifyArchive,
+        SubmitForm,
         AddExtract,
         ShowSettings,
         ShowAppearance,
         ShowHelp,
         ShowTasks,
         ShowHistory,
+        ShowPasswords,
         Search,
         ToggleDetails,
         ToggleMode,
@@ -26,12 +30,16 @@ pub(super) fn install_actions(cx: &mut App) {
             .expect("valid SmartZip shortcut")
     };
     cx.bind_keys([
+        bind("secondary-n", Box::new(NewArchive)),
+        bind("secondary-t", Box::new(VerifyArchive)),
+        bind("secondary-enter", Box::new(SubmitForm)),
         bind("secondary-o", Box::new(OpenArchive)),
         bind("secondary-shift-o", Box::new(AddExtract)),
         bind("secondary-,", Box::new(ShowSettings)),
         bind("secondary-f", Box::new(Search)),
         bind("secondary-1", Box::new(ShowTasks)),
         bind("secondary-2", Box::new(ShowHistory)),
+        bind("secondary-3", Box::new(ShowPasswords)),
         bind("secondary-shift-d", Box::new(ToggleDetails)),
         bind("secondary-q", Box::new(Quit)),
         bind("secondary-shift-m", Box::new(ToggleMode)),
@@ -45,12 +53,15 @@ pub(super) fn install_actions(cx: &mut App) {
             MenuItem::action("退出 SmartZip", Quit),
         ]),
         Menu::new("文件").items([
+            MenuItem::action("新建归档", NewArchive),
             MenuItem::action("打开归档…", OpenArchive),
+            MenuItem::action("校验与恢复", VerifyArchive),
             MenuItem::action("添加解压…", AddExtract),
         ]),
         Menu::new("视图").items([
             MenuItem::action("任务中心", ShowTasks),
             MenuItem::action("历史记录", ShowHistory),
+            MenuItem::action("密码库", ShowPasswords),
             MenuItem::action("搜索", Search),
             MenuItem::action("显示 / 隐藏详情", ToggleDetails),
             MenuItem::action("切换快速 / 完整模式", ToggleMode),
@@ -64,12 +75,14 @@ pub(super) fn request_exit(shared: Entity<Workspace>, window: &mut Window, cx: &
     if state.quitting || state.exit_prompt_open {
         return;
     }
-    let dirty = state
-        .settings_form
-        .as_ref()
-        .is_some_and(|form| !form.read(cx).patches(cx).is_empty());
+    let dirty = !state.dirty_archives.is_empty()
+        || state
+            .settings_form
+            .as_ref()
+            .is_some_and(|form| !form.read(cx).patches(cx).is_empty());
     let save_failed = state.queue_store.error.is_some();
-    let work = state.queue.has_work() || state.previews.has_work();
+    let work =
+        !state.archive_work.is_empty() || state.queue.has_work() || state.previews.has_work();
     if !dirty && !work && !save_failed {
         shared.update(cx, |s, cx| {
             s.quitting = true;
@@ -79,15 +92,15 @@ pub(super) fn request_exit(shared: Entity<Workspace>, window: &mut Window, cx: &
     }
     let can_save_queue = !save_failed
         && !dirty
-        && !state.queue.has_active()
         && !state.previews.has_active()
+        && state.archive_work.is_empty()
         && state
             .queue
             .jobs
             .iter()
-            .filter(|j| j.phase == Phase::Queued)
+            .filter(|j| j.phase == Phase::Queued || j.phase.active())
             .all(|j| {
-                j.request.operation == TaskOperation::Extract
+                j.request.durable()
                     && j.request.resolved.as_ref().is_some_and(|c| {
                         crate::queue_store::database_path(c)
                             .ok()
@@ -101,11 +114,11 @@ pub(super) fn request_exit(shared: Entity<Workspace>, window: &mut Window, cx: &
     } else {
         match (dirty, work) {
             (true, true) => {
-                "偏好设置有未保存的修改，仍有任务正在执行或等待。退出会放弃设置修改、取消任务，并等待后端退出与临时文件清理。"
+                "归档或设置有未保存的修改，仍有任务正在执行或等待。退出会放弃未保存的修改、取消任务，并等待后端退出与临时文件清理。"
             }
-            (true, false) => "偏好设置有未保存的修改。可以返回设置保存，或放弃修改并退出。",
+            (true, false) => "归档或设置有未保存的修改。请先保存。放弃修改不会删除外部编辑的工作副本。",
             _ => {
-                "仍有任务正在执行或等待。退出会取消当前任务与等待队列，并等待后端退出与临时文件清理。"
+                "保留任务后，下次打开可手动重新开始未完成的工作，不会保存临时密码。取消任务只保留已写出的文件。"
             }
         }
     };
@@ -120,15 +133,20 @@ pub(super) fn request_exit(shared: Entity<Workspace>, window: &mut Window, cx: &
         },
     ];
     if can_save_queue && work {
-        choices.push("保存等待队列并退出");
+        choices.push("保留任务并退出");
     }
     let answer = confirm(window, "退出 SmartZip？", Some(detail), &choices, cx);
     cx.spawn(async move |cx| {
         let choice = answer.await.ok();
         shared.update(cx, |state, cx| {
             state.exit_prompt_open = false;
+            if choice == Some(1) {
+                for cancel in state.archive_work.values() {
+                    cancel.cancel()
+                }
+            }
             if choice == Some(2) {
-                state.queue.hold_all();
+                state.queue.park_all();
                 state.previews.cancel_all();
                 state.quitting = true;
             } else if choice == Some(1) {
@@ -247,6 +265,47 @@ impl View {
                     .into_any_element(),
             ))
             .child(row(
+                "双击归档时",
+                Switch::new("default-open")
+                    .checked(p.extract_on_open)
+                    .label(if p.extract_on_open {
+                        "直接解压"
+                    } else {
+                        "打开浏览"
+                    })
+                    .on_change(cx.listener(|t, v: &bool, _, cx| {
+                        t.change_appearance(|p| p.extract_on_open = *v, cx)
+                    }))
+                    .into_any_element(),
+            ))
+            .child(row(
+                "独立快速窗口",
+                Switch::new("quick-close")
+                    .checked(p.quick_close)
+                    .label("全部成功后自动关闭")
+                    .on_change(cx.listener(|t, v: &bool, _, cx| {
+                        t.change_appearance(|p| p.quick_close = *v, cx)
+                    }))
+                    .into_any_element(),
+            ))
+            .child(row(
+                "并行任务",
+                super::codec::choose(
+                    "parallel-jobs",
+                    if p.parallel_jobs == 0 {
+                        "自动".to_owned()
+                    } else {
+                        p.parallel_jobs.to_string()
+                    },
+                    std::iter::once("自动".to_owned())
+                        .chain((1..=16).map(|v| v.to_string()))
+                        .collect(),
+                    Some(p.parallel_jobs),
+                    cx,
+                    |t, n, _, cx| t.change_appearance(|p| p.parallel_jobs = n, cx),
+                ),
+            ))
+            .child(row(
                 "系统通知",
                 Switch::new("desktop-notifications")
                     .accessibility_label("系统通知")
@@ -264,13 +323,103 @@ impl View {
         } else {
             "Ctrl"
         };
-        div().max_w(px(820.)).flex().flex_col().gap_5()
-            .child(div().text_size(px(28.)).font_weight(gpui::FontWeight::SEMIBOLD).child("SmartZip"))
-            .child(format!("版本 {} · 本地智能解压与归档浏览", env!("CARGO_PKG_VERSION")))
-            .child("将文件拖入任务中心立即解压；拖入归档预览只查看内容。需要先选择输出位置或输入临时密码时，使用「添加并配置」。")
-            .child("快速模式在当前窗口内切换，返回完整模式会保留原页面和输入。完整性校验和内嵌检测位于归档预览的「归档操作」菜单。")
-            .child("暂停自动启动只影响新任务。归档暂停在阶段边界生效；取消会等待后端退出和清理。密码库供后续任务使用，临时密码仅用于当前任务。")
-            .children([("O", "打开归档预览"), ("Shift+O", "添加解压"), (",", "偏好设置"), ("F", "搜索当前页面"), ("1", "任务中心"), ("2", "历史记录"), ("Shift+D", "显示 / 隐藏详情"), ("Shift+M", "切换快速 / 完整模式"), ("Q", "安全退出")].into_iter().map(|(key, label)| div().flex().gap_4().py_2().border_b_1().border_color(cx.theme().border).child(div().w(px(150.)).child(format!("{modifier}+{key}"))).child(label)))
-            .child(div().text_base().text_color(cx.theme().muted_foreground).child("内容预览支持 UTF-8 文本、PNG 和 JPEG，并设有大小与时间限制。其他内容可解压后查看。"))
+        let muted = cx.theme().muted_foreground;
+        let mut content = div()
+            .max_w(px(820.))
+            .mx_auto()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .gap_3()
+                    .items_center()
+                    .pb_2()
+                    .child(crate::glyphs::app(42.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xl()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child("SmartZip"),
+                            )
+                            .child(div().text_sm().text_color(muted).child(format!(
+                                "版本 {} · 独立归档管理器",
+                                env!("CARGO_PKG_VERSION")
+                            ))),
+                    ),
+            );
+        for (title, items) in [
+            (
+                "浏览与预览",
+                &[
+                    ("O", "打开归档"),
+                    ("F", "搜索文件名、路径和属性"),
+                    ("G", "切换列表和网格"),
+                    ("L", "预览和修正文件名编码"),
+                    ("!空格", "放大预览，方向键连续切换"),
+                    ("!F11", "切换全屏预览"),
+                    ("!Esc", "退出预览或返回上层"),
+                ][..],
+            ),
+            (
+                "归档操作",
+                &[
+                    ("N", "新建归档"),
+                    ("Shift+O", "添加解压任务"),
+                    ("E", "预览选中内容的解压路径"),
+                    ("!F2", "重命名"),
+                    ("Shift+N", "新建目录"),
+                    ("Z / Shift+Z", "撤销 / 重做"),
+                    ("S", "保存待处理的修改"),
+                    ("Shift+S", "转换格式、重新压缩或另存为"),
+                    ("T", "校验与恢复"),
+                ][..],
+            ),
+            (
+                "工作区",
+                &[
+                    ("1 / 2 / 3", "任务 / 历史记录 / 密码库"),
+                    ("Enter", "执行当前表单或继续所选任务"),
+                    ("Shift+D", "显示或隐藏任务详情"),
+                    ("Shift+M", "切换快速窗口"),
+                    (",", "设置"),
+                    ("Q", "退出"),
+                ][..],
+            ),
+        ] {
+            content = content.child(
+                div()
+                    .mt_3()
+                    .py_1()
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .child(title),
+            );
+            for &(key, label) in items {
+                let keys = key.strip_prefix('!').map(str::to_owned).unwrap_or_else(|| {
+                    key.split(" / ")
+                        .map(|k| format!("{modifier}+{k}"))
+                        .collect::<Vec<_>>()
+                        .join(" / ")
+                });
+                content = content.child(
+                    div()
+                        .py_1()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .border_b_1()
+                        .border_color(cx.theme().border.opacity(0.6))
+                        .child(div().min_w_0().flex_1().child(label))
+                        .child(div().text_sm().text_color(muted).child(keys)),
+                );
+            }
+        }
+        content
     }
 }

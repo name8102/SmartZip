@@ -5,8 +5,12 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(any(target_os = "linux", test))]
+mod desktop_actions;
 #[cfg(target_os = "linux")]
 mod linux;
+mod shortcuts;
+pub use shortcuts::*;
 pub const BUNDLE_ID: &str = "org.smartzip.SmartZip";
 #[derive(Clone, Debug, Deserialize)]
 pub struct ArchiveType {
@@ -231,7 +235,7 @@ pub fn set_default(
 }
 pub fn install_finder_service() -> io::Result<PathBuf> {
     let bundle = register_application()?;
-    let path = crate::finder_service::install(&bundle)?;
+    let path = crate::finder_service::install(&bundle, &quick_actions()?)?;
     #[cfg(target_os = "macos")]
     mac::refresh_services();
     Ok(path)

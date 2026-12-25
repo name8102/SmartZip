@@ -72,6 +72,8 @@ pub enum EncodingMode {
     #[default]
     Auto,
     Override(String),
+    /// Automatic detection with optional, index-scoped lossless overrides.
+    PerMember(smartzip_encoding::NameRules),
 }
 
 /// Archive formats SmartZip recognizes at the domain layer.

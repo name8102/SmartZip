@@ -41,7 +41,7 @@ impl Shared {
             OK
         }
     }
-    fn progress(&self, completed: u64, total: Option<u64>) -> Hr {
+    pub(crate) fn progress(&self, completed: u64, total: Option<u64>) -> Hr {
         let control = lock(&self.control).clone();
         if control.cancelled() {
             return ABORT;
@@ -86,7 +86,7 @@ impl Shared {
         }
     }
 }
-fn guarded(shared: &Shared, call: impl FnOnce() -> Hr) -> Hr {
+pub(crate) fn guarded(shared: &Shared, call: impl FnOnce() -> Hr) -> Hr {
     match catch_unwind(AssertUnwindSafe(call)) {
         Ok(hr) => hr,
         Err(_) => {
@@ -600,7 +600,7 @@ unsafe extern "system" fn password(this: *mut c_void, out: *mut *mut Wide) -> Hr
         let Some(text) = &s.options.password else {
             return ABORT;
         };
-        match s.api.password(text) {
+        match s.api.utf16(text) {
             Ok(p) => {
                 *out = p;
                 OK

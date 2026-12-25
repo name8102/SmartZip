@@ -1,6 +1,6 @@
 # SmartZip 后端架构
 
-[产品范围](requirements.md)是智能解压、归档浏览与有限预览；CLI 和 GUI 不各自实现一次解压。当前任务和输出契约见[任务、输出与历史](task-system.md)，重构的目标及边界见[后端方案](backend-refactor.md)。早期跨平台重写草案仍可在提交 `1f3e411` 中查阅。
+[产品范围](requirements.md)覆盖创建、修改、智能解压、浏览和预览。CLI、GUI 和服务不各自实现一套归档逻辑。当前任务和输出契约见[任务、输出与历史](task-system.md)，重构的目标及边界见[后端方案](backend-refactor.md)。早期跨平台重写草案仍可在提交 `1f3e411` 中查阅。
 
 | crate | 职责 |
 | --- | --- |

@@ -1,4 +1,8 @@
-//! Archive workers own their runtime and database; only messages cross the UI boundary.
+//! Jobs keep non-Send database handles on their own worker thread. A single
+//! process-lifetime I/O reactor keeps archive pipes alive between previews.
+pub(crate) mod operations;
+pub(crate) mod plans;
+mod summary;
 use async_trait::async_trait;
 use smartzip_core::{TaskEvent, TaskEventKind};
 use smartzip_engine::{
@@ -12,6 +16,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
 };
+use summary::category_label;
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
 
@@ -21,17 +26,66 @@ pub enum TaskOperation {
     Detect,
     List,
     Test,
+    Create,
+    Check,
+    Recover,
+    Digest,
+    Manifest,
+    VerifyManifest,
+    Selection,
+}
+impl TaskOperation {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Selection => "提取成员",
+            Self::List => "浏览",
+            Self::Extract => "解压",
+            Self::Test => "分卷诊断",
+            Self::Detect => "识别",
+            Self::Create => "压缩",
+            Self::Check => "校验归档",
+            Self::Recover => "抢救文件",
+            Self::Digest => "计算摘要",
+            Self::Manifest => "生成清单",
+            Self::VerifyManifest => "核对清单",
+        }
+    }
+    pub fn kind(self) -> &'static str {
+        match self {
+            Self::Selection => "extract",
+            Self::List => "list",
+            Self::Extract => "extract",
+            Self::Test => "test",
+            Self::Detect => "detect",
+            Self::Create => "create",
+            Self::Check => "verify",
+            Self::Recover => "recover",
+            Self::Digest => "hash",
+            Self::Manifest | Self::VerifyManifest => "checksum",
+        }
+    }
+    fn auxiliary(self) -> bool {
+        !matches!(self, Self::Extract | Self::List | Self::Detect | Self::Test)
+    }
+    pub fn durable(self) -> bool {
+        self == Self::Extract || self.auxiliary()
+    }
 }
 #[derive(Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct TaskSettings {
     pub queued_task_id: Option<String>,
+    pub creation: Option<operations::Creation>,
+    pub tools: operations::Tools,
+    pub plan: Option<smartzip_engine::planning::PlanOptions>,
+    pub selection: Option<plans::Selection>,
     pub force: bool,
     pub output: Option<PathBuf>,
     pub recursive: Option<bool>,
     pub smart_layout: Option<bool>,
     pub auto_encoding: Option<bool>,
-    pub delete_source: bool,
+    /// None inherits the profile, true explicitly requests Trash, never Delete.
+    pub delete_source: Option<bool>,
     #[serde(skip)]
     pub passwords: Vec<String>,
     pub temporary_passwords: bool,
@@ -42,6 +96,35 @@ pub struct JobRequest {
     pub paths: Vec<PathBuf>,
     pub settings: TaskSettings,
     pub resolved: Option<smartzip_config::ResolvedConfig>,
+}
+impl TaskSettings {
+    pub fn source_action(
+        &self,
+        config: Option<&smartzip_config::SmartZipConfig>,
+    ) -> smartzip_config::Cleanup {
+        use smartzip_config::Cleanup;
+        match self.delete_source {
+            Some(true) => Cleanup::Trash,
+            Some(false) => Cleanup::Keep,
+            None => config.map_or(Cleanup::Keep, |c| c.extraction.cleanup.sources),
+        }
+    }
+}
+impl JobRequest {
+    pub fn durable(&self) -> bool {
+        self.operation.durable()
+            && !self
+                .settings
+                .selection
+                .as_ref()
+                .is_some_and(|p| p.temporary_source)
+    }
+    pub fn release(&mut self) {
+        self.settings.passwords.clear();
+        if let Some(s) = self.settings.selection.as_mut() {
+            s.live = None;
+        }
+    }
 }
 pub enum InteractionRequest {
     Duplicate {
@@ -91,6 +174,7 @@ pub(crate) enum JobDetail {
     #[default]
     None,
     Archive(Arc<crate::archive_browser::ArchiveView>),
+    Work(operations::Report),
     Extract(Box<smartzip_engine::ExtractWorkflowResult>),
     Detect(Box<smartzip_engine::FileAwareDetectResult>),
     Test(Box<smartzip_engine::TestWorkflowResult>),
@@ -99,6 +183,7 @@ pub(crate) enum JobDetail {
 impl JobDetail {
     pub(crate) fn report(&self) -> Vec<String> {
         match self {
+            Self::Work(report) => report.lines.iter().take(120).cloned().collect(),
             Self::Detect(result) => {
                 let mut lines = vec![format!("检测到 {} 个内嵌归档候选", result.embedded_count)];
                 lines.extend(result.reason.iter().cloned());
@@ -110,7 +195,7 @@ impl JobDetail {
                 .iter()
                 .map(|duplicate| {
                     format!(
-                        "{} · {} · 上次成功：{} · 输出：{}",
+                        "{} · {} · 上次成功：{}（{}） · 当时的位置：{}",
                         if duplicate.pending {
                             "待决定"
                         } else {
@@ -118,23 +203,67 @@ impl JobDetail {
                         },
                         duplicate.path.display(),
                         duplicate.last_success_at,
+                        duplicate.remote_device.as_deref().map_or_else(
+                            || "本机".into(),
+                            |d| format!("设备 {}", d.chars().take(8).collect::<String>())
+                        ),
                         duplicate
                             .output
                             .as_deref()
                             .map_or_else(|| "未知".into(), |path| path.display().to_string())
                     )
                 })
+                .chain(result.archive_results.iter().flat_map(|archive| {
+                    let count = archive.member_failures.len();
+                    let summary = if count > 0 || archive.incremental > 0 {
+                        Some(format!(
+                            "已写入 {} 项 · 复用 {} 项 · 失败 {} 项",
+                            archive.written, archive.incremental, count
+                        ))
+                    } else {
+                        None
+                    };
+                    summary
+                        .into_iter()
+                        .chain(archive.member_failures.iter().map(|failure| {
+                            let reason =
+                                category_label(&failure.category).unwrap_or(&failure.reason);
+                            let suffix = if failure.incomplete_path.is_some() {
+                                "，已隔离保留"
+                            } else {
+                                ""
+                            };
+                            format!("{} · {reason}{suffix}", failure.path.display())
+                        }))
+                }))
+                .take(120)
                 .collect(),
             _ => Vec::new(),
         }
     }
 
+    pub(crate) fn retained(&self) -> Vec<PathBuf> {
+        let Self::Extract(result) = self else {
+            return vec![];
+        };
+        result
+            .archive_results
+            .iter()
+            .flat_map(|r| &r.member_failures)
+            .filter_map(|item| item.incomplete_path.clone())
+            .collect()
+    }
+
     pub(crate) fn has_diagnostics(&self) -> bool {
-        matches!(self, Self::Extract(_) | Self::Detect(_) | Self::Test(_))
+        matches!(
+            self,
+            Self::Extract(_) | Self::Detect(_) | Self::Test(_) | Self::Work(_)
+        )
     }
 
     pub(crate) fn diagnostics(&self) -> Option<serde_json::Result<String>> {
         Some(match self {
+            Self::Work(report) => serde_json::to_string_pretty(report),
             Self::Extract(result) => serde_json::to_string_pretty(result),
             Self::Detect(result) => serde_json::to_string_pretty(result),
             Self::Test(result) => serde_json::to_string_pretty(result),
@@ -187,6 +316,7 @@ fn integrity_report(files: &[smartzip_archive::integrity::TestArchiveReport]) ->
 }
 
 pub enum JobMessage {
+    Step(String, Option<f32>),
     Event(TaskEvent),
     Prompt(InteractionRequest),
     Finished(JobOutcome),
@@ -197,6 +327,11 @@ struct Mailbox(Arc<Mutex<VecDeque<JobMessage>>>);
 impl Mailbox {
     fn push(&self, message: JobMessage) {
         let mut queue = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(message, JobMessage::Step(..))
+            && matches!(queue.back(), Some(JobMessage::Step(..)))
+        {
+            queue.pop_back();
+        }
         // Only adjacent progress events are interchangeable; preserve route and phase ordering.
         if let JobMessage::Event(event) = &message {
             if matches!(event.kind, TaskEventKind::Progress(_)) {
@@ -261,6 +396,21 @@ impl Drop for JobHandle {
     }
 }
 
+pub(crate) fn io_runtime() -> Result<&'static tokio::runtime::Runtime, String> {
+    static IO: std::sync::OnceLock<Result<tokio::runtime::Runtime, String>> =
+        std::sync::OnceLock::new();
+    IO.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .thread_name("smartzip-io")
+            .worker_threads(3)
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())
+    })
+    .as_ref()
+    .map_err(Clone::clone)
+}
+
 pub fn spawn_job_at(request: JobRequest, queue_position: i64) -> Result<JobHandle, String> {
     if request.paths.is_empty() {
         return Err("请先添加文件".into());
@@ -282,10 +432,7 @@ pub fn spawn_job_at(request: JobRequest, queue_position: i64) -> Result<JobHandl
         .name("smartzip-archive".into())
         .spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(|e| e.to_string())?;
+                let runtime = io_runtime()?;
                 runtime.block_on(run_job(
                     request,
                     queue_position,
@@ -432,6 +579,12 @@ fn load_policy(request: &JobRequest) -> Result<CompiledRunPolicy, Box<dyn std::e
         smartzip_config::ResolvedConfig::load(selected.as_deref())?
     };
     let mut patches = Vec::new();
+    if let Some(trash) = request.settings.delete_source {
+        patches.push((
+            "extraction.cleanup.sources".into(),
+            toml::Value::String(if trash { "trash" } else { "keep" }.into()),
+        ));
+    }
     if let Some(value) = request.settings.recursive {
         patches.push((
             "extraction.recursion.enabled".into(),
@@ -459,6 +612,14 @@ fn load_policy(request: &JobRequest) -> Result<CompiledRunPolicy, Box<dyn std::e
             "extraction.output.directory".into(),
             toml::Value::String(std::path::absolute(output)?.to_string_lossy().into_owned()),
         ));
+    }
+    // An explicit preview can turn default cleanup off for this operation.
+    // Avoid silently re-enabling it when the engine resolves global defaults.
+    if let Some(plan) = &request.settings.plan {
+        let cleanup = &mut resolved.values.extraction.cleanup;
+        cleanup.system_files = plan.clean_system;
+        cleanup.empty_directories = plan.clean_empty;
+        cleanup.patterns = plan.clean_patterns.clone();
     }
     resolved.apply(&patches)?;
     if request.settings.temporary_passwords {
@@ -538,6 +699,9 @@ async fn run_job_inner(
     roots: Arc<smartzip_engine::task_manager::TaskManager>,
 ) -> Result<JobOutcome, Box<dyn std::error::Error>> {
     use smartzip_engine::history::TaskHistoryRecorder;
+    if request.operation.auxiliary() {
+        return operations::run(&request, &mailbox, &cancellation).await;
+    }
     let policy = load_policy(&request)?;
     let c = policy.values();
     let db = open_database(&policy)?;
@@ -553,8 +717,9 @@ async fn run_job_inner(
     let engine = SmartZipEngine::default()
         .with_cancellation_token(cancellation.clone())
         .with_task_manager(roots.clone())
-        .with_source_recycling(request.settings.delete_source)
+        .with_incomplete_retention(true)
         .with_run_policy(policy.clone());
+    let engine = plans::configured(engine, &request)?;
     let prompts = Prompter {
         remember_at: db
             .as_ref()
@@ -584,37 +749,15 @@ async fn run_job_inner(
     let password_prompt = interactive.then_some(&prompts as &dyn InteractivePasswordPrompter);
     let path = request.paths[0].clone();
     let (status, detail) = match request.operation {
+        TaskOperation::Selection
+        | TaskOperation::Check
+        | TaskOperation::Recover
+        | TaskOperation::Digest
+        | TaskOperation::Create
+        | TaskOperation::Manifest
+        | TaskOperation::VerifyManifest => unreachable!(),
         TaskOperation::Extract => {
-            let inputs = request
-                .paths
-                .iter()
-                .map(std::path::absolute)
-                .collect::<Result<Vec<_>, _>>()?;
-            let output_dir = request
-                .settings
-                .output
-                .clone()
-                .map(std::path::absolute)
-                .transpose()?
-                .unwrap_or_else(|| {
-                    inputs[0]
-                        .parent()
-                        .expect("absolute input path has a parent")
-                        .to_path_buf()
-                });
-            let workflow_request = smartzip_engine::ExtractWorkflowRequest {
-                inputs: inputs.clone(),
-                output_dir: output_dir.clone(),
-                recursion_limit: c.extraction.recursion.max_depth,
-                encoding_mode: encoding,
-                scanner,
-                password_candidates: candidates,
-                layout_policy: smartzip_engine::layout::OutputLayoutPolicy::Conservative,
-                single_root_name_policy: smartzip_engine::layout::SingleRootNamePolicy::Auto,
-                embedded_scan_mode: smartzip_core::EmbeddedScanMode::Auto,
-                force: request.settings.force,
-                limits: c.limits.clone(),
-            };
+            let workflow_request = plans::extraction_request(&request, &policy)?;
             let mut prepared =
                 smartzip_engine::PreparedExtractTask::new(policy.clone(), workflow_request)?;
             if let Some(id) = &request.settings.queued_task_id {
@@ -665,7 +808,7 @@ async fn run_job_inner(
         }
         TaskOperation::List => {
             let result = engine
-                .list_archive_with_listener_interactive(
+                .open_archive(
                     &backend,
                     passwords,
                     smartzip_engine::ListArchiveRequest {
@@ -682,9 +825,7 @@ async fn run_job_inner(
                 .await?;
             (
                 "completed".into(),
-                JobDetail::Archive(Arc::new(crate::archive_browser::ArchiveView::new(
-                    result, backend,
-                ))),
+                JobDetail::Archive(Arc::new(crate::archive_browser::ArchiveView::new(result)?)),
             )
         }
         TaskOperation::Test => {

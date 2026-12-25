@@ -12,6 +12,11 @@ path = "src/main.rs"
 
 [dependencies]
 gpui.workspace = true
+rust-embed = {version="8.14", features=["debug-embed"]}
+smartzip-files = {workspace = true, features=["clipboard"]}
+smartzip-encoding.workspace = true
+zip.workspace = true
+encoding_rs = "0.8"
 smartzip-engine.workspace = true
 smartzip-scanner.workspace = true
 smartzip-archive.workspace = true
@@ -20,7 +25,8 @@ smartzip-core.workspace = true
 smartzip-db.workspace = true
 smartzip-passwords.workspace = true
 smartzip-platform.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["net"] }
+uuid.workspace = true
 tokio-util.workspace = true
 serde_json.workspace = true
 serde.workspace = true
@@ -30,4 +36,4 @@ toml.workspace = true
 tempfile.workspace = true
 chrono = "0.4"
 url = "2"
-image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "bmp", "webp", "tiff", "ico"] }

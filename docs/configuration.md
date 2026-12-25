@@ -91,7 +91,9 @@ mode = "off"
 | `extraction.cleanup.sources` | `keep/trash/delete`；仅作用于可以回收的成功逻辑归档，默认 `keep` |
 | `extraction.output.destination` | 默认 `first-input-parent`，整个批次使用首个输入的父目录；`directory` 要求同时设置 `directory` 路径 |
 | `extraction.on_error` | `continue/stop`；`stop` 完成本次失败清理后停止后续队列 |
-| `extraction.cleanup.nested_archives` | `keep/trash/delete`；默认 `trash`，只清理完整成功提交的内层归档 |
+| `extraction.cleanup.nested_archives` | `keep/trash/delete`；默认 `keep`，只清理完整成功提交的内层归档 |
+| `extraction.cleanup.system_files` / `empty_directories` | 默认 `false`；忽略系统元数据或过滤后为空的目录 |
+| `extraction.cleanup.patterns` | 默认 `[]`；按归档内相对路径排除待输出成员，不删除目标已有文件 |
 | `passwords.mode` | `auto/manual/off`；`manual` 仅显式密码；`off` 不使用凭据，仍可尝试无密码打开 |
 | `passwords.sources` | 默认依次为 `manual/known/batch/empty/database`；未列出的来源不读取、不补充 |
 | `passwords.database_limit` | 默认 0（不限）；正数限制数据库候选数量 |
@@ -128,7 +130,7 @@ smartzip extract archive.zip --dry-run
 smartzip extract archive.zip --json
 ```
 
-当前 `--explain` 和 `--dry-run` 都只生成配置阶段计划：不读归档、不探测后端、不访问数据库，也不准确预演嵌套成员与最终布局；这些动态内容标记为运行后才能确定。`--dry-run` 尚未增加列表预演。
+`--explain` 只解释配置。提取的 `--dry-run` 会打开归档，预览本层成员、实际路径及冲突，但不创建目标和任务记录。见[解压预览、整理和清理](extraction-planning.md)。
 
 运行事件新增结构化 `Decision`，包含 `stage/action/reason/policy_key/source/detail`，用于策略跳过与需要确认的决定；已有路由、密码、编码、布局事件继续保留。任务记录保存一次配置快照，快照不含手动密码。完整事件可通过 JSON 或启用的任务历史查看。
 

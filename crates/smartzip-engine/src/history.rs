@@ -143,6 +143,7 @@ impl<'a> FileExtractionRow<'a> {
             encoding: match encoding {
                 EncodingMode::Auto => None,
                 EncodingMode::Override(name) => Some(name),
+                EncodingMode::PerMember(_) => Some("mixed"),
             },
             encoding_corrected: false,
             damaged_volumes_json: confirmed,
@@ -200,6 +201,15 @@ pub struct KnownArchiveEncoding<'a> {
 /// All methods are called synchronously from the engine's async loop; they
 /// should return quickly and swallow storage errors internally.
 pub trait TaskHistoryRecorder {
+    /// Only a prompt may use a remote observation. Skip decisions consult
+    /// the local repository regardless of synchronization.
+    fn remote_success(
+        &self,
+        _hash: &str,
+        _size: i64,
+    ) -> Option<smartzip_db::history::HistoryEntry> {
+        None
+    }
     fn previous_success(
         &self,
         _hash: &str,
@@ -306,7 +316,24 @@ impl<'a> DbTaskHistoryRecorder<'a> {
     }
 }
 
+fn remote_success(
+    conn: &rusqlite::Connection,
+    hash: &str,
+    size: i64,
+) -> Option<smartzip_db::history::HistoryEntry> {
+    match smartzip_db::history::HistoryRepository::new(conn).previous_success(hash, size) {
+        Ok(hit) => hit.filter(|entry| !entry.local),
+        Err(e) => {
+            DbTaskHistoryRecorder::warn("shared history lookup", e);
+            None
+        }
+    }
+}
+
 impl<'a> TaskHistoryRecorder for DbTaskHistoryRecorder<'a> {
+    fn remote_success(&self, hash: &str, size: i64) -> Option<smartzip_db::history::HistoryEntry> {
+        remote_success(self.conn, hash, size)
+    }
     fn previous_success(
         &self,
         hash: &str,
@@ -586,6 +613,9 @@ pub struct RunStores<'a> {
     pub known_files: Option<&'a DbKnownArchiveStore<'a>>,
 }
 impl TaskHistoryRecorder for RunStores<'_> {
+    fn remote_success(&self, hash: &str, size: i64) -> Option<smartzip_db::history::HistoryEntry> {
+        remote_success(self.known_files?.connection, hash, size)
+    }
     fn previous_success(
         &self,
         hash: &str,

@@ -1,8 +1,19 @@
 use super::*;
-use gpui::component::{
-    checkbox::Checkbox,
-    tab::{Tab, TabBar},
-};
+use gpui::component::checkbox::Checkbox;
+
+#[derive(Clone, Copy)]
+enum Use {
+    Reveal,
+    Edit,
+    Copy,
+    Fill,
+}
+const FILTERS: [(&str, &str); 4] = [
+    ("", "全部"),
+    ("enabled", "已启用"),
+    ("pinned", "已置顶"),
+    ("disabled", "已禁用"),
+];
 
 impl View {
     pub(super) fn password_file(&mut self, export: bool, cx: &mut Context<Self>) {
@@ -43,8 +54,11 @@ impl View {
                                         &path,
                                         "gui-import",
                                     )
-                                    .map(|n| {
-                                        format!("已处理 {n} 个非空输入行（包含重复行），列表已更新")
+                                    .map(|(lines, added)| {
+                                        format!(
+                                            "导入 {lines} 行 · 新增 {added} 条 · 重复 {} 条",
+                                            lines - added
+                                        )
                                     }),
                                 )
                             });
@@ -56,42 +70,6 @@ impl View {
             .detach();
         }
     }
-    pub(super) fn toggle_password(&mut self, id: i64, cx: &mut Context<Self>) {
-        self.password_reveal_generation += 1;
-        self.revealed_password = None;
-        if self.password_reveal_request == Some(id) {
-            self.password_reveal_request = None;
-            cx.notify();
-            return;
-        }
-        self.password_reveal_request = Some(id);
-        let generation = self.password_reveal_generation;
-        let task = cx
-            .background_executor()
-            .spawn(async move { library::read_password(&LibraryOptions::default(), id) });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                if this.password_reveal_generation != generation || this.page != Page::Passwords {
-                    return;
-                }
-                match result {
-                    Ok(value) => this.revealed_password = Some((id, value)),
-                    Err(error) => {
-                        this.password_reveal_request = None;
-                        this.shared.update(cx, |state, cx| {
-                            state.message = error;
-                            cx.notify();
-                        });
-                    }
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-
     fn password_action(
         &mut self,
         ids: Vec<i64>,
@@ -146,564 +124,717 @@ impl View {
         }
     }
 
-    pub(super) fn passwords(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn close_password_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.password_form = false;
+        self.editing_password = None;
+        self.input.update(cx, |s, cx| s.set_value("", window, cx));
+        self.password_source
+            .update(cx, |s, cx| s.set_value("", window, cx));
+        self.cleanup_candidates = None;
+        self.cleanup_open = false;
+        self.revealed_password = None;
+        self.password_reveal_request = None;
+        self.password_reveal_generation += 1;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    fn form(
+        &mut self,
+        record: Option<i64>,
+        value: String,
+        source: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        use gpui::Focusable;
+        self.close_password_form(w, cx);
+        self.password_form = true;
+        self.editing_password = record;
+        self.input.update(cx, |s, cx| s.set_value(value, w, cx));
+        self.password_source
+            .update(cx, |s, cx| s.set_value(source, w, cx));
+        self.input.focus_handle(cx).focus(w, cx);
+        cx.notify();
+    }
+
+    pub(super) fn save_password(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.password_form || self.saving_password || self.shared.read(cx).library_busy {
+            return;
+        }
+        let value = self.input.read(cx).value().to_string();
+        let id = self.editing_password;
+        let source = self.password_source.read(cx).value().trim().to_owned();
+        let source = if source.is_empty() {
+            "manual".into()
+        } else {
+            source
+        };
+        if value.is_empty() {
+            self.shared.update(cx, |s, cx| {
+                s.message = "请填写密码".into();
+                cx.notify();
+            });
+            return;
+        }
+        self.saving_password = true;
+        let generation = self.password_reveal_generation;
+        let task = cx.background_executor().spawn(async move {
+            let options = LibraryOptions::default();
+            if let Some(id) = id {
+                library::edit_password(&options, id, &value, &source)
+            } else {
+                library::add_password(&options, &value, &source, false).map(|_| "密码已保存".into())
+            }
+        });
+        cx.spawn_in(w, async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update_in(cx, |t, w, cx| {
+                t.saving_password = false;
+                if result.is_ok() && t.password_reveal_generation == generation {
+                    t.close_password_form(w, cx);
+                }
+                t.shared.update(cx, |s, cx| {
+                    if result.is_ok() {
+                        s.reload_passwords();
+                    }
+                    s.message = result.unwrap_or_else(|e| e);
+                    cx.notify();
+                });
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn password_value(&mut self, id: i64, action: Use, w: &mut Window, cx: &mut Context<Self>) {
+        self.password_reveal_generation += 1;
+        self.revealed_password = None;
+        if matches!(action, Use::Reveal) && self.password_reveal_request == Some(id) {
+            self.password_reveal_request = None;
+            cx.notify();
+            return;
+        }
+        self.password_reveal_request = matches!(action, Use::Reveal).then_some(id);
+        let generation = self.password_reveal_generation;
+        let prompt = self.selected_prompt(cx);
+        let task = cx
+            .background_executor()
+            .spawn(async move { library::read_password(&LibraryOptions::default(), id) });
+        cx.spawn_in(w, async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update_in(cx, |t, w, cx| {
+                if t.password_reveal_generation != generation || t.page != Page::Passwords {
+                    return;
+                }
+                let Some(row) = t
+                    .shared
+                    .read(cx)
+                    .passwords
+                    .iter()
+                    .find(|r| r.id == id)
+                    .cloned()
+                else {
+                    return;
+                };
+                match result {
+                    Ok(value) => match action {
+                        Use::Edit => t.form(Some(id), value, row.source, w, cx),
+                        Use::Copy => {
+                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(value));
+                            t.shared.update(cx, |s, cx| {
+                                s.message = "已复制密码".into();
+                                cx.notify();
+                            });
+                        }
+                        Use::Reveal => t.revealed_password = Some((id, value)),
+                        Use::Fill => {
+                            // Fill a single still-open request, without submitting it.
+                            if prompt.is_some() && prompt == t.selected_prompt(cx) && !row.disabled
+                            {
+                                use gpui::Focusable;
+                                t.prompt_secret
+                                    .update(cx, |s, cx| s.set_value(value, w, cx));
+                                t.prompt_secret.focus_handle(cx).focus(w, cx);
+                            }
+                        }
+                    },
+                    Err(e) => {
+                        t.password_reveal_request = None;
+                        t.shared.update(cx, |s, cx| {
+                            s.message = e;
+                            cx.notify();
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn export_password_file(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let answer = confirm(
+            window,
+            "导出明文密码？",
+            Some("保存已启用的密码，每行一个。明文文件不会自动同步，目标文件必须是新文件。"),
+            &["取消", "选择保存位置…"],
+            cx,
+        );
+        cx.spawn(async move |weak, cx| {
+            if answer.await == Ok(1) {
+                let _ = weak.update(cx, |t, cx| t.password_file(true, cx));
+            }
+        })
+        .detach();
+    }
+
+    fn cleanup_password_library(&mut self, cx: &mut Context<Self>) {
+        let Ok(limit) = self.cleanup_limit.read(cx).value().parse::<usize>() else {
+            self.shared.update(cx, |s, cx| {
+                s.message = "请填写要保留的数量".into();
+                cx.notify();
+            });
+            return;
+        };
+        let task = cx.background_executor().spawn(async move {
+            library::cleanup_passwords(&LibraryOptions::default(), limit, None, false)
+        });
+        cx.spawn(async move |weak, cx| {
+            let result = task.await;
+            let _ = weak.update(cx, |t, cx| {
+                if !t.cleanup_open || t.cleanup_limit.read(cx).value().parse::<usize>() != Ok(limit)
+                {
+                    return;
+                }
+                match result {
+                    Ok(ids) => {
+                        t.cleanup_candidates = Some(ids);
+                        cx.notify();
+                    }
+                    Err(e) => t.shared.update(cx, |s, cx| {
+                        s.message = e;
+                        cx.notify();
+                    }),
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn passwords(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        use library::PasswordAction as Action;
         let state = self.shared.read(cx);
-        let rows = state.passwords.clone();
-        let sync = state.password_sync.clone();
-        let query = state.password_query.clone();
-        let more = state.password_more;
-        let busy = state.library_busy;
+        let q = &state.password_query;
+        let more = q.offset + state.passwords.len() < state.password_count;
         let loading = state.password_loading;
-        let selected = self.password_selection.len();
-        let filters = [
-            ("", "全部"),
-            ("enabled", "启用"),
-            ("disabled", "禁用"),
-            ("pinned", "置顶"),
-        ];
-        let filter_index = filters
-            .iter()
-            .position(|(status, _)| *status == query.status)
-            .unwrap_or(0);
-        let page_ids: Vec<_> = rows.iter().map(|row| row.id).collect();
-        let all_selected = !page_ids.is_empty()
-            && page_ids
-                .iter()
-                .all(|id| self.password_selection.contains(id));
-        div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .flex_wrap()
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(sync),
-                    )
-                    .child(
-                        control("refresh-memory")
-                            .label("刷新")
-                            .disabled(loading)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.shared.update(cx, |s, cx| {
-                                    s.reload_passwords();
-                                    cx.notify();
-                                })
-                            })),
-                    ),
-            )
-            .when_some(self.editing_password, |el, id| {
-                el.child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .items_center()
-                        .flex_wrap()
-                        .child(format!("编辑 #{id} · 更改密码后不沿用原验证记录"))
-                        .child(
-                            control("cancel-pw-edit")
-                                .label("取消编辑")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.editing_password = None;
-                                    this.input.update(cx, |s, cx| s.set_value("", window, cx));
-                                    cx.notify();
-                                })),
-                        ),
-                )
+        let busy = state.library_busy || self.saving_password;
+        let muted = cx.theme().muted_foreground;
+        let border = cx.theme().border;
+        let wide = window.viewport_size().width >= px(960.);
+        let ids = state.passwords.iter().map(|v| v.id).collect::<Vec<_>>();
+        let all = !ids.is_empty() && ids.iter().all(|i| self.password_selection.contains(i));
+        let picked = self.password_selection.len();
+        let fill = self.selected_prompt(cx).is_some_and(|(preview, id, _)| {
+            let queue = if preview {
+                &state.previews
+            } else {
+                &state.queue
+            };
+            queue.jobs.iter().any(|j| {
+                j.id == id && matches!(j.prompt, Some(InteractionRequest::Password { .. }))
             })
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .flex_wrap()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(160.))
-                            .child(Input::new(&self.input).large().mask_toggle()),
-                    )
-                    .child(
-                        control("add-password")
-                            .primary()
-                            .label(if self.editing_password.is_some() {
-                                "保存修改"
-                            } else {
-                                "添加密码"
-                            })
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                let value = this.input.read(cx).value().to_string();
-                                if value.is_empty() {
-                                    return;
-                                }
-                                let editing = this.editing_password.take();
-                                this.shared.update(cx, |s, cx| {
-                                    s.background(move || {
-                                        if let Some(id) = editing {
-                                            return LibraryMessage::Mutation(
-                                                library::edit_password(
-                                                    &LibraryOptions::default(),
-                                                    id,
-                                                    &value,
-                                                ),
-                                            );
-                                        }
-                                        LibraryMessage::Mutation(
-                                            library::add_password(
-                                                &LibraryOptions::default(),
-                                                &value,
-                                                "manual",
-                                                false,
-                                            )
-                                            .map(|_| "密码已保存".into()),
-                                        )
-                                    });
-                                    cx.notify();
-                                });
-                                this.input
-                                    .update(cx, |input, cx| input.set_value("", window, cx));
-                            })),
-                    )
-                    .child(
-                        control("import-passwords")
-                            .label("导入…")
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.password_file(false, cx))),
-                    )
-                    .child(
-                        control("export-passwords")
-                            .label("导出…")
-                            .disabled(busy)
-                            .on_click(cx.listener(|_, _, window, cx| {
-                                let answer = confirm(
-                                    window,
-                                    "导出明文密码？",
-                                    Some(
-                                        "所有启用的密码将写入本地文本文件，请选择可信的保存位置。",
-                                    ),
-                                    &["取消", "选择保存位置"],
-                                    cx,
-                                );
-                                cx.spawn(async move |this, cx| {
-                                    if answer.await == Ok(1) {
-                                        let _ = this
-                                            .update(cx, |this, cx| this.password_file(true, cx));
-                                    }
-                                })
-                                .detach();
-                            })),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&self.password_search).large().cleanable(true)),
-                    )
-                    .child(
-                        control("password-search")
-                            .label("搜索")
-                            .disabled(loading)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let text = this.password_search.read(cx).value().to_string();
-                                this.shared.update(cx, |s, cx| {
-                                    s.password_query.text = text;
-                                    s.password_query.offset = 0;
-                                    s.reload_passwords();
-                                    cx.notify();
-                                });
-                            })),
-                    ),
-            )
-            .child(
-                TabBar::new("password-filters")
-                    .underline()
-                    .selected_index(filter_index)
-                    .children(filters.iter().map(|(_, label)| Tab::new().label(*label)))
-                    .on_click(cx.listener(move |this, index: &usize, _, cx| {
-                        this.shared.update(cx, |s, cx| {
-                            s.password_query.status = filters[*index].0.into();
+        });
+        let filter = FILTERS
+            .iter()
+            .position(|(s, _)| *s == q.status)
+            .unwrap_or_default();
+        let mut page = div().flex().flex_col().flex_1().min_h_0().min_w_0().child(
+            div()
+                .flex()
+                .flex_shrink_0()
+                .items_center()
+                .flex_wrap()
+                .gap_2()
+                .px_4()
+                .py_2()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(162.))
+                        .child(Input::new(&self.password_search).cleanable(true)),
+                )
+                .child(codec::choose(
+                    "pw-filter",
+                    FILTERS[filter].1,
+                    FILTERS.iter().map(|s| s.1.to_owned()).collect(),
+                    Some(filter),
+                    cx,
+                    |t, i, _, cx| {
+                        t.shared.update(cx, |s, cx| {
+                            s.password_query.status = FILTERS[i].0.into();
                             s.password_query.offset = 0;
                             s.reload_passwords();
                             cx.notify();
                         })
-                    })),
-            )
-            .child(
+                    },
+                ))
+                .child(
+                    Button::new("pw-add")
+                        .primary()
+                        .icon(IconName::Plus)
+                        .label("添加")
+                        .disabled(busy || self.password_form)
+                        .on_click(cx.listener(|t, _, w, cx| {
+                            t.form(None, String::new(), String::new(), w, cx)
+                        })),
+                )
+                .child(
+                    Button::new("pw-import")
+                        .outline()
+                        .label("导入…")
+                        .disabled(busy)
+                        .on_click(cx.listener(|t, _, _, cx| t.password_file(false, cx))),
+                )
+                .child(
+                    Button::new("pw-export")
+                        .ghost()
+                        .label("导出…")
+                        .disabled(busy)
+                        .on_click(cx.listener(|t, _, w, cx| t.export_password_file(w, cx))),
+                )
+                .child(
+                    Button::new("pw-clean")
+                        .ghost()
+                        .label("整理…")
+                        .disabled(busy || self.password_form)
+                        .on_click(cx.listener(|t, _, _, cx| {
+                            t.cleanup_open = !t.cleanup_open;
+                            t.cleanup_candidates = None;
+                            cx.notify();
+                        })),
+                ),
+        );
+        if self.password_form {
+            page = page.child(
                 div()
                     .flex()
+                    .flex_col()
                     .gap_2()
-                    .items_center()
-                    .flex_wrap()
-                    .min_h(px(32.))
-                    .child(
-                        Checkbox::new("password-select-page")
-                            .label("本页")
-                            .checked(all_selected)
-                            .disabled(page_ids.is_empty())
-                            .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                                for id in &page_ids {
-                                    if *checked {
-                                        this.password_selection.insert(*id);
-                                    } else {
-                                        this.password_selection.remove(id);
-                                    }
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .when(selected > 0, |el| {
-                        el.child(
-                            div()
-                                .text_sm()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(format!("已选 {selected} 条")),
-                        )
-                        .children(
-                            [
-                                (library::PasswordAction::Pin(true), "置顶"),
-                                (library::PasswordAction::Enable(false), "禁用"),
-                                (library::PasswordAction::Enable(true), "启用"),
-                                (library::PasswordAction::Delete, "删除"),
-                            ]
-                            .into_iter()
-                            .enumerate()
-                            .map(|(i, (action, label))| {
-                                control(("password-bulk", i))
-                                    .label(label)
-                                    .disabled(busy)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.password_action(
-                                            this.password_selection.iter().copied().collect(),
-                                            action,
-                                            window,
-                                            cx,
-                                        )
-                                    }))
-                            }),
-                        )
-                        .child(
-                            control("password-clear-selection")
-                                .label("取消选择")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.password_selection.clear();
-                                    cx.notify();
-                                })),
-                        )
-                    }),
-            )
-            .when(loading, |el| {
-                el.child(
-                    div()
-                        .text_base()
-                        .text_color(cx.theme().muted_foreground)
-                        .child("正在读取密码库…"),
-                )
-            })
-            .child(
-                div()
-                    .id("password-list")
-                    .max_h(px(480.))
-                    .overflow_y_scroll()
-                    .when(rows.is_empty() && !loading, |el| {
-                        el.child(
-                            div()
-                                .py_8()
-                                .text_base()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("没有匹配的密码记录"),
-                        )
+                    .px_4()
+                    .pb_3()
+                    .when_some(self.editing_password, |e, id| {
+                        e.child(div().text_xs().text_color(muted).child(format!(
+                            "编辑 #{id} · 改变密码值会清除旧关联，仅改来源则保留。"
+                        )))
                     })
-                    .children(rows.into_iter().map(|row| {
-                        let id = row.id;
-                        let selected = self.password_selection.contains(&id);
-                        let shown = self
-                            .revealed_password
-                            .as_ref()
-                            .filter(|(shown, _)| *shown == id)
-                            .map(|(_, v)| v.clone());
-                        let value = shown.clone().unwrap_or_else(|| row.masked.into());
+                    .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_3()
-                            .px_2()
-                            .py_3()
-                            .min_h(px(self.shared.read(cx).preferences.density.row_height()))
-                            .border_b_1()
-                            .border_color(cx.theme().border)
-                            .when(selected, |el| el.bg(cx.theme().sidebar_accent))
+                            .gap_2()
+                            .flex_wrap()
                             .child(
-                                Checkbox::new(("pw-select", id as u64))
-                                    .accessibility_label(format!("选择密码 {id}"))
-                                    .checked(selected)
-                                    .on_click(cx.listener(move |this, checked: &bool, _, cx| {
-                                        if *checked {
-                                            this.password_selection.insert(id);
-                                        } else {
-                                            this.password_selection.remove(&id);
-                                        }
-                                        cx.notify();
-                                    })),
+                                div()
+                                    .flex_1()
+                                    .min_w(px(150.))
+                                    .child(Input::new(&self.input).mask_toggle().disabled(busy)),
                             )
                             .child(
                                 div()
                                     .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap_2()
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .text_base()
-                                                    .text_ellipsis()
-                                                    .child(value),
-                                            )
-                                            .when(row.disabled, |el| {
-                                                el.child(
-                                                    div()
-                                                        .text_sm()
-                                                        .text_color(cx.theme().muted_foreground)
-                                                        .child("禁用"),
-                                                )
-                                            })
-                                            .when(row.pinned, |el| {
-                                                el.child(
-                                                    div()
-                                                        .text_sm()
-                                                        .text_color(cx.theme().muted_foreground)
-                                                        .child("置顶"),
-                                                )
-                                            }),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_sm()
-                                            .text_color(cx.theme().muted_foreground)
-                                            .text_ellipsis()
-                                            .child(format!(
-                                                "#{} · {} · 成功 {} · 关联 {} 个归档",
-                                                id, row.source, row.success_count, row.archives
-                                            )),
+                                    .min_w(px(118.))
+                                    .child(Input::new(&self.password_source).disabled(busy)),
+                            )
+                            .child(
+                                Button::new("save-password")
+                                    .primary()
+                                    .label("保存")
+                                    .disabled(busy)
+                                    .on_click(cx.listener(|t, _, w, cx| t.save_password(w, cx))),
+                            )
+                            .child(
+                                Button::new("cancel-password")
+                                    .ghost()
+                                    .label("取消")
+                                    .disabled(self.saving_password)
+                                    .on_click(
+                                        cx.listener(|t, _, w, cx| t.close_password_form(w, cx)),
                                     ),
-                            )
-                            .when_some(shown, |el, value| {
-                                let copy = value.clone();
-                                el.child(
-                                    control(("copy-password", id as u64))
-                                        .label("复制")
-                                        .on_click(move |_, _, cx| {
-                                            cx.write_to_clipboard(gpui::ClipboardItem::new_string(
-                                                copy.clone(),
-                                            ))
-                                        }),
-                                )
-                                .child(
-                                    control(("edit-password", id as u64))
-                                        .label("编辑")
-                                        .disabled(busy)
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.editing_password = Some(id);
-                                            this.input.update(cx, |input, cx| {
-                                                input.set_value(value.clone(), window, cx)
-                                            });
-                                            cx.notify();
-                                        })),
-                                )
-                            })
-                            .child(
-                                control(("pw-reveal", id as u64))
-                                    .tooltip(format!(
-                                        "最近成功：{}",
-                                        row.last_success_at.as_deref().unwrap_or("尚无")
-                                    ))
-                                    .label(if self.password_reveal_request == Some(id) {
-                                        "隐藏"
-                                    } else {
-                                        "显示"
-                                    })
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.toggle_password(id, cx)
-                                    })),
-                            )
-                            .child(
-                                control(("pw-pin", id as u64))
-                                    .label(if row.pinned { "取消置顶" } else { "置顶" })
-                                    .disabled(busy)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.password_action(
-                                            vec![id],
-                                            library::PasswordAction::Pin(!row.pinned),
-                                            window,
-                                            cx,
-                                        )
-                                    })),
-                            )
-                            .child(
-                                control(("pw-delete", id as u64))
-                                    .label("删除")
-                                    .disabled(busy)
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.password_action(
-                                            vec![id],
-                                            library::PasswordAction::Delete,
-                                            window,
-                                            cx,
-                                        )
-                                    })),
-                            )
-                    })),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(format!("第 {} 页", query.offset / library::PAGE_SIZE + 1))
-                    .child(
-                        div()
-                            .flex()
-                            .gap_1()
-                            .child(
-                                control("password-prev")
-                                    .label("上一页")
-                                    .disabled(query.offset == 0 || loading)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.shared.update(cx, |s, cx| {
-                                            s.password_query.offset = s
-                                                .password_query
-                                                .offset
-                                                .saturating_sub(library::PAGE_SIZE);
-                                            s.reload_passwords();
-                                            cx.notify();
-                                        })
-                                    })),
-                            )
-                            .child(
-                                control("password-next")
-                                    .label("下一页")
-                                    .disabled(!more || loading)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.shared.update(cx, |s, cx| {
-                                            s.password_query.offset += library::PAGE_SIZE;
-                                            s.reload_passwords();
-                                            cx.notify();
-                                        })
-                                    })),
                             ),
                     ),
-            )
+            );
+        }
+        if self.cleanup_open {
+            let mut row = div()
+                .flex()
+                .items_center()
+                .flex_wrap()
+                .gap_2()
+                .px_4()
+                .pb_2()
+                .text_sm();
+            if let Some(ids) = &self.cleanup_candidates {
+                row = row
+                    .child(format!(
+                        "将禁用 {} 条未置顶记录，以后可以重新启用。",
+                        ids.len()
+                    ))
+                    .child(
+                        Button::new("apply-clean")
+                            .outline()
+                            .label("确认禁用")
+                            .disabled(ids.is_empty() || busy)
+                            .on_click(cx.listener(|t, _, w, cx| {
+                                if let Some(ids) = t.cleanup_candidates.take() {
+                                    t.password_action(ids, Action::Cleanup, w, cx);
+                                }
+                                t.cleanup_open = false;
+                                cx.notify();
+                            })),
+                    );
+            } else {
+                row = row
+                    .child("保留前")
+                    .child(div().w(px(86.)).child(Input::new(&self.cleanup_limit)))
+                    .child("条和所有置顶记录")
+                    .child(
+                        Button::new("preview-clean")
+                            .outline()
+                            .label("预览")
+                            .on_click(cx.listener(|t, _, _, cx| t.cleanup_password_library(cx))),
+                    );
+            }
+            page =
+                page.child(
+                    row.child(Button::new("close-clean").ghost().label("取消").on_click(
+                        cx.listener(|t, _, _, cx| {
+                            t.cleanup_open = false;
+                            t.cleanup_candidates = None;
+                            cx.notify();
+                        }),
+                    )),
+                );
+        }
+        let head = div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .flex_wrap()
+            .gap_3()
+            .px_4()
+            .min_h(px(35.))
+            .border_y_1()
+            .border_color(border)
+            .text_xs()
+            .text_color(muted)
             .child(
+                Checkbox::new("pw-all")
+                    .checked(all)
+                    .disabled(ids.is_empty())
+                    .label("本页")
+                    .on_click(cx.listener(move |t, checked: &bool, _, cx| {
+                        if *checked {
+                            t.password_selection.extend(ids.iter().copied())
+                        } else {
+                            t.password_selection.clear();
+                        }
+                        cx.notify();
+                    })),
+            )
+            .when(picked > 0, |d| {
+                d.child(format!("已选 {picked} 条")).children(
+                    [
+                        (Action::Pin(true), "置顶"),
+                        (Action::Pin(false), "取消置顶"),
+                        (Action::Enable(true), "启用"),
+                        (Action::Enable(false), "禁用"),
+                        (Action::Delete, "删除"),
+                    ]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, (a, label))| {
+                        Button::new(("pw-batch", i))
+                            .small()
+                            .ghost()
+                            .label(label)
+                            .disabled(busy)
+                            .on_click(cx.listener(move |t, _, w, cx| {
+                                t.password_action(
+                                    t.password_selection.iter().copied().collect(),
+                                    a,
+                                    w,
+                                    cx,
+                                )
+                            }))
+                    }),
+                )
+            })
+            .when(picked == 0, |d| {
+                d.child(if loading {
+                    "正在查询…".to_owned()
+                } else {
+                    format!("{} 条", state.password_count)
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_ellipsis()
+                        .child(state.password_sync.clone()),
+                )
+                .child(
+                    Button::new("pw-reload")
+                        .ghost()
+                        .small()
+                        .label("刷新")
+                        .disabled(loading)
+                        .on_click(cx.listener(|t, _, _, cx| {
+                            t.shared.update(cx, |s, cx| {
+                                s.reload_passwords();
+                                cx.notify();
+                            })
+                        })),
+                )
+            });
+        page = page.child(head);
+        let mut rows = div()
+            .id(SharedString::from(format!(
+                "pw-rows-{}",
+                state.password_version
+            )))
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll();
+        if state.passwords.is_empty() && !loading {
+            rows = rows.child(if q.status.is_empty() && q.text.is_empty() {
+                empty_state(
+                    "还没有密码",
+                    "可以添加已知密码，或导入每行一个密码的文本文件。",
+                    cx,
+                )
+            } else {
+                empty_state("没有匹配项", "试试其他来源或清除筛选。", cx)
+            });
+        }
+        for r in &state.passwords {
+            let id = r.id;
+            let shown = self
+                .revealed_password
+                .as_ref()
+                .filter(|(who, _)| *who == id);
+            let disabled = r.disabled;
+            let pinned = r.pinned;
+            let checked = self.password_selection.contains(&id);
+            let label = match r.source.as_str() {
+                "manual" => "手动添加",
+                "import" | "gui-import" => "导入",
+                "verified" | "extract" => "解压保存",
+                s => s,
+            };
+            let recent = r.last_success_at.as_deref().map(history::local_time);
+            let subtitle = if disabled {
+                "已禁用".into()
+            } else if let Some(time) = recent {
+                format!(
+                    "最近使用 {time} · {} 次 · {} 个归档",
+                    r.success_count, r.archives
+                )
+            } else if pinned {
+                "已置顶".into()
+            } else {
+                String::new()
+            };
+            let mut row = div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .px_4()
+                .min_h(px(44.))
+                .py_1()
+                .border_b_1()
+                .border_color(border.opacity(0.6))
+                .text_sm()
+                .when(checked, |d| d.bg(cx.theme().sidebar_accent))
+                .child(
+                    Checkbox::new(("pw-choice", id as u64))
+                        .accessibility_label(format!("选择记录 {id}"))
+                        .checked(checked)
+                        .on_click(cx.listener(move |t, checked: &bool, _, cx| {
+                            if *checked {
+                                t.password_selection.insert(id);
+                            } else {
+                                t.password_selection.remove(&id);
+                            }
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_ellipsis()
+                                .child(shown.map_or_else(|| r.masked.into(), |(_, v)| v.clone())),
+                        )
+                        .when(!wide, |d| {
+                            d.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .text_ellipsis()
+                                    .child(format!("#{id}   {label}  {subtitle}")),
+                            )
+                        }),
+                )
+                .when(wide, |d| {
+                    d.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().text_ellipsis().child(format!("#{id}    {label}")))
+                            .when(!subtitle.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(muted)
+                                        .text_ellipsis()
+                                        .child(subtitle.clone()),
+                                )
+                            }),
+                    )
+                });
+            if fill && !disabled {
+                row = row.child(
+                    Button::new(("pw-fill", id as u64))
+                        .small()
+                        .primary()
+                        .label("填入")
+                        .on_click(
+                            cx.listener(move |t, _, w, cx| t.password_value(id, Use::Fill, w, cx)),
+                        ),
+                );
+            }
+            for (key, icon, title, action) in [
+                (
+                    "pw-see",
+                    IconName::Eye,
+                    if shown.is_some() {
+                        "隐藏"
+                    } else {
+                        "显示密码"
+                    },
+                    Use::Reveal,
+                ),
+                ("pw-copy", IconName::Copy, "复制密码", Use::Copy),
+                ("pw-edit", IconName::Pencil, "编辑密码和来源", Use::Edit),
+            ] {
+                row = row.child(
+                    Button::new((key, id as u64))
+                        .small()
+                        .ghost()
+                        .icon(icon)
+                        .accessibility_label(title)
+                        .tooltip(title)
+                        .disabled(busy || self.password_form)
+                        .when(key == "pw-see" && shown.is_some(), |b| b.primary())
+                        .on_click(
+                            cx.listener(move |t, _, w, cx| t.password_value(id, action, w, cx)),
+                        ),
+                );
+            }
+            row = row
+                .child(
+                    Button::new(("pw-pin", id as u64))
+                        .small()
+                        .ghost()
+                        .disabled(busy)
+                        .label(if pinned { "取消置顶" } else { "置顶" })
+                        .when(pinned, |b| b.primary())
+                        .on_click(cx.listener(move |t, _, w, cx| {
+                            t.password_action(vec![id], Action::Pin(!pinned), w, cx)
+                        })),
+                )
+                .child(
+                    Button::new(("pw-enable", id as u64))
+                        .small()
+                        .ghost()
+                        .disabled(busy)
+                        .label(if disabled { "启用" } else { "禁用" })
+                        .on_click(cx.listener(move |t, _, w, cx| {
+                            t.password_action(vec![id], Action::Enable(disabled), w, cx)
+                        })),
+                )
+                .child(
+                    Button::new(("pw-delete", id as u64))
+                        .small()
+                        .ghost()
+                        .icon(IconName::Trash)
+                        .tooltip("删除")
+                        .disabled(busy)
+                        .on_click(cx.listener(move |t, _, w, cx| {
+                            t.password_action(vec![id], Action::Delete, w, cx)
+                        })),
+                );
+            rows = rows.child(row);
+        }
+        page.child(rows).when(more || q.offset > 0, |d| {
+            d.child(
                 div()
                     .flex()
+                    .justify_between()
                     .items_center()
-                    .gap_2()
-                    .flex_wrap()
+                    .px_4()
+                    .py_1()
                     .border_t_1()
-                    .border_color(cx.theme().border)
-                    .pt_4()
-                    .text_base()
-                    .child("清理密码库：保留前")
+                    .border_color(border)
                     .child(
-                        div()
-                            .w(px(76.))
-                            .child(Input::new(&self.cleanup_limit).large()),
-                    )
-                    .child("条及置顶项")
-                    .child(
-                        control("password-cleanup")
-                            .label("预览…")
-                            .disabled(busy)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let Ok(limit) =
-                                    this.cleanup_limit.read(cx).value().parse::<usize>()
-                                else {
-                                    this.shared.update(cx, |s, cx| {
-                                        s.message = "请输入有效的保留数量".into();
-                                        cx.notify();
-                                    });
-                                    return;
-                                };
-                                let shared = this.shared.clone();
-                                let task = cx.background_executor().spawn(async move {
-                                    library::cleanup_passwords(
-                                        &LibraryOptions::default(),
-                                        limit,
-                                        None,
-                                        false,
-                                    )
-                                });
-                                cx.spawn(async move |this, cx| {
-                                    let result = task.await;
-                                    let _ = this.update(cx, |this, cx| match result {
-                                        Ok(ids) => {
-                                            this.cleanup_candidates = Some(ids);
-                                            cx.notify();
-                                        }
-                                        Err(e) => shared.update(cx, |s, cx| {
-                                            s.message = e;
-                                            cx.notify();
-                                        }),
-                                    });
+                        Button::new("pw-prev")
+                            .small()
+                            .ghost()
+                            .label("上一页")
+                            .icon(IconName::ChevronLeft)
+                            .disabled(loading || q.offset == 0)
+                            .on_click(cx.listener(|t, _, _, cx| {
+                                t.shared.update(cx, |s, cx| {
+                                    s.password_query.offset =
+                                        s.password_query.offset.saturating_sub(library::PAGE_SIZE);
+                                    s.reload_passwords();
+                                    cx.notify();
                                 })
-                                .detach();
+                            })),
+                    )
+                    .child(div().text_xs().text_color(muted).child(format!(
+                        "{} / {} 页",
+                        q.offset / library::PAGE_SIZE + 1,
+                        state.password_count.div_ceil(library::PAGE_SIZE)
+                    )))
+                    .child(
+                        Button::new("pw-next")
+                            .small()
+                            .ghost()
+                            .label("下一页")
+                            .icon(IconName::ChevronRight)
+                            .disabled(loading || !more)
+                            .on_click(cx.listener(|t, _, _, cx| {
+                                t.shared.update(cx, |s, cx| {
+                                    s.password_query.offset += library::PAGE_SIZE;
+                                    s.reload_passwords();
+                                    cx.notify();
+                                })
                             })),
                     ),
             )
-            .when_some(self.cleanup_candidates.clone(), |el, ids| {
-                let count = ids.len();
-                el.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .flex_wrap()
-                        .text_base()
-                        .child(format!("将禁用 {count} 条未置顶密码，可重新启用"))
-                        .child(
-                            control("cleanup-apply")
-                                .label("确认禁用")
-                                .disabled(busy || count == 0)
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.password_action(
-                                        ids.clone(),
-                                        library::PasswordAction::Cleanup,
-                                        window,
-                                        cx,
-                                    );
-                                    this.cleanup_candidates = None;
-                                })),
-                        )
-                        .child(
-                            control("cleanup-dismiss")
-                                .label("取消")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.cleanup_candidates = None;
-                                    cx.notify();
-                                })),
-                        ),
-                )
-            })
+        })
     }
 }

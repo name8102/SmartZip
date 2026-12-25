@@ -237,13 +237,19 @@ impl Default for Reuse {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CleanupPolicy {
+    pub system_files: bool,
+    pub empty_directories: bool,
+    pub patterns: Vec<String>,
     pub nested_archives: Cleanup,
     pub sources: Cleanup,
 }
 impl Default for CleanupPolicy {
     fn default() -> Self {
         Self {
-            nested_archives: Cleanup::Trash,
+            system_files: false,
+            empty_directories: false,
+            patterns: Vec::new(),
+            nested_archives: Cleanup::Keep,
             sources: Cleanup::Keep,
         }
     }
@@ -362,6 +368,7 @@ pub struct SmartZipConfig {
     pub logging: Logging,
     pub limits: ExtractionLimits,
     pub backends: BackendConfig,
+    pub presets: std::collections::BTreeMap<String, crate::Preset>,
 }
 impl Default for SmartZipConfig {
     fn default() -> Self {
@@ -375,6 +382,7 @@ impl Default for SmartZipConfig {
             logging: Logging::default(),
             limits: ExtractionLimits::default(),
             backends: BackendConfig::default(),
+            presets: Default::default(),
         }
     }
 }
@@ -409,6 +417,9 @@ impl SmartZipConfig {
             }
         }
         self.backends.validate().map_err(std::io::Error::other)?;
+        for (name, preset) in &self.presets {
+            preset.validate(name)?;
+        }
 
         if self.extraction.output.destination == Destination::Directory
             && self
@@ -431,6 +442,18 @@ impl SmartZipConfig {
             "shift_jis",
             "euc-jp",
             "euc-kr",
+            "windows-1252",
+            "windows-1251",
+            "cp437",
+            "latin1",
+            "iso-8859-1",
+            "utf8",
+            "shift-jis",
+            "sjis",
+            "cp932",
+            "cp936",
+            "cp949",
+            "cp950",
         ]
         .contains(&encoding.as_str())
         {

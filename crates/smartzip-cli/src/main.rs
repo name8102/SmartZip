@@ -1,6 +1,14 @@
 mod bridge;
+mod database;
+mod integrity;
+mod names;
+mod pipes;
+mod presets;
 mod render;
 mod service;
+mod session;
+mod stream;
+mod write;
 use render::*;
 mod commands;
 use commands::*;
@@ -29,6 +37,9 @@ use std::sync::{Arc, Mutex};
 #[command(name = "smartzip", version)]
 #[command(about = "SmartZip cross-platform archive helper")]
 struct Cli {
+    /// Apply a named preset between global configuration and explicit arguments.
+    #[arg(long, global = true)]
+    preset: Option<String>,
     /// Path to database file. Defaults to the platform data directory if not set.
     #[arg(long)]
     db: Option<PathBuf>,
@@ -73,7 +84,7 @@ struct SafetyOptions {
     /// Maximum total output entries, including directories and nested outputs (0 = unlimited).
     #[arg(long, global = true)]
     max_files: Option<u64>,
-    /// Maximum cumulative output bytes (0 = unlimited).
+    /// Maximum cumulative output bytes (0 = unlimited except pipes: 8 GiB).
     #[arg(long, global = true)]
     max_output_bytes: Option<u64>,
     /// Minimum free disk space (0 disables capacity queries).
@@ -146,6 +157,35 @@ impl From<EmbeddedModeArg> for smartzip_core::EmbeddedScanMode {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Checksums, selected and recursive archive checks, and data recovery.
+    Integrity(integrity::Request),
+    /// List presets, save one JSON preset from stdin, or remove a stored preset.
+    Presets {
+        /// Read only the portable presets in --db, ignoring host configuration.
+        #[arg(long, conflicts_with_all=["put","remove"])]
+        shared: bool,
+        #[arg(long)]
+        json: bool,
+        #[arg(long, conflicts_with = "remove")]
+        put: Option<String>,
+        #[arg(long)]
+        remove: Option<String>,
+    },
+    /// Create an archive, separately per input, or grouped by directory.
+    #[command(visible_aliases=["a","create"])]
+    Write(write::Create),
+    /// Apply changes to an existing archive as one verified save.
+    #[command(visible_alias = "u")]
+    Update(write::Update),
+    /// Recompress or change the archive format.
+    Convert(write::Convert),
+    /// Export a JSON member list with stable original indices.
+    Manifest(write::Manifest),
+    /// Compare verified uncompressed contents by name, including duplicates.
+    Compare(write::Compare),
+    /// Restore a volume group from a retained save journal.
+    RecoverWrite { directory: PathBuf },
+
     /// Inspect or edit configuration without accessing archives, databases or backends.
     #[command(subcommand)]
     Config(ConfigCmd),
@@ -163,6 +203,10 @@ enum Command {
     #[command(visible_alias = "l")]
     List(ListCommand),
 
+    /// Write one verified archive member to stdout, without any text.
+    #[command(visible_alias = "p")]
+    Cat(pipes::Cat),
+
     /// Test archive groups and diagnose damaged volumes (exit: 0 all intact, 1 none, 2 mixed, 130 cancelled; argument errors also use 2).
     #[command(visible_alias = "t")]
     Test(TestCommand),
@@ -175,15 +219,14 @@ enum Command {
     #[command(name = "enc")]
     EncodingPreview {
         path: PathBuf,
-
-        /// Password to use when the archive requires one.
-        #[arg(short = 'p', long)]
-        password: Option<String>,
-
+        #[command(flatten)]
+        preview: names::Preview,
         #[arg(long)]
         json: bool,
     },
 
+    /// Open a scoped archive session on stdin (NDJSON and framed binary output).
+    Session,
     /// Non-interactive archive request on stdin.
     Service,
     /// Manage passwords and archive memory using one JSON request on stdin.
@@ -192,6 +235,17 @@ enum Command {
     SyncBridge {
         #[arg(value_enum)]
         role: bridge::Role,
+    },
+
+    /// Save a private consistent snapshot, including committed WAL data.
+    Backup(database::Output),
+    /// Copy and upgrade --db SOURCE offline. Does not activate or delete either file.
+    Migrate {
+        #[command(flatten)]
+        output: database::Output,
+        /// Confirm this replaces the original on this device, not a second live replica.
+        #[arg(long, required = true)]
+        same_device: bool,
     },
 
     /// Manage password database.
@@ -209,8 +263,17 @@ enum Command {
 impl Command {
     fn json_output(&self) -> bool {
         match self {
-            Self::Service => true,
-            Self::Doctor { json } | Self::EncodingPreview { json, .. } => *json,
+            Self::Session | Self::Service => true,
+            Self::Backup(out) | Self::Migrate { output: out, .. } => out.json,
+            Self::Integrity(request) => request.json,
+            Self::Write(_)
+            | Self::Update(_)
+            | Self::Convert(_)
+            | Self::Manifest(_)
+            | Self::Compare(_) => write::json(self),
+            Self::Presets { json, .. }
+            | Self::Doctor { json }
+            | Self::EncodingPreview { json, .. } => *json,
             Self::Detect(request) => request.json,
             Self::List(request) => request.json,
             Self::Test(request) => request.json,
@@ -252,18 +315,24 @@ enum ConfigCmd {
 
 #[derive(Debug, Subcommand)]
 enum PasswordCmd {
-    /// List passwords with statistics.
+    /// List masked library records with statistics.
     List {
         #[arg(long)]
         json: bool,
+        /// Include the actual values in the requested output.
+        #[arg(long)]
+        reveal: bool,
         /// Only show top N passwords.
         #[arg(long, default_value = "50")]
         limit: usize,
     },
 
-    /// Add a password to the database.
+    /// Add one known password from stdin (hidden when using a terminal).
     Add {
-        password: String,
+        // Consume the legacy positional argument only to reject it without
+        // clap printing its value in the error or generated usage.
+        #[arg(hide = true)]
+        legacy_value: Option<std::ffi::OsString>,
         /// Source label for this password (e.g. "manual", "import").
         #[arg(long, default_value = "manual")]
         source: String,
@@ -304,6 +373,23 @@ enum PasswordCmd {
 
 #[derive(Debug, Subcommand)]
 enum HistoryCmd {
+    /// Search synchronized activity or the last successful extraction of each archive.
+    Recent {
+        #[arg(long)]
+        json: bool,
+        #[arg(long,default_value_t=50,value_parser=clap::value_parser!(u32).range(1..=10000))]
+        limit: u32,
+        #[arg(long, default_value_t = 0)]
+        offset: u32,
+        #[arg(long, default_value = "")]
+        search: String,
+        #[arg(long, default_value = "")]
+        status: String,
+        #[arg(long)]
+        local: bool,
+        #[arg(long)]
+        archives: bool,
+    },
     /// List recent tasks (operations), newest first.
     Tasks {
         #[arg(long)]
@@ -411,7 +497,8 @@ async fn main() -> std::process::ExitCode {
     let matches = Cli::command().get_matches();
     let cli = Cli::from_arg_matches(&matches).expect("clap validated arguments");
     let library = matches!(cli.command, Command::Library);
-    let json = cli.command.json_output();
+    let json = cli.command.json_output() && !pipes::binary(&cli.command);
+    let events = stream::Events::for_command(&cli.command);
     if let Err(error) = run(cli, &matches).await {
         if let Some(exit) = error.downcast_ref::<CommandExit>() {
             return std::process::ExitCode::from(exit.0 as u8);
@@ -421,7 +508,9 @@ async fn main() -> std::process::ExitCode {
             Some(smartzip_core::SmartZipError::Cancelled)
         );
         let code = if cancelled { 130 } else { 1 };
-        if library {
+        if let Some(sink) = events {
+            sink.failure(error.as_ref(), code);
+        } else if library {
             println!(
                 "{}",
                 serde_json::json!({"ok":false,"error":error.to_string()})
@@ -429,7 +518,7 @@ async fn main() -> std::process::ExitCode {
         } else if json {
             println!(
                 "{}",
-                serde_json::json!({"schema_version": 1, "status": if cancelled { "cancelled" } else { "failed" }, "exit_code": code, "error": error.to_string(),"category":error.downcast_ref::<smartzip_core::SmartZipError>().map(|e|e.category())})
+                serde_json::json!({"schema_version": 1, "command":matches.subcommand_name(),"status": if cancelled { "cancelled" } else { "failed" }, "exit_code": code, "error": error.to_string(),"category":error.downcast_ref::<smartzip_core::SmartZipError>().map(|e|e.category())})
             );
         } else {
             eprintln!("error: {error}");
@@ -439,18 +528,80 @@ async fn main() -> std::process::ExitCode {
     std::process::ExitCode::SUCCESS
 }
 
-async fn run(cli: Cli, matches: &clap::ArgMatches) -> Result<(), Box<dyn std::error::Error>> {
-    let (cli, service_matches) = service::resolve(cli)?;
+async fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<(), Box<dyn std::error::Error>> {
+    if matches!(cli.command, Command::Backup(_) | Command::Migrate { .. }) {
+        return database::run(&cli);
+    }
+    pipes::check_secret_arguments(&cli.command)?;
+    pipes::redirect_extract(&mut cli.command, matches)?;
+    if let Command::Cat(request) = &mut cli.command {
+        if cli.explain
+            || cli.preset.is_some()
+            || cli.backend.is_some()
+            || cli.config.is_some()
+            || !cli.runtime_set.is_empty()
+        {
+            return Err("cat is stateless and does not accept --config, --set, --backend, --explain or --preset".into());
+        }
+        return pipes::cat(request, cli.safety.max_output_bytes).await;
+    }
+    if let Command::Presets { shared: true, .. } = &cli.command {
+        if !cli.no_config || cli.stateless {
+            return Err("shared presets require --no-config and --db".into());
+        }
+        return presets::shared(&cli.command, cli.db.as_deref().ok_or("missing --db")?);
+    }
+    if let Command::Integrity(request) = &cli.command {
+        return integrity::run(request, cli.safety.max_output_bytes).await;
+    }
+    if matches!(
+        cli.command,
+        Command::Write(_)
+            | Command::Update(_)
+            | Command::Convert(_)
+            | Command::Manifest(_)
+            | Command::Compare(_)
+            | Command::RecoverWrite { .. }
+    ) {
+        if let Some(name) = cli.preset.clone() {
+            let (selected, _) = config_selection(&cli)?;
+            let mut resolved = smartzip_config::ResolvedConfig::load(selected.as_deref())?;
+            let preset = resolved.apply_preset(&name, smartzip_config::PresetAction::Create)?;
+            write::apply_preset(&mut cli.command, &preset)?;
+        }
+        return write::run(&cli.command, cli.explain, cli.safety.max_output_bytes).await;
+    }
+    if matches!(cli.command, Command::Session) {
+        return Ok(session::run().await?);
+    }
+    let (mut cli, service_matches) = service::resolve(cli)?;
     let matches = service_matches.as_ref().unwrap_or(matches);
     let (selected, default_path) = config_selection(&cli)?;
     if let Command::Config(command) = &cli.command {
         return config_command(command, selected.as_deref(), &default_path);
     }
     let mut resolved = smartzip_config::ResolvedConfig::load(selected.as_deref())?;
+    if let Command::Presets { put, remove, .. } = &cli.command {
+        if cli.no_config && (put.is_some() || remove.is_some()) {
+            return Err("cannot modify presets with --no-config".into());
+        }
+        return presets::run(
+            &cli.command,
+            &resolved,
+            selected.as_deref().unwrap_or(&default_path),
+        );
+    }
+    if let Some(name) = &cli.preset {
+        if !matches!(&cli.command, Command::Extract(_)) {
+            return Err("--preset requires a create or extract operation".into());
+        }
+        resolved.apply_preset(name, smartzip_config::PresetAction::Extract)?;
+    }
     apply_cli_overrides(&cli, matches, &mut resolved)?;
+    pipes::configure(&cli, &mut resolved)?;
     let policy = smartzip_engine::CompiledRunPolicy::compile(resolved)?;
     let c = policy.values();
-    if cli.explain || matches!(&cli.command, Command::Extract(request) if request.dry_run) {
+    if cli.explain {
         println!(
             "{}",
             serde_json::to_string_pretty(
@@ -495,7 +646,11 @@ async fn run(cli: Cli, matches: &clap::ArgMatches) -> Result<(), Box<dyn std::er
             }
             let db = open_state_db(db_path, policy.values().state.mode)?;
             return match cli.command {
-                Command::SyncBridge { role } => bridge::run(db, role),
+                Command::SyncBridge { role } => bridge::run(
+                    db,
+                    role,
+                    (!cli.no_config).then(|| selected.unwrap_or(default_path)),
+                ),
                 _ => bridge::library(&db),
             };
         }
@@ -532,6 +687,7 @@ async fn run(cli: Cli, matches: &clap::ArgMatches) -> Result<(), Box<dyn std::er
         verbose_routing,
     )?;
 
+    let _spool = pipes::prepare(&mut cli.command, cancellation.clone()).await?;
     let result = match cli.command {
         Command::Doctor { json } => {
             let db_path = if let Some(path) = db_path {
@@ -604,7 +760,11 @@ async fn run(cli: Cli, matches: &clap::ArgMatches) -> Result<(), Box<dyn std::er
             .await
         }
         Command::Extract(request) => {
-            let db = open_task_db(db_path, &policy)?;
+            let db = if request.dry_run {
+                None
+            } else {
+                open_task_db(db_path, &policy)?
+            };
             extract(
                 &backend,
                 db.as_ref(),
@@ -617,7 +777,7 @@ async fn run(cli: Cli, matches: &clap::ArgMatches) -> Result<(), Box<dyn std::er
         }
         Command::EncodingPreview {
             path,
-            password,
+            preview,
             json,
         } => {
             let db = open_task_db(db_path, &policy)?;
@@ -626,16 +786,28 @@ async fn run(cli: Cli, matches: &clap::ArgMatches) -> Result<(), Box<dyn std::er
                 db.as_ref(),
                 &policy,
                 path,
-                password,
+                preview,
                 json,
                 verbose_routing,
                 cancellation.clone(),
             )
             .await
         }
-        Command::Service
+        Command::Write(_)
+        | Command::Update(_)
+        | Command::Convert(_)
+        | Command::Manifest(_)
+        | Command::Compare(_)
+        | Command::RecoverWrite { .. }
+        | Command::Presets { .. }
+        | Command::Cat(_)
+        | Command::Integrity(_)
+        | Command::Session
+        | Command::Service
         | Command::SyncBridge { .. }
         | Command::Library
+        | Command::Backup(_)
+        | Command::Migrate { .. }
         | Command::Config(_)
         | Command::Password(_)
         | Command::History { .. } => {
@@ -686,20 +858,12 @@ fn routing_listener(
     })
 }
 
-#[derive(Debug)]
-struct EncodingPreviewEntry {
-    encoding: String,
-    ok: bool,
-    names: Vec<String>,
-    error: Option<String>,
-}
-
 async fn preview_encodings(
     backend: &BackendRouter,
     db: Option<&SmartZipDb>,
     policy: &smartzip_engine::CompiledRunPolicy,
     path: PathBuf,
-    password: Option<String>,
+    preview: names::Preview,
     json: bool,
     verbose_routing: bool,
     cancellation: tokio_util::sync::CancellationToken,
@@ -731,7 +895,7 @@ async fn preview_encodings(
                 scanner: ScannerConfig::default(),
                 encoding_mode: EncodingMode::Auto,
                 password_candidates: PasswordCandidateRequest {
-                    manual: password.into_iter().collect(),
+                    manual: preview.password()?.into_iter().collect(),
                     include_empty: true,
                 },
             },
@@ -745,127 +909,10 @@ async fn preview_encodings(
                 .then_some(&recorder as &dyn smartzip_engine::history::TaskHistoryRecorder),
         )
         .await?;
-    let is_zip = listing.detected_format == Some(smartzip_core::ArchiveFormat::Zip);
-    let raw = is_zip.then(|| {
-        smartzip_archive::zip_names::read(&listing.input).and_then(|names| {
-            if names.len() != listing.entries.len() {
-                return Err(smartzip_core::SmartZipError::BackendProtocolError {
-                    backend: "zip-names".into(),
-                    detail: "ZIP metadata and native index count differ".into(),
-                });
-            }
-            Ok(names)
-        })
-    });
-    let auto = raw
-        .as_ref()
-        .and_then(|raw| raw.as_ref().ok())
-        .and_then(|names| smartzip_engine::assess_zip_names(names));
-    let candidates = if is_zip {
-        encoding_preview_candidates()
-    } else {
-        &["auto"]
-    };
-    let mut previews = Vec::with_capacity(candidates.len());
-    for &encoding in candidates {
-        if cancellation.is_cancelled() {
-            return Err(smartzip_core::SmartZipError::Cancelled.into());
-        }
-        let applied = if encoding == "auto" {
-            auto.as_ref()
-                .and_then(|assessment| match &assessment.detected.selected {
-                    EncodingMode::Override(encoding) => Some(encoding.as_str()),
-                    EncodingMode::Auto => None,
-                })
-        } else {
-            Some(encoding)
-        };
-        let names = match (applied, &raw) {
-            (Some(applied), Some(raw)) => {
-                raw.as_ref().map_err(ToString::to_string).and_then(|names| {
-                    names
-                        .iter()
-                        .map(|name| {
-                            name.decode(applied)
-                                .map(std::borrow::Cow::into_owned)
-                                .ok_or_else(|| format!("ZIP name cannot be decoded as {applied}"))
-                        })
-                        .collect::<Result<Vec<_>, _>>()
-                })
-            }
-            _ => Ok(listing
-                .entries
-                .iter()
-                .map(|entry| entry.path.display().to_string())
-                .collect()),
-        };
-        previews.push(match names {
-            Ok(names) => EncodingPreviewEntry {
-                encoding: encoding.into(),
-                ok: true,
-                names,
-                error: None,
-            },
-            Err(error) => EncodingPreviewEntry {
-                encoding: encoding.into(),
-                ok: false,
-                names: Vec::new(),
-                error: Some(error),
-            },
-        });
-    }
-
     if cancellation.is_cancelled() {
         return Err(smartzip_core::SmartZipError::Cancelled.into());
     }
-    let failed = previews.iter().all(|preview| !preview.ok);
-    if json {
-        let output: Vec<serde_json::Value> = previews
-            .into_iter()
-            .map(|preview| {
-                serde_json::json!({
-                    "encoding": preview.encoding,
-                    "ok": preview.ok,
-                    "names": preview.names,
-                    "error": preview.error,
-                })
-            })
-            .collect();
-        println!("{}", serde_json::to_string_pretty(&output)?);
-    } else {
-        for preview in previews {
-            println!("[{}]", preview.encoding);
-            if preview.ok {
-                if preview.names.is_empty() {
-                    println!("  (no entries)");
-                } else {
-                    for name in preview.names.iter().take(20) {
-                        println!("  {name}");
-                    }
-                    if preview.names.len() > 20 {
-                        println!("  ... {} more", preview.names.len() - 20);
-                    }
-                }
-            } else if let Some(error) = preview.error {
-                println!("  ERROR: {error}");
-            }
-        }
-    }
-
-    command_exit(if failed { 1 } else { 0 })
-}
-
-fn encoding_preview_candidates() -> &'static [&'static str] {
-    &[
-        "auto",
-        "UTF-8",
-        "GB18030",
-        "GBK",
-        "Big5",
-        "Shift_JIS",
-        "EUC-JP",
-        "EUC-KR",
-    ]
+    preview.render(&listing, json)
 }
 
 fn password(db: &SmartZipDb, cmd: PasswordCmd) -> Result<(), Box<dyn std::error::Error>> {
@@ -873,9 +920,18 @@ fn password(db: &SmartZipDb, cmd: PasswordCmd) -> Result<(), Box<dyn std::error:
     let service = PasswordService::new(repo);
 
     match cmd {
-        PasswordCmd::List { json, limit } => {
+        PasswordCmd::List {
+            json,
+            limit,
+            reveal,
+        } => {
             let repo = PasswordRepository::new(db.connection());
-            let passwords = repo.ranked_candidates(limit)?;
+            let mut passwords = repo.ranked_candidates(limit)?;
+            if !reveal {
+                for row in &mut passwords {
+                    row.value = "••••••••".into();
+                }
+            }
             if json {
                 println!("{}", serde_json::to_string_pretty(&passwords)?);
             } else if passwords.is_empty() {
@@ -902,11 +958,21 @@ fn password(db: &SmartZipDb, cmd: PasswordCmd) -> Result<(), Box<dyn std::error:
                 }
             }
         }
-        PasswordCmd::Add {
-            password,
-            source,
-            pin,
-        } => {
+        PasswordCmd::Add { source, pin, .. } => {
+            let cancel = tokio_util::sync::CancellationToken::new();
+            let signal = cancel.clone();
+            let task = tokio::spawn(async move {
+                if tokio::signal::ctrl_c().await.is_ok() {
+                    signal.cancel();
+                }
+            });
+            let value = pipes::required_password(&cancel);
+            task.abort();
+            let password = value?;
+            if password.len() > 16384 || source.len() > 512 || password.contains(['\r', '\n', '\0'])
+            {
+                return Err("invalid library value or source".into());
+            }
             let id = service.add_password(&password, &source, pin)?;
             println!("added password id={id}");
         }
@@ -922,7 +988,6 @@ fn password(db: &SmartZipDb, cmd: PasswordCmd) -> Result<(), Box<dyn std::error:
         }
         PasswordCmd::Export { path } => {
             let repo = PasswordRepository::new(db.connection());
-            let passwords = repo.ranked_candidates(usize::MAX)?;
             let out_path = if let Some(path) = path {
                 path
             } else {
@@ -930,13 +995,8 @@ fn password(db: &SmartZipDb, cmd: PasswordCmd) -> Result<(), Box<dyn std::error:
                 std::fs::create_dir_all(&paths.data_dir)?;
                 paths.password_export_path()
             };
-            let lines: Vec<String> = passwords.iter().map(|p| p.value.clone()).collect();
-            std::fs::write(&out_path, lines.join("\n") + "\n")?;
-            println!(
-                "exported {} password(s) to {}",
-                lines.len(),
-                out_path.display()
-            );
+            let count = repo.export_lines(&out_path)?;
+            println!("exported {count} password(s) to {}", out_path.display());
         }
         PasswordCmd::Cleanup {
             max_passwords,
@@ -993,15 +1053,46 @@ fn history(db: &SmartZipDb, cmd: HistoryCmd) -> Result<(), Box<dyn std::error::E
     use smartzip_db::task_event::TaskEventRepository;
 
     match cmd {
-        HistoryCmd::Clear { archives } => {
-            let count = db.connection().execute(
-                if archives {
-                    "DELETE FROM known_archives"
-                } else {
-                    "DELETE FROM tasks WHERE finished_at IS NOT NULL"
+        HistoryCmd::Recent {
+            json,
+            limit,
+            offset,
+            search,
+            status,
+            local,
+            archives,
+        } => {
+            use smartzip_db::history::{HistoryFilter, HistoryRepository};
+            let records = HistoryRepository::new(db.connection()).search(
+                HistoryFilter {
+                    text: &search,
+                    status: &status,
+                    local_only: local,
+                    archives,
                 },
-                [],
+                limit as usize,
+                offset as usize,
             )?;
+            let rows = records.into_iter().map(|r| r.entry).collect::<Vec<_>>();
+            if json {
+                println!("{}", serde_json::to_string(&rows)?);
+            } else {
+                for row in rows {
+                    println!(
+                        "{}  {}  {}  {}  {:?} → {:?}",
+                        row.finished_at,
+                        if row.local { "local" } else { &row.device },
+                        row.kind,
+                        row.status,
+                        row.input_path.as_deref().unwrap_or("-"),
+                        row.output_path.as_deref().unwrap_or("-")
+                    );
+                }
+            }
+        }
+        HistoryCmd::Clear { archives } => {
+            let count =
+                smartzip_db::history::HistoryRepository::new(db.connection()).clear(archives)?;
             println!(
                 "removed {count} {}",
                 if archives {
@@ -1171,6 +1262,14 @@ fn terminal_line(control: &StdinLock, hidden: bool) -> Option<String> {
     if !control.interactive || control.cancellation.is_cancelled() {
         return None;
     }
+    stdin_line(&control.cancellation, hidden, false)
+}
+
+fn stdin_line(
+    cancellation: &tokio_util::sync::CancellationToken,
+    hidden: bool,
+    allow_eof: bool,
+) -> Option<String> {
     #[cfg(unix)]
     {
         struct EchoGuard(Option<libc::termios>);
@@ -1201,7 +1300,7 @@ fn terminal_line(control: &StdinLock, hidden: bool) -> Option<String> {
         }
         let mut bytes = Vec::new();
         loop {
-            if control.cancellation.is_cancelled() {
+            if cancellation.is_cancelled() {
                 return None;
             }
             let mut descriptor = libc::pollfd {
@@ -1222,6 +1321,9 @@ fn terminal_line(control: &StdinLock, hidden: bool) -> Option<String> {
             }
             let mut byte = 0u8;
             let count = unsafe { libc::read(libc::STDIN_FILENO, (&mut byte as *mut u8).cast(), 1) };
+            if count == 0 && allow_eof && !bytes.is_empty() {
+                return String::from_utf8(bytes).ok();
+            }
             if count <= 0 {
                 return None;
             }
@@ -1229,7 +1331,7 @@ fn terminal_line(control: &StdinLock, hidden: bool) -> Option<String> {
                 if bytes.last() == Some(&b'\r') {
                     bytes.pop();
                 }
-                if hidden {
+                if hidden && !allow_eof {
                     eprintln!();
                 }
                 return String::from_utf8(bytes).ok();
@@ -1307,16 +1409,23 @@ impl InteractiveEmbeddedPrompter for StdinEmbeddedPrompter {
 
 struct StdinEncodingPrompter {
     lock: StdinLock,
+    force: bool,
 }
 
 #[async_trait]
 impl InteractiveEncodingPrompter for StdinEncodingPrompter {
+    fn force_preview(&self) -> bool {
+        self.force
+    }
     async fn prompt(
         &self,
         archive_path: &Path,
         context: &smartzip_engine::EncodingConfirmationContext,
     ) -> EncodingConfirmationChoice {
-        let control = self.lock.clone();
+        let mut control = self.lock.clone();
+        if self.force {
+            control.encoding = smartzip_config::SuspiciousEncoding::Ask;
+        }
         let path = archive_path.to_path_buf();
         let context = context.clone();
         tokio::task::spawn_blocking(move || {
@@ -1457,44 +1566,42 @@ fn prompt_encoding_stdin(
     let detected = match &context.detected.selected {
         smartzip_core::EncodingMode::Auto => "auto".to_string(),
         smartzip_core::EncodingMode::Override(value) => value.clone(),
+        smartzip_core::EncodingMode::PerMember(_) => "mixed".into(),
     };
 
+    eprintln!("\n  ZIP names: {}", path.display());
+    eprintln!("  [Enter] {detected}: {:?}", context.preview_names);
+    if !context.suspicious_reasons.is_empty() {
+        eprintln!("  reasons: {}", context.suspicious_reasons.join(", "));
+    }
+    for (i, (codec, names)) in context.alternatives.iter().enumerate() {
+        eprintln!("  [{}] {codec}: {names:?}", i + 1);
+    }
     loop {
-        eprintln!(
-            "\n  ZIP filename encoding looks suspicious: {}",
-            path.display()
-        );
-        eprintln!("  detected: {detected}");
-        if !context.suspicious_reasons.is_empty() {
-            eprintln!("  reasons: {}", context.suspicious_reasons.join(", "));
-        }
-        for preview in &context.preview_names {
-            eprintln!("  preview: {preview}");
-        }
-        eprint!("  Choose [Enter] accept, [m]anual encoding, [s]kip archive: ");
+        eprint!("  Choose number, codec, [Enter] accept, or [s]kip: ");
         let _ = io::stderr().flush();
-
         let Some(choice) = terminal_line(control, false) else {
             return EncodingConfirmationChoice::SkipArchive;
         };
-        match choice.trim() {
-            "" => return EncodingConfirmationChoice::AcceptDetected,
-            value if value.eq_ignore_ascii_case("s") || value.eq_ignore_ascii_case("skip") => {
-                return EncodingConfirmationChoice::SkipArchive;
-            }
-            value if value.eq_ignore_ascii_case("m") || value.eq_ignore_ascii_case("manual") => {
-                eprint!("  Enter encoding name: ");
-                let _ = io::stderr().flush();
-                let Some(encoding) = terminal_line(control, false) else {
-                    return EncodingConfirmationChoice::SkipArchive;
-                };
-                let encoding = encoding.trim();
-                if !encoding.is_empty() {
-                    return EncodingConfirmationChoice::Override(encoding.to_string());
-                }
-            }
-            other => return EncodingConfirmationChoice::Override(other.to_string()),
+        let value = choice.trim();
+        if value.is_empty() || value.eq_ignore_ascii_case("auto") {
+            return EncodingConfirmationChoice::AcceptDetected;
         }
+        if value.eq_ignore_ascii_case("s") || value.eq_ignore_ascii_case("skip") {
+            return EncodingConfirmationChoice::SkipArchive;
+        }
+        if let Some((label, _)) = value
+            .parse::<usize>()
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|n| context.alternatives.get(n))
+        {
+            return EncodingConfirmationChoice::Override(label.clone());
+        }
+        if smartzip_encoding::supported(value) {
+            return EncodingConfirmationChoice::Override(value.to_owned());
+        }
+        eprintln!("  Unknown codec or choice.");
     }
 }
 
@@ -1641,7 +1748,8 @@ impl smartzip_engine::InteractiveDuplicatePrompter for StdinDuplicatePrompter {
         duplicate: &smartzip_engine::DuplicateArchive,
     ) -> smartzip_engine::DuplicateChoice {
         let control = self.lock.clone();
-        let message = format!("{}: extracted at {} to {} (sample hash and size). Extract again? [y/N, a=extract all, s=skip all]",
+        let device = duplicate.remote_device.as_deref().unwrap_or("this device");
+        let message = format!("{}: extracted at {} on {device} to {} (sample hash and size). Extract again? [y/N, a=extract all, s=skip all]",
             duplicate.path.display(), duplicate.last_success_at,
             duplicate.output.as_deref().map_or_else(|| "-".into(), |p| p.display().to_string()));
         tokio::task::spawn_blocking(move || {

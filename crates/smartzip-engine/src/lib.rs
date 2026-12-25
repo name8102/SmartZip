@@ -9,8 +9,10 @@ pub mod detect;
 pub mod embedded;
 pub mod embedded_zip;
 pub mod history;
+pub mod integrity;
 pub mod layout;
 mod member_output;
+pub mod planning;
 pub mod root_inputs;
 mod source_cleanup;
 mod storage_admission;
@@ -56,7 +58,7 @@ pub use test_workflow::{DiagnoseMode, TestWorkflowRequest, TestWorkflowResult};
 pub use types::{
     ArchiveRecycleHandler, CandidateSource, DetectRequest, DetectResult, DuplicateArchive,
     ExtractWorkflowRequest, ExtractWorkflowResult, ExtractionCandidate, FileAwareDetectResult,
-    InspectRequest, ListArchiveRequest, ListArchiveResult, SmartZipEngine,
+    InspectRequest, ListArchiveRequest, ListArchiveResult, OpenedArchive, SmartZipEngine,
 };
 
 /// Interactive choices for one extraction; absent callbacks retain existing defaults.
@@ -87,6 +89,7 @@ impl SmartZipEngine {
         history: Option<&dyn history::TaskHistoryRecorder>,
     ) -> smartzip_core::Result<TestWorkflowResult> {
         test_workflow::run(
+            self.explicit_volumes.as_deref(),
             backend,
             passwords,
             request,
@@ -104,6 +107,10 @@ impl SmartZipEngine {
     pub fn new(scanner: EmbeddedScanner) -> Self {
         Self {
             scanner: Arc::new(scanner),
+            explicit_volumes: None,
+            plan_options: Default::default(),
+            nested_cleanup: None,
+            keep_incomplete: false,
             run_policy: None,
             cancellation: tokio_util::sync::CancellationToken::new(),
             archive_recycler: Arc::new(smartzip_platform::move_to_trash),
@@ -112,6 +119,12 @@ impl SmartZipEngine {
             member_selection: Vec::new(),
             report_manifest: false,
         }
+    }
+
+    /// Bind a single root to these parts only. Nested archives use their own resolver.
+    pub fn with_explicit_volumes(mut self, volumes: volumes::ExplicitVolumes) -> Self {
+        self.explicit_volumes = Some(Arc::new(volumes));
+        self
     }
 
     pub fn with_run_policy(mut self, policy: CompiledRunPolicy) -> Self {
@@ -124,10 +137,25 @@ impl SmartZipEngine {
         self
     }
 
+    pub fn with_plan_options(mut self, options: planning::PlanOptions) -> Self {
+        if !options.indices.is_empty() {
+            self = self.with_member_selection(options.indices.clone());
+        }
+        self.plan_options = options;
+        self
+    }
+
     pub fn with_member_selection(mut self, mut indices: Vec<u32>) -> Self {
         indices.sort_unstable();
         indices.dedup();
         self.member_selection = indices;
+        self
+    }
+
+    /// Opt in to retaining nonempty plaintext data failures separately from
+    /// verified output. Services and unattended SDK integrations default off.
+    pub fn with_incomplete_retention(mut self, enabled: bool) -> Self {
+        self.keep_incomplete = enabled;
         self
     }
 
@@ -143,6 +171,11 @@ impl SmartZipEngine {
     }
 
     /// Override recycling for sources and successfully processed nested archives.
+    pub fn with_nested_cleanup(mut self, action: smartzip_config::Cleanup) -> Self {
+        self.nested_cleanup = Some(action);
+        self
+    }
+
     pub fn with_archive_recycler(mut self, archive_recycler: ArchiveRecycleHandler) -> Self {
         self.archive_recycler = archive_recycler;
         self
@@ -167,6 +200,7 @@ impl SmartZipEngine {
         workflow::inspect_file_with_listener(
             self.cancellation.clone(),
             self.run_policy.as_deref(),
+            self.explicit_volumes.as_deref(),
             backend,
             request,
             listener,
@@ -188,6 +222,7 @@ impl SmartZipEngine {
         workflow::list_archive_with_listener_interactive(
             self.cancellation.clone(),
             self.run_policy.as_deref(),
+            self.explicit_volumes.as_deref(),
             backend,
             passwords,
             request,
@@ -197,6 +232,54 @@ impl SmartZipEngine {
             history,
         )
         .await
+        .map(|(listing, _)| listing)
+    }
+
+    /// Resolve the input (including embedded offsets, volume names and
+    /// encoding) once, then hand its still-open native session to the host.
+    pub async fn open_archive(
+        &self,
+        backend: &smartzip_archive::BackendRouter,
+        passwords: &PasswordService<'_>,
+        request: ListArchiveRequest,
+        password_prompter: Option<&dyn InteractivePasswordPrompter>,
+        encoding_prompter: Option<&dyn InteractiveEncodingPrompter>,
+        listener: Option<TaskEventListener>,
+        history: Option<&dyn history::TaskHistoryRecorder>,
+    ) -> smartzip_core::Result<OpenedArchive> {
+        let supplied = match request.password_candidates.manual.as_slice() {
+            [key] => Some(key.clone()),
+            _ => None,
+        };
+        let (result, header) = workflow::list_archive_with_listener_interactive(
+            self.cancellation.clone(),
+            self.run_policy.as_deref(),
+            self.explicit_volumes.as_deref(),
+            backend,
+            passwords,
+            request,
+            password_prompter,
+            encoding_prompter,
+            listener,
+            history,
+        )
+        .await?;
+        let mut options = smartzip_archive::session::OpenOptions::new(result.input);
+        options.password = header.or(supplied);
+        options.format = result.detected_format.clone();
+        options.encoding = result.encoding_mode;
+        let listing = smartzip_archive::ArchiveListing {
+            format: result.detected_format,
+            physical: result.physical,
+            header_password_verified: result.used_password,
+            entries: result.entries,
+        };
+        let catalog = backend.attach_catalog(options, result.task_id, listing)?;
+        Ok(OpenedArchive {
+            path: result.path,
+            encoding: result.encoding,
+            catalog,
+        })
     }
 
     /// Execute an extraction with explicit interaction and observation hooks.

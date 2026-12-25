@@ -5,17 +5,27 @@ use gpui::component::{sidebar::SidebarItem, Collapsible};
 impl Page {
     pub(super) fn title(self) -> &'static str {
         match self {
-            Self::Tasks => "任务中心",
+            Self::Tasks => "任务",
+            Self::Plan => "解压预览",
+            Self::Create => "新建归档",
+            Self::Tools => "校验与恢复",
             Self::Preview => "归档浏览",
             Self::History => "历史记录",
             Self::Passwords => "密码库",
-            Self::Settings | Self::Appearance | Self::Integration => "设置",
+            Self::Settings
+            | Self::Storage
+            | Self::Presets
+            | Self::Appearance
+            | Self::Integration => "设置",
             Self::Help => "关于 SmartZip",
         }
     }
 
     fn settings_group(self) -> bool {
-        matches!(self, Self::Settings | Self::Appearance | Self::Integration)
+        matches!(
+            self,
+            Self::Settings | Self::Storage | Self::Presets | Self::Appearance | Self::Integration
+        )
     }
 }
 
@@ -45,7 +55,7 @@ impl View {
                             .w_full()
                             .when(collapsed, |el| el.justify_center())
                             .text_color(cx.theme().primary)
-                            .child(Icon::new(IconName::PackageOpen).size(px(24.)))
+                            .child(crate::glyphs::app(32.))
                             .when(!collapsed, |el| {
                                 el.child(
                                     div()
@@ -60,8 +70,10 @@ impl View {
             .child(
                 SidebarMenu::new().children(
                     [
-                        (Page::Tasks, "任务中心", IconName::Layers),
-                        (Page::Preview, "归档浏览", IconName::FolderSearch),
+                        (Page::Tasks, "任务", IconName::Layers),
+                        (Page::Preview, "浏览", IconName::FolderSearch),
+                        (Page::Create, "新建归档", IconName::Archive),
+                        (Page::Tools, "校验与恢复", IconName::ShieldCheck),
                         (Page::History, "历史记录", IconName::Clock),
                         (Page::Passwords, "密码库", IconName::KeyRound),
                     ]
@@ -108,7 +120,7 @@ impl View {
                             )
                             .child(
                                 SidebarMenuItem::new("关于与帮助")
-                                    .icon(Icon::new(IconName::ShieldCheck).size(px(20.)))
+                                    .icon(Icon::new(IconName::Ellipsis).size(px(20.)))
                                     .text_base()
                                     .min_h(px(40.))
                                     .when(collapsed, |item| item.px_0())
@@ -145,12 +157,12 @@ impl View {
     pub(super) fn section_tabs(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
         let pages: Vec<(Page, &str)> = if self.page.settings_group() {
             vec![
-                (Page::Settings, "解压与数据"),
-                (Page::Appearance, "外观"),
+                (Page::Settings, "常规"),
+                (Page::Presets, "预设"),
+                (Page::Appearance, "桌面偏好"),
                 (Page::Integration, "系统集成"),
+                (Page::Storage, "数据与空间"),
             ]
-        } else if self.page == Page::History {
-            vec![(Page::History, "历史")]
         } else {
             return div().into_any_element();
         };
@@ -159,6 +171,7 @@ impl View {
             .position(|(page, _)| *page == self.page)
             .unwrap_or(0);
         TabBar::new("section-tabs")
+            .menu(true)
             .underline()
             .selected_index(selected)
             .children(pages.iter().map(|(_, label)| Tab::new().label(*label)))

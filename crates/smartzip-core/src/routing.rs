@@ -142,7 +142,13 @@ impl TaskEventSink for DiscardingTaskEventSink {
 
 impl TaskExecutionContext {
     pub fn detached() -> Self {
-        Self::new(TaskId::new(), Arc::new(DiscardingTaskEventSink))
+        Self::detached_for(TaskId::new())
+    }
+
+    /// Detach a long-lived reader from a completed task's event sink without
+    /// changing the native worker identity scoped to that task.
+    pub fn detached_for(task_id: TaskId) -> Self {
+        Self::new(task_id, Arc::new(DiscardingTaskEventSink))
     }
 
     pub fn new(task_id: TaskId, sink: Arc<dyn TaskEventSink>) -> Self {

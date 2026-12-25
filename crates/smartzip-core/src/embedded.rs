@@ -56,6 +56,8 @@ pub enum BusinessContainerKind {
     OfficeDocx,
     OfficeXlsx,
     OfficePptx,
+    OpenDocument,
+    WindowsPackage,
     Epub,
     Apk,
     Jar,

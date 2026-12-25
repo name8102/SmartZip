@@ -152,6 +152,12 @@ pub(crate) fn prepare_resolved_archive(
         (Some(recorder), Some(hash), Some(size)) => recorder.lookup_known_archive(hash, size),
         _ => None,
     };
+    // Original indices belong to a single root; never carry its corrections
+    // into a recursively discovered child with unrelated member IDs.
+    let requested_encoding = match requested_encoding {
+        EncodingMode::PerMember(_) if candidate.depth > 0 => EncodingMode::Auto,
+        other => other,
+    };
     let confirmed_encoding = if requested_encoding == EncodingMode::Auto
         && run_policy.is_none_or(|policy| policy.values().extraction.encoding.mode != "backend")
     {
@@ -216,17 +222,12 @@ pub(crate) async fn access_archive_with_password(
     let mut saw_wrong_password = false;
     let mut saw_indeterminate_password = false;
     let mut password_prompt_cancelled = false;
-    let encoding_mode = resolve_encoding_mode(
-        &resolved.archive_path,
-        resolved.encoding_mode.clone(),
-        resolved.zip_encoding_assessment.as_ref(),
-        encoding_prompter,
-    )
-    .await?
-    .ok_or_else(|| smartzip_core::SmartZipError::BackendProtocolError {
-        backend: "user-input".into(),
-        detail: "archive skipped during encoding confirmation".into(),
-    })?;
+    let encoding_mode = resolve_encoding_mode(&resolved.archive_path, resolved, encoding_prompter)
+        .await?
+        .ok_or_else(|| smartzip_core::SmartZipError::BackendProtocolError {
+            backend: "user-input".into(),
+            detail: "archive skipped during encoding confirmation".into(),
+        })?;
 
     let list = |password| {
         storage.run(
@@ -381,6 +382,7 @@ pub(crate) async fn access_archive_with_password(
         })
     });
     Ok(ArchiveAccessOutcome {
+        header_password: used_password.map(|p| p.value),
         encoding_mode,
         listing,
         header_password_id,

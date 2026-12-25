@@ -43,7 +43,7 @@ struct Rules {
     max_output_bytes: Option<u64>,
     min_free_bytes: Option<u64>,
     max_nested_candidates: Option<usize>,
-    keep_nested: bool,
+    keep_nested: Option<bool>,
     reject_links: Option<bool>,
 }
 
@@ -109,6 +109,7 @@ fn prepare(original: Cli, request: Request) -> Result<(Cli, Option<clap::ArgMatc
     match op {
         Operation::Extract => {
             args.extend(["extract".into(), "--force".into(), "--manifest".into()]);
+            args.push("--discard-incomplete".into());
             args.push(format!("--output={}", output.unwrap().display()));
             if rules.reject_links.unwrap_or(true) {
                 args.push("--set=extraction.output.reject_links=true".into());
@@ -135,10 +136,12 @@ fn prepare(original: Cli, request: Request) -> Result<(Cli, Option<clap::ArgMatc
                     toml::Value::try_from(rules.keep_extensions)?
                 ));
             }
-            args.push(format!(
-                "--set=extraction.cleanup.nested_archives='{}'",
-                if rules.keep_nested { "keep" } else { "delete" }
-            ));
+            if let Some(keep) = rules.keep_nested {
+                args.push(format!(
+                    "--set=extraction.cleanup.nested_archives='{}'",
+                    if keep { "keep" } else { "delete" }
+                ));
+            }
         }
         Operation::List => args.push("list".into()),
         Operation::Test => args.push("test".into()),

@@ -24,9 +24,11 @@ class InstallDesktopTests(unittest.TestCase):
             self.assertIn('smartzip-archive', run.call_args.args[0])
 
     def test_native_platform_selection_and_cli_install(self):
-        binaries = {'smartzip': Path('/build/smartzip'), 'smartzip-gui': Path('/build/smartzip-gui')}
+        binaries = {'smartzip': Path('/build/smartzip'), 'smartzip-gui': Path('/build/smartzip-gui'),
+                    'smartzip-archive-worker': Path('/build/smartzip-archive-worker')}
         for platform in ('linux', 'darwin'):
             with self.subTest(platform=platform), patch.object(installer.sys, 'platform', platform), \
+                    patch.object(installer, 'cli_link'), \
                     patch.object(installer, 'build', return_value=binaries), \
                     patch.object(installer, 'install_linux') as linux, \
                     patch.object(installer, 'load') as load, \
@@ -38,7 +40,26 @@ class InstallDesktopTests(unittest.TestCase):
                 else:
                     load.return_value.install_bundle.assert_called_once()
                     linux.assert_not_called()
-                cli.assert_called_once_with(binaries)
+                cli.assert_called_once_with(Path('/custom/SmartZip.app'))
+
+    def test_cli_link_preserves_other_installations_and_tracks_app(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(installer.sys, 'platform', 'darwin'), \
+                patch.dict(installer.os.environ, {'CARGO_HOME': tmp}):
+            app = Path(tmp) / 'SmartZip.app'
+            cli = app / 'Contents/MacOS/smartzip'
+            cli.parent.mkdir(parents=True)
+            cli.write_bytes(b'first')
+            installer.install_cli(app)
+            link = Path(tmp) / 'bin/smartzip'
+            self.assertEqual(link.read_bytes(), b'first')
+            cli.write_bytes(b'updated')
+            installer.install_cli(app)
+            self.assertEqual(link.read_bytes(), b'updated')
+            link.unlink()
+            link.write_bytes(b'unrelated')
+            with self.assertRaises(ValueError):
+                installer.install_cli(app)
+            self.assertEqual(link.read_bytes(), b'unrelated')
 
     def test_gui_only_does_not_install_cli(self):
         with patch.object(installer.sys, 'platform', 'linux'), \
@@ -66,7 +87,7 @@ class InstallDesktopTests(unittest.TestCase):
             self.assertEqual((destination / 'bin/smartzip-gui').read_text(), 'updated')
             self.assertTrue((bundle / 'release.json').is_file())
             launcher = (root / 'data/applications/org.smartzip.SmartZip.desktop').read_text()
-            self.assertIn(f'Exec="{destination}/bin/smartzip-gui" %F', launcher)
+            self.assertIn(f'Exec="{destination}/bin/smartzip-gui" -- %F', launcher)
 
     def test_unsupported_platform_fails_before_build(self):
         with patch.object(installer.sys, 'platform', 'win32'), patch.object(installer, 'build') as build:

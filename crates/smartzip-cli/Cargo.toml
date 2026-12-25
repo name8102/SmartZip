@@ -20,6 +20,7 @@ serde.workspace = true
 serde_json.workspace = true
 smartzip-archive.workspace = true
 smartzip-core.workspace = true
+smartzip-encoding.workspace = true
 smartzip-config.workspace = true
 smartzip-db.workspace = true
 smartzip-engine.workspace = true
@@ -29,6 +30,4 @@ tokio.workspace = true
 smartzip-platform.workspace = true
 async-trait.workspace = true
 futures-util.workspace = true
-
-[dev-dependencies]
 tempfile.workspace = true

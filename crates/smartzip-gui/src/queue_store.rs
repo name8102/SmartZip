@@ -1,9 +1,9 @@
 //! Desktop drafts share the tasks table. Engine submission atomically adopts their stable IDs.
-//! Credentials never enter the serialized request. Persistence is not execution admission;
-//! a late draft write cannot overwrite an executing task.
+//! Credentials never enter the serialized request. Each runnable request is durable before
+//! admission. Late writes cannot overwrite an executing task or revive a terminal one.
 use crate::{
     model::{Phase, Queue},
-    runtime::{JobRequest, TaskOperation},
+    runtime::JobRequest,
 };
 use smartzip_config::{ResolvedConfig, StateMode};
 use std::{collections::HashMap, path::PathBuf, sync::mpsc};
@@ -21,6 +21,7 @@ struct Write {
     position: i64,
     status: &'static str,
     request_revision: u64,
+    output: Option<String>,
 }
 type Signature = (u64, i64, &'static str);
 impl Write {
@@ -88,7 +89,7 @@ impl QueueStore {
         }
         let mut present = std::collections::HashSet::new();
         for (position, job) in queue.jobs.iter_mut().enumerate() {
-            if job.request.operation != TaskOperation::Extract {
+            if !job.request.durable() {
                 continue;
             }
             let Some(id) = job.request.settings.queued_task_id.clone() else {
@@ -106,19 +107,26 @@ impl QueueStore {
                 Phase::Failed => "failed",
                 _ => "cancelled",
             };
+            job.persisting = false;
             if self.tracked.get(&id).is_some_and(|t| {
                 t.write.request_revision == job.request_revision
                     && t.write.position == position as i64
                     && t.write.status == status
             }) {
+                let t = &self.tracked[&id];
+                job.persisting = job.phase == Phase::Queued && t.saved != Some(t.write.signature());
                 continue;
             }
             let Some(config) = job.request.resolved.as_ref() else {
                 continue;
             };
+            job.persisting = job.phase == Phase::Queued;
             let path = match database_path(config) {
                 Ok(Some(p)) => p,
-                Ok(None) => continue,
+                Ok(None) => {
+                    job.persisting = false;
+                    continue;
+                }
                 Err(e) => {
                     self.error = Some(e);
                     continue;
@@ -151,6 +159,10 @@ impl QueueStore {
                 position: position as i64,
                 status: status.into(),
                 request_revision: job.request_revision,
+                output: job
+                    .outputs
+                    .first()
+                    .map(|v| v.to_string_lossy().into_owned()),
             };
             let t = self.tracked.entry(id).or_insert_with(|| Tracked {
                 write: write.clone(),
@@ -188,24 +200,44 @@ pub fn database_path(config: &ResolvedConfig) -> Result<Option<PathBuf>, String>
         .map(|paths| Some(paths.db_path()))
         .map_err(|e| e.to_string())
 }
+fn profile() -> String {
+    crate::preferences::Preferences::path()
+        .ok()
+        .and_then(|p| std::path::absolute(p).ok())
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "desktop".into())
+}
 fn save(w: &Write) -> Result<(), String> {
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
         if let Some(parent) = w.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let db = smartzip_db::SmartZipDb::open(&w.path)?;
+        let mut db = smartzip_db::SmartZipDb::open(&w.path)?;
+        let tx = db.connection_mut().transaction()?;
         if w.status == "queued_gui" {
             let draft: Draft = serde_json::from_str(&w.snapshot)?;
             let inputs = serde_json::to_string(&draft.request.paths)?;
-            db.connection().execute("INSERT INTO tasks(id,kind,status,started_at,inputs_json,config_snapshot_json,queue_position) VALUES (?1,'extract','queued_gui',?2,?3,?4,?5)
+            let changed=tx.execute("INSERT INTO tasks(id,kind,status,started_at,inputs_json,config_snapshot_json,queue_position) VALUES (?1,?2,'queued_gui',?3,?4,?5,?6)
                 ON CONFLICT(id) DO UPDATE SET inputs_json=excluded.inputs_json,config_snapshot_json=excluded.config_snapshot_json,queue_position=excluded.queue_position WHERE tasks.status='queued_gui' AND tasks.finished_at IS NULL",
-                (&w.id,smartzip_db::timestamp::now_utc_iso8601(),inputs,&w.snapshot,w.position))?;
+                (&w.id,draft.request.operation.kind(),smartzip_db::timestamp::now_utc_iso8601(),inputs,&w.snapshot,w.position))?;
+            if changed != 0 {
+                tx.execute("INSERT OR REPLACE INTO desktop_requests(task,profile,request_json,position) VALUES (?1,?2,?3,?4)",
+                    (&w.id,profile(),&w.snapshot,w.position))?;
+            }
         } else {
-            db.connection().execute(
-                "UPDATE tasks SET status=?1,finished_at=?2 WHERE id=?3 AND status='queued_gui'",
-                (&w.status, smartzip_db::timestamp::now_utc_iso8601(), &w.id),
+            // The engine writes its own terminal facts. Other operations have no
+            // engine recorder; attach the output before the terminal trigger.
+            tx.execute("INSERT INTO archive_results (task_id,input_path,output_path,status)
+                SELECT id,json_extract(inputs_json,'$[0]'),?1,?2 FROM tasks
+                WHERE id=?3 AND status='queued_gui' AND json_array_length(inputs_json)>0 AND NOT EXISTS(SELECT 1 FROM archive_results WHERE task_id=?3)",
+                (&w.output,w.status,&w.id))?;
+            tx.execute(
+                "UPDATE tasks SET status=?1,finished_at=?2,output_path=?4,config_snapshot_json=NULL WHERE id=?3 AND status='queued_gui'",
+                (w.status, smartzip_db::timestamp::now_utc_iso8601(), &w.id,&w.output),
             )?;
+            tx.execute("DELETE FROM desktop_requests WHERE task=?1", [&w.id])?;
         }
+        tx.commit()?;
         Ok(())
     })();
     result.map_err(|e| e.to_string())
@@ -217,30 +249,68 @@ pub fn load(config: &ResolvedConfig) -> Result<Vec<JobRequest>, String> {
     if !path.try_exists().map_err(|e| e.to_string())? {
         return Ok(vec![]);
     }
-    let db = smartzip_db::SmartZipDb::open(path).map_err(|e| e.to_string())?;
-    let mut stmt=db.connection().prepare("SELECT id,config_snapshot_json FROM tasks WHERE status='queued_gui' AND finished_at IS NULL ORDER BY queue_position,started_at").map_err(|e|e.to_string())?;
-    let rows = stmt
-        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
-        .map_err(|e| e.to_string())?;
-    let mut requests = Vec::new();
-    for row in rows {
-        let (id, snapshot) = row.map_err(|e| e.to_string())?;
-        let draft: Draft = serde_json::from_str(&snapshot)
+    restore(&path).map_err(|e| e.to_string())
+}
+
+fn restore(path: &std::path::Path) -> Result<Vec<JobRequest>, Box<dyn std::error::Error>> {
+    let mut db = smartzip_db::SmartZipDb::open(path)?;
+    let tx = db.connection_mut().transaction()?;
+    tx.execute("DELETE FROM desktop_requests WHERE task IN (SELECT id FROM tasks WHERE finished_at IS NOT NULL)",[])?;
+    let owner = profile();
+    let rows = {
+        let mut stmt=tx.prepare(
+            "SELECT t.id,coalesce(q.request_json,t.config_snapshot_json),t.status FROM tasks t
+             LEFT JOIN desktop_requests q ON t.id=q.task
+             WHERE t.finished_at IS NULL AND (q.profile=?1 OR (q.task IS NULL AND t.status='queued_gui'))
+             ORDER BY coalesce(q.position,t.queue_position),t.started_at")?;
+        let rows = stmt.query_map([&owner], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+            ))
+        })?;
+        rows.collect::<Result<Vec<_>, _>>()?
+    };
+    let mut requests = vec![];
+    for (id, snapshot, status) in rows {
+        let mut draft: Draft = serde_json::from_str(&snapshot)
             .map_err(|_| format!("保存的队列 {id} 无法读取，原记录未改动"))?;
         if draft.version != 1
-            || draft.request.operation != TaskOperation::Extract
+            || !draft.request.durable()
             || draft.request.settings.queued_task_id.as_ref() != Some(&id)
+            || draft.request.paths.is_empty()
         {
-            return Err(format!("保存的队列 {id} 版本或身份无效"));
+            return Err(format!("保存的队列 {id} 版本或身份无效").into());
+        }
+        if status != "queued_gui" {
+            // Keep the prior attempt's real events and results. A manually
+            // resumed operation starts a new run, never mutates that history.
+            tx.execute("UPDATE tasks SET status='interrupted',finished_at=? WHERE id=? AND finished_at IS NULL",
+                (smartzip_db::timestamp::now_utc_iso8601(),&id))?;
+            tx.execute("DELETE FROM desktop_requests WHERE task=?", [&id])?;
+            let new_id = smartzip_core::TaskId::new().to_string();
+            draft.request.settings.queued_task_id = Some(new_id.clone());
+            let updated = serde_json::to_string(&draft)?;
+            let position = requests.len() as i64;
+            tx.execute("INSERT INTO tasks(id,kind,status,started_at,inputs_json,config_snapshot_json,queue_position)
+              VALUES(?,?,'queued_gui',?,?,?,?)",
+              (&new_id,draft.request.operation.kind(),smartzip_db::timestamp::now_utc_iso8601(),serde_json::to_string(&draft.request.paths)?,&updated,position))?;
+            tx.execute(
+                "INSERT INTO desktop_requests(task,profile,request_json,position) VALUES(?,?,?,?)",
+                (&new_id, &owner, &updated, position),
+            )?;
         }
         requests.push(draft.request);
     }
+    tx.commit()?;
     Ok(requests)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtime::TaskOperation;
     #[test]
     fn unchanged_drafts_reuse_snapshot() {
         let dir = tempfile::tempdir().unwrap();
@@ -293,6 +363,61 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_engine_request_is_held_and_isolated_from_terminal_history() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut resolved = ResolvedConfig::load(None).unwrap();
+        let path = dir.path().join("state.db");
+        resolved.values.state.database = Some(path.clone());
+        let mut queue = Queue::default();
+        queue.enqueue(JobRequest {
+            operation: TaskOperation::Extract,
+            paths: vec!["a.zip".into()],
+            settings: Default::default(),
+            resolved: Some(resolved.clone()),
+        });
+        let mut store = QueueStore::default();
+        store.sync(&mut queue);
+        assert!(queue.jobs[0].persisting);
+        let (id, signature, result) = store.rx.recv().unwrap();
+        result.unwrap();
+        assert_eq!(store.tracked[&id].write.signature(), signature);
+        let db = smartzip_db::SmartZipDb::open(&path).unwrap();
+        db.connection()
+            .execute(
+                "UPDATE tasks SET status='running',config_snapshot_json='engine' WHERE id=?",
+                [&id],
+            )
+            .unwrap();
+        let mut restored = load(&resolved).unwrap();
+        assert_eq!(restored.len(), 1);
+        let next = restored.pop().unwrap();
+        let retry = next.settings.queued_task_id.clone().unwrap();
+        assert_ne!(retry, id);
+        let mut queue = Queue::default();
+        let key = queue.restore(next);
+        assert!(queue.is_held(key));
+        assert!(!queue.tick());
+        assert_eq!(
+            load(&resolved).unwrap()[0].settings.queued_task_id.as_ref(),
+            Some(&retry)
+        );
+        let status: String = db
+            .connection()
+            .query_row("SELECT status FROM tasks WHERE id=?", [&id], |row| {
+                row.get(0)
+            })
+            .unwrap();
+        assert_eq!(status, "interrupted");
+        db.connection()
+            .execute(
+                "UPDATE tasks SET finished_at='2026-12-01',status='completed' WHERE id=?",
+                [&retry],
+            )
+            .unwrap();
+        assert!(load(&resolved).unwrap().is_empty());
+    }
+
+    #[test]
     fn draft_roundtrip_omits_passwords_and_late_save_preserves_engine_state() {
         let dir = tempfile::tempdir().unwrap();
         let mut resolved = ResolvedConfig::load(None).unwrap();
@@ -319,6 +444,7 @@ mod tests {
             position: 7,
             status: "queued_gui".into(),
             request_revision: 0,
+            output: None,
         };
         assert!(!w.snapshot.contains("never-persist-this"));
         save(&w).unwrap();

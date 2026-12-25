@@ -68,3 +68,22 @@ kind 包括局部校验失败、头 CRC 失败、结构截断、后端卷校验�
 - ZIP 使用 directory disk/offset/raw-name 与 local header 校对；7z 对同名文件保留所有匹配 folder 的依赖组，不挑一个猜测。乱码或名称无法匹配时扩大范围并标记原因。
 - 文本解析按已验证版本与日志上下文进行，路径须对应组内成员；未识别文本保留原始诊断。文件名伪造日志不能生成确认损坏证据。
 - 成员大小、mtime、身份在诊断中变化时标 input_changed，相关跨阶段结论失效。
+
+## 手工补卷和跨目录读取
+
+先看候选，不用改名、复制或拼接文件：
+
+```sh
+smartzip detect 配图②.png --parts --json
+smartzip list 首页.jpg --volume ../其他目录/中段.dat --volume tail
+smartzip test 首页.jpg --volume ../其他目录/中段.dat --volume tail
+smartzip x 首页.jpg --volume ../其他目录/中段.dat --volume tail -o 解压结果
+```
+
+`--parts` 只报告分组证据，编号顺序、7z 声明的总长度、ZIP 盘数、裁掉的无关前后缀、编号跳跃或多个假设，不代表数据已校验。常规自动识别支持中间卷、全角/圈号/中文序号和下载副本。已显式指定时，位置参数必须是唯一的物理首卷，后续 `--volume` 按物理顺序重复，包含 ZIP 最后一盘；不再发现相邻来源，其他目录也可以。原生跨盘 ZIP 从末盘打开；7z 和 ZIP 等按字节切分的归档在读取时虚拟拼接。重名、硬链接别名、符号链接及选后替换的卷不能当成不同成员使用。
+
+明确缺卷和无法消歧的普通解压分别返回 `incomplete_volumes` / `ambiguous_volumes`，不把首卷当独立 Split 文件复制。补齐后再试，或转到[损坏内容抢救](integrity.md)。TAR、Zstd、gzip、bzip2、xz 等通用字节流一般没有物理卷表，连续编号只能辅助识别；请核对末卷。无法证明总长时保留所有源卷，成功列目录不保证全部可解压。
+
+SDK：`smartzip_engine::volumes::ExplicitVolumes::ordered(paths)` 按物理顺序绑定，`.volume_set()?` 提供源快照及结构问题，普通任务用 `SmartZipEngine::with_explicit_volumes`。GUI 可用 `root_inputs::group_root_inputs` 的 `candidates` 保留物理顺序，`members` 是去重后的并集，不能当分卷顺序。桌面 SDK 的 `OpenOptions::local` 允许同目录发现；服务用 `OpenOptions::authorized(paths)` 或 CLI `session`，只读取调用者提供的文件。标准卷名可任意顺序（包括主卷 .zip 在先），改名组按显式顺序。低层 `OpenOptions::new` 直接接受有边界的源视图，供已规划的读取和诊断使用，不代表完整性已经确认。改名组、非标准跨目录卷组和载体不可直接写回。
+
+用户指定的文件不因扩展名或内嵌载荷占比小而排除。递归时根据根部清单和必要成员区分 Office、OpenDocument、EPUB、APK、JAR、Windows 应用包；把普通 ZIP 改名为文档或图片不阻止展开，备份目录内散落的清单也不算业务容器。已确认的分卷组优先于卷内裸露的归档签名。

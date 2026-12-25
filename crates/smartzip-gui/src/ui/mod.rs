@@ -1,3 +1,6 @@
+mod codec;
+mod composer;
+mod planner;
 mod workspace;
 use workspace::*;
 mod data;
@@ -10,8 +13,10 @@ use desktop::*;
 mod history;
 mod interaction;
 mod passwords;
+mod presets;
 mod preview;
 mod settings;
+mod storage;
 mod task_detail;
 mod tasks;
 
@@ -43,25 +48,38 @@ use std::{path::PathBuf, sync::mpsc, time::Duration};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
+    Create,
+    Tools,
+    Plan,
     Tasks,
     History,
     Passwords,
     Preview,
     Settings,
+    Presets,
+    Storage,
     Integration,
     Appearance,
     Help,
 }
 pub struct View {
     shared: Entity<Workspace>,
+    planner: Option<Entity<planner::Planner>>,
+    creation: Entity<composer::Composer>,
+    tools: Entity<composer::Composer>,
     quick: bool,
     page: Page,
+    displayed_page: Page,
+    preset_editor: Option<presets::Editor>,
+    storage: storage::Storage,
+    history_scroll: gpui::ScrollHandle,
     diagnostics_open: bool,
     task_config_open: bool,
     task_filter: usize,
     selected_file: Option<(u64, smartzip_core::NodeId)>,
     task_selection: std::collections::HashSet<(u64, smartzip_core::NodeId)>,
     expanded_roots: std::collections::HashSet<smartzip_core::NodeId>,
+    expanded_batches: std::collections::HashSet<u64>,
     detail_state: Option<(u64, Phase)>,
     prompt_job: Option<(bool, u64, u64)>,
     pending_selection: Option<(bool, u64)>,
@@ -70,24 +88,24 @@ pub struct View {
     revealed_password: Option<(i64, String)>,
     password_reveal_request: Option<i64>,
     editing_password: Option<i64>,
+    password_form: bool,
+    password_source: Entity<InputState>,
+    saving_password: bool,
+    cleanup_open: bool,
     password_reveal_generation: u64,
     task_password: Entity<InputState>,
     task_password_target: Option<u64>,
-    member_preview: Entity<crate::member_preview::MemberPreview>,
-    member_archive: Option<u64>,
-    archive_dir: Vec<String>,
-    archive_positions: std::collections::HashMap<u64, Vec<String>>,
-    archive_sort_size: bool,
-    preview_visible: bool,
+    panes: std::collections::HashMap<u64, Entity<preview::ArchivePane>>,
+    active_pane: Option<u64>,
     integration: Entity<crate::integration_ui::SystemIntegration>,
     prompt_secret: Entity<InputState>,
     focus: gpui::FocusHandle,
     search: Entity<InputState>,
     history_search: Entity<InputState>,
     password_search: Entity<InputState>,
-    archive_search: Entity<InputState>,
     password_selection: std::collections::HashSet<i64>,
     password_page_version: u64,
+    library_search: [Option<gpui::Task<()>>; 2],
     cleanup_limit: Entity<InputState>,
     cleanup_candidates: Option<Vec<i64>>,
     _subscriptions: Vec<Subscription>,
@@ -237,7 +255,26 @@ pub fn start(cx: &mut App, open_requests: mpsc::Receiver<crate::new_open_request
     crate::appearance::apply(&preferences, None, cx);
     desktop::install_actions(cx);
     cx.set_app_identity("org.smartzip.SmartZip", "SmartZip");
-    let shared = cx.new(|cx| Workspace::new(open_requests, preferences, cx));
+    let initial = open_requests.try_iter().collect::<Vec<_>>();
+    let quick = initial
+        .iter()
+        .find(|r| !r.paths.is_empty())
+        .is_some_and(|r| {
+            use crate::new_open_request::OpenIntent::*;
+            match r.intent {
+                QuickExtract => true,
+                Create => r.preset.is_some(),
+                Default => preferences.extract_on_open,
+                Preview => false,
+            }
+        });
+    let shared = cx.new(|cx| {
+        let mut state = Workspace::new(open_requests, preferences, cx);
+        state.pending_open = initial;
+        state.transient = quick;
+        state.quick = quick;
+        state
+    });
     if let Some(error) = error {
         shared.update(cx, |s, _| s.message = error);
     }
@@ -250,7 +287,7 @@ pub fn start(cx: &mut App, open_requests: mpsc::Receiver<crate::new_open_request
             }
         }
     });
-    open_view(shared, false, cx);
+    open_view(shared, quick, cx);
 }
 fn open_view(shared: Entity<Workspace>, quick: bool, cx: &mut App) {
     cx.defer(move |cx| open_view_now(shared, quick, cx));
@@ -279,8 +316,8 @@ fn open_view_now(shared: Entity<Workspace>, quick: bool, cx: &mut App) {
     let mut bounds = Bounds::centered(
         None,
         size(
-            px(if quick { 420. } else { 1180. }),
-            px(if quick { 650. } else { 780. }),
+            px(if quick { 458. } else { 1180. }),
+            px(if quick { 334. } else { 780. }),
         ),
         cx,
     );
@@ -306,7 +343,7 @@ fn open_view_now(shared: Entity<Workspace>, quick: bool, cx: &mut App) {
     let result = cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(360.), px(480.))),
+            window_min_size: Some(size(px(360.), px(268.))),
             titlebar: Some(gpui::TitlebarOptions {
                 title: Some("SmartZip".into()),
                 ..Default::default()
@@ -314,6 +351,17 @@ fn open_view_now(shared: Entity<Workspace>, quick: bool, cx: &mut App) {
             ..Default::default()
         },
         move |window, cx| {
+            #[cfg(target_os = "macos")]
+            if quick {
+                window.on_next_frame(move |w, _| {
+                    if !w.is_fullscreen()
+                        && !w.is_maximized()
+                        && w.viewport_size().height != bounds.size.height
+                    {
+                        w.resize(bounds.size);
+                    }
+                });
+            }
             let close_state = shared_for_window.clone();
             window.on_window_should_close(cx, move |window, cx| {
                 desktop::request_exit(close_state.clone(), window, cx);
@@ -353,6 +401,11 @@ impl View {
             preferences.full_window
         };
         self.quick = quick;
+        self.shared.update(cx, |s, _| {
+            s.quick = quick;
+            s.transient = false;
+            s.close_at = None;
+        });
         // Keep the view and its page, drafts, selections and archive tabs alive.
         // The window manager retains control of maximized/fullscreen windows.
         if !window.is_maximized() && !window.is_fullscreen() {
@@ -360,8 +413,8 @@ impl View {
                 .map(|g| size(px(g.width), px(g.height)))
                 .unwrap_or_else(|| {
                     size(
-                        px(if quick { 420. } else { 1180. }),
-                        px(if quick { 650. } else { 780. }),
+                        px(if quick { 458. } else { 1180. }),
+                        px(if quick { 334. } else { 780. }),
                     )
                 });
             window.resize(target);
@@ -386,12 +439,13 @@ impl View {
                 return;
             }
             let bounds = window.bounds();
+            let content = window.viewport_size();
             this.shared.update(cx, |state, cx| {
                 let geometry = crate::preferences::Geometry {
                     x: bounds.origin.x.into(),
                     y: bounds.origin.y.into(),
-                    width: bounds.size.width.into(),
-                    height: bounds.size.height.into(),
+                    width: content.width.into(),
+                    height: content.height.into(),
                 };
                 if this.quick {
                     state.preferences.quick_window = Some(geometry);
@@ -408,30 +462,99 @@ impl View {
             cx.new(|cx| InputState::new(window, cx).placeholder("搜索归档路径、输出或日期…"));
         let password_search =
             cx.new(|cx| InputState::new(window, cx).placeholder("搜索密码、来源或编号…"));
-        let archive_search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索当前目录…"));
-        let archive_changed = cx.observe(&archive_search, |_, _, cx| cx.notify());
+        let search_subscriptions = [&history_search, &password_search]
+            .into_iter()
+            .enumerate()
+            .map(|(i, input)| {
+                cx.subscribe(
+                    input,
+                    move |this: &mut Self,
+                          field,
+                          event: &gpui::component::input::InputEvent,
+                          cx| {
+                        use gpui::component::input::InputEvent;
+                        if !matches!(event, InputEvent::Change | InputEvent::PressEnter { .. }) {
+                            return;
+                        }
+                        let instant = matches!(event, InputEvent::PressEnter { .. });
+                        let text = field.read(cx).value().to_string();
+                        this.library_search[i] = Some(cx.spawn(async move |weak, cx| {
+                            if !instant {
+                                cx.background_executor()
+                                    .timer(Duration::from_millis(160))
+                                    .await;
+                            }
+                            let _ = weak.update(cx, |t, cx| {
+                                if i == 0 {
+                                    t.history_filter(cx, |q| q.text = text);
+                                } else {
+                                    t.shared.update(cx, |s, cx| {
+                                        s.password_query.text = text;
+                                        s.password_query.offset = 0;
+                                        s.reload_passwords();
+                                        cx.notify();
+                                    });
+                                }
+                            });
+                        }));
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
+        let password_value = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("已知密码")
+        });
+        let password_source = codec::text("来源（可选）", "", window, cx);
+        let submit_password = [&password_value, &password_source]
+            .into_iter()
+            .map(|field| {
+                cx.subscribe_in(
+                    field,
+                    window,
+                    |this: &mut Self, _, e: &gpui::component::input::InputEvent, w, cx| {
+                        if matches!(e, gpui::component::input::InputEvent::PressEnter { .. }) {
+                            this.save_password(w, cx);
+                        }
+                    },
+                )
+            })
+            .collect::<Vec<_>>();
         let cleanup_limit = cx.new(|cx| InputState::new(window, cx).default_value("128"));
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         Self {
+            planner: None,
+            creation: cx.new(|cx| {
+                composer::Composer::new(shared.clone(), TaskOperation::Create, window, cx)
+            }),
+            tools: cx.new(|cx| {
+                composer::Composer::new(shared.clone(), TaskOperation::Check, window, cx)
+            }),
             shared,
             quick,
             page: Page::Tasks,
+            displayed_page: Page::Tasks,
+            preset_editor: None,
+            storage: storage::Storage::default(),
+            history_scroll: gpui::ScrollHandle::new(),
             diagnostics_open: false,
             task_config_open: false,
             task_filter: 0,
             selected_file: None,
             task_selection: Default::default(),
             expanded_roots: std::collections::HashSet::new(),
+            expanded_batches: Default::default(),
             detail_state: None,
             prompt_job: None,
             pending_selection: None,
             preview_revision: 0,
-            input: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .masked(true)
-                    .placeholder("输入要添加到密码库的密码")
-            }),
+            input: password_value,
+            password_form: false,
+            password_source,
+            saving_password: false,
+            cleanup_open: false,
             revealed_password: None,
             password_reveal_request: None,
             editing_password: None,
@@ -442,12 +565,8 @@ impl View {
                     .placeholder("输入仅此任务使用的密码")
             }),
             task_password_target: None,
-            member_preview: cx.new(|cx| crate::member_preview::MemberPreview::new(window, cx)),
-            member_archive: None,
-            archive_dir: Vec::new(),
-            archive_positions: Default::default(),
-            archive_sort_size: false,
-            preview_visible: true,
+            panes: Default::default(),
+            active_pane: None,
             integration: cx.new(crate::integration_ui::SystemIntegration::new),
             prompt_secret: cx.new(|cx| {
                 InputState::new(window, cx)
@@ -458,18 +577,16 @@ impl View {
             search,
             history_search,
             password_search,
-            archive_search,
             cleanup_limit,
             password_selection: Default::default(),
             password_page_version: 0,
+            library_search: [None, None],
             cleanup_candidates: None,
-            _subscriptions: vec![
-                subscription,
-                appearance,
-                bounds,
-                search_changed,
-                archive_changed,
-            ],
+            _subscriptions: vec![subscription, appearance, bounds, search_changed]
+                .into_iter()
+                .chain(search_subscriptions)
+                .chain(submit_password)
+                .collect(),
         }
     }
     fn pick(&mut self, operation: TaskOperation, cx: &mut Context<Self>) {
@@ -520,10 +637,16 @@ impl View {
             open_view(self.shared.clone(), false, cx);
             return;
         }
+        if page != Page::Plan {
+            self.planner = None;
+        }
         self.page = page;
         self.revealed_password = None;
         self.password_reveal_request = None;
         self.password_reveal_generation += 1;
+        if page == Page::Storage {
+            self.inspect_storage(cx);
+        }
         if page == Page::Integration {
             self.integration
                 .update(cx, |integration, cx| integration.refresh(cx));

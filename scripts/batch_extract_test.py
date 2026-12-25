@@ -49,7 +49,8 @@ def redact(value, passwords):
 
 def run_json(base, args, prefix, passwords):
     # Never persist argv; redact supplied secrets from backend diagnostics too.
-    proc = subprocess.run(base + args, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    supplied = ''.join(value + '\n' for value in passwords).encode() if '-p' in args else b''
+    proc = subprocess.run(base + args, input=supplied, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     stdout = proc.stdout.decode('utf-8', errors='replace')
     stderr = proc.stderr.decode('utf-8', errors='replace')
     try:
@@ -126,7 +127,7 @@ def main():
         paths.extend(Path(root) / name for name in sorted(files)
                      if not (Path(root) / name).is_symlink() and (Path(root) / name).is_file())
     passwords = [getpass.getpass(f'候选密码 {i + 1}：') for i in range(args.ask_password)]
-    password_args = [item for password in passwords for item in ('-p', password)]
+    password_args = ['-p', '-'] * len(passwords)
     destination.mkdir(parents=True, exist_ok=True)
     report_dir.mkdir(parents=True, mode=0o700, exist_ok=False)
     base = [binary, '--no-config']

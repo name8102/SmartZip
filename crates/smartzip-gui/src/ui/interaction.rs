@@ -43,15 +43,17 @@ impl View {
         let mut encodings = vec![];
         let (title, kind, details) = match job.prompt.as_ref().unwrap() {
             InteractionRequest::Duplicate { duplicate, .. } => (
-                "历史重复",
+                "这个归档以前解压过",
                 4,
                 format!(
-                    "{}
-上次成功：{}
-输出：{}
-依据：采样指纹和大小",
-                    duplicate.path.display(),
-                    duplicate.last_success_at,
+                    "{}\n{} · {}\n当时的位置：{}",
+                    duplicate
+                        .path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy(),
+                    history::device_name(duplicate.remote_device.as_deref()),
+                    history::local_time(&duplicate.last_success_at),
                     duplicate
                         .output
                         .as_deref()
@@ -121,7 +123,7 @@ impl View {
             }
         };
         let choices: Vec<(String, u8)> = match kind {
-            0 => vec![("尝试密码".into(), 0), ("跳过归档".into(), 1)],
+            0 => vec![("解锁".into(), 0), ("跳过归档".into(), 1)],
             1 => vec![
                 ("自动重命名".into(), 0),
                 ("覆盖此项".into(), 1),
@@ -166,7 +168,10 @@ impl View {
                 .child(control("locate-prompt").label("定位任务").on_click(cx.listener(move|this,_,_,cx|{this.page=if is_preview{Page::Preview}else{Page::Tasks};this.selected_file=None;this.shared.update(cx,|s,cx|{(if is_preview{&mut s.previews}else{&mut s.queue}).selected=Some(id);cx.notify();});}))))
             .when(pending.len()>1,|el|el.child(div().flex().gap_2().flex_wrap().children(pending.into_iter().enumerate().map(|(i,(preview,job,name))|control(("pending",i)).label(format!("{} · {name}",if preview{"预览"}else{"解压"})).when((preview,job)==(is_preview,id),|b|b.primary()).on_click(cx.listener(move|this,_,_,cx|{this.pending_selection=Some((preview,job));cx.notify();}))))))
             .child(div().id("prompt-evidence").max_h(px(180.)).overflow_y_scroll().text_base().child(details))
-            .when(kind==0,|el|el.child(Input::new(&self.prompt_secret).large().mask_toggle()))
+            .when(kind==0,|el|el.child(div().flex().items_center().gap_2()
+                .child(div().min_w_0().flex_1().child(Input::new(&self.prompt_secret).mask_toggle()))
+                .when(self.page!=Page::Passwords,|row|row.child(Button::new("choose-known").ghost().icon(IconName::KeyRound).label("从密码库选择")
+                    .on_click(cx.listener(|t,_,_,cx|t.page(Page::Passwords,cx)))))))
             .child(div().flex().gap_2().flex_wrap().when(kind == 3, |el| el.child(encoding_menu)).children(choices.into_iter().enumerate().map(|(index,(label,choice))|{
 
                 control(("prompt-choice",index)).label(label).when(choice==0,|b|b.primary()).on_click(cx.listener(move|this,_,window,cx|{

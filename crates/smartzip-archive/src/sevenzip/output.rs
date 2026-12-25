@@ -16,6 +16,10 @@ pub(super) enum Target {
         selection: Option<Vec<EntryRef>>,
         indexed: bool,
     },
+    Batch {
+        entries: Vec<EntryRef>,
+        limit: usize,
+    },
     Read {
         entry: EntryRef,
         extent: ReadExtent,
@@ -24,6 +28,7 @@ pub(super) enum Target {
 impl Target {
     pub(super) fn check_catalog(&self, id: &str) -> Result<()> {
         let refs = match self {
+            Self::Batch { entries, .. } => entries.as_slice(),
             Self::Read { entry, .. } => std::slice::from_ref(entry),
             Self::Extract { selection, .. } => selection.as_deref().unwrap_or_default(),
             Self::None => &[],
@@ -44,6 +49,8 @@ pub(super) struct ControlledOutput {
     files: BTreeMap<u32, PlannedFile>,
     directories: BTreeMap<PathBuf, Metadata>,
     pub(super) memory: Vec<u8>,
+    pub(super) batch: BTreeMap<u32, Vec<u8>>,
+    batch_bytes: usize,
     manifest: OutputManifest,
     handed_off: BTreeSet<u32>,
     sync_output: bool,
@@ -99,6 +106,8 @@ impl ControlledOutput {
             files: BTreeMap::new(),
             directories: BTreeMap::new(),
             memory: vec![],
+            batch: BTreeMap::new(),
+            batch_bytes: 0,
             manifest: OutputManifest::default(),
             handed_off: BTreeSet::new(),
             sync_output,
@@ -132,8 +141,10 @@ impl ControlledOutput {
     ) -> Result<()> {
         let root = match &self.target {
             Target::None => return Ok(()),
-            Target::Read { .. } => {
-                if entries.iter().any(|entry| entry.is_dir || is_link(entry)) {
+            Target::Batch { .. } | Target::Read { .. } => {
+                if entries.iter().any(|entry| {
+                    entry.is_dir || is_link(entry) || is_special(entry) || entry.special
+                }) {
                     return Err(SmartZipError::UnsupportedFormat {
                         path: PathBuf::new(),
                         format: Some("directory or link preview".into()),
@@ -235,6 +246,21 @@ impl ControlledOutput {
     pub(super) fn write(&mut self, index: u32, bytes: &[u8]) -> Result<bool> {
         match &self.target {
             Target::None => return Err(protocol("unexpected payload in inspect/test")),
+            Target::Batch { entries, limit } => {
+                if entries.binary_search_by_key(&index, |e| e.index).is_err() {
+                    return Err(protocol("unexpected member in preview batch"));
+                }
+                if bytes.len() > limit.saturating_sub(self.batch_bytes) {
+                    return Err(SmartZipError::ResourceLimit {
+                        detail: "preview batch exceeds budget".into(),
+                    });
+                }
+                self.batch
+                    .entry(index)
+                    .or_default()
+                    .extend_from_slice(bytes);
+                self.batch_bytes += bytes.len();
+            }
             Target::Read { entry, extent } => {
                 if index != entry.index {
                     return Err(protocol("unexpected member stream"));
@@ -349,6 +375,8 @@ impl ControlledOutput {
     pub(super) fn finish_members(
         &mut self,
         results: &std::collections::BTreeMap<u32, i32>,
+        quarantine: Option<&std::collections::HashSet<u32>>,
+        publisher_owns_staging: bool,
     ) -> Result<Vec<u32>> {
         let Target::Extract { root, .. } = &self.target else {
             return Ok(vec![]);
@@ -374,6 +402,13 @@ impl ControlledOutput {
                 verified.push(index);
             } else if size.is_some() {
                 drop(handle);
+                // A task publisher owns the private indexed files until it
+                // checks the catalog's plaintext flag. Never mark them verified.
+                if (publisher_owns_staging || quarantine.is_some_and(|q| q.contains(&index)))
+                    && matches!(results.get(&index), Some(2 | 3 | 5))
+                {
+                    continue;
+                }
                 let path = root.join(&file.path);
                 match std::fs::remove_file(&path) {
                     Ok(()) => {}

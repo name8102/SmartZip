@@ -81,14 +81,14 @@ fn parse_rar5_main_flags(data: &[u8]) -> Option<(bool, Option<u32>)> {
     let is_volume = (arc_flags & 0x01) != 0;
     let has_vol_number = (arc_flags & 0x02) != 0;
     let vol_number = if has_vol_number {
-        Some(read_vint(data, &mut pos)? as u32)
+        Some(u32::try_from(read_vint(data, &mut pos)?).ok()?)
     } else if is_volume {
         // First volume has no explicit number field; it is logical 0
         Some(0)
     } else {
         None
     };
-    if has_extra && data.len() < pos + extra_size as usize {
+    if has_extra && data.len() < pos.checked_add(usize::try_from(extra_size).ok()?)? {
         return None;
     }
     Some((is_volume, vol_number))
@@ -112,6 +112,9 @@ fn read_vint(data: &[u8], pos: &mut usize) -> Option<u64> {
         }
         let b = data[*pos];
         *pos += 1;
+        if shift == 63 && b > 1 {
+            return None;
+        }
         result |= ((b & 0x7F) as u64) << shift;
         if (b & 0x80) == 0 {
             break;

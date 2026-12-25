@@ -5,8 +5,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum OpenIntent {
+    Default,
+    Create,
     Preview,
     QuickExtract,
 }
@@ -15,27 +17,53 @@ pub(crate) enum OpenIntent {
 pub(crate) struct OpenRequest {
     pub(crate) paths: Vec<PathBuf>,
     pub(crate) intent: OpenIntent,
+    pub(crate) preset: Option<String>,
 }
 
-pub(crate) fn parse_args(args: impl IntoIterator<Item = OsString>) -> OpenRequest {
+pub(crate) fn parse_args(
+    args: impl IntoIterator<Item = OsString>,
+) -> Result<OpenRequest, &'static str> {
     let mut args = args.into_iter().peekable();
-    let intent = if args
-        .peek()
-        .is_some_and(|arg| arg == std::ffi::OsStr::new("--quick-extract"))
-    {
+    let mut preset = None;
+    let mut intent = OpenIntent::Default;
+    while let Some(arg) = args.peek() {
+        let next = match arg.to_str() {
+            Some("--browse") => OpenIntent::Preview,
+            Some("--create") => OpenIntent::Create,
+            Some("--quick-extract") => OpenIntent::QuickExtract,
+            Some("--preset") => {
+                args.next();
+                let name = args
+                    .next()
+                    .and_then(|s| s.into_string().ok())
+                    .filter(|s| !s.is_empty() && !s.starts_with("--"))
+                    .ok_or("--preset 需要预设名")?;
+                if preset.replace(name).is_some() {
+                    return Err("请只指定一个预设");
+                }
+                continue;
+            }
+            Some("--") => {
+                args.next();
+                break;
+            }
+            _ => break,
+        };
+        if intent != OpenIntent::Default {
+            return Err("请只指定一种操作");
+        }
         args.next();
-        OpenIntent::QuickExtract
-    } else {
-        OpenIntent::Preview
-    };
-    if args
-        .peek()
-        .is_some_and(|arg| arg == std::ffi::OsStr::new("--"))
-    {
-        args.next();
+        intent = next;
+    }
+    if preset.is_some() && !matches!(intent, OpenIntent::Create | OpenIntent::QuickExtract) {
+        return Err("请用 --create 或 --quick-extract 指定预设操作");
     }
     let paths = args.map(PathBuf::from).collect();
-    OpenRequest { paths, intent }
+    Ok(OpenRequest {
+        paths,
+        intent,
+        preset,
+    })
 }
 
 pub(crate) fn path_from_url(raw_url: &str) -> Option<PathBuf> {
@@ -55,7 +83,6 @@ pub(crate) fn path_from_url(raw_url: &str) -> Option<PathBuf> {
 
 fn smartzip_request_from_url(url: &url::Url, expected_token: Option<&str>) -> Option<OpenRequest> {
     if url.scheme() != "smartzip"
-        || url.host_str() != Some("extract")
         || url.path() != ""
         || url.username() != ""
         || url.password().is_some()
@@ -64,16 +91,31 @@ fn smartzip_request_from_url(url: &url::Url, expected_token: Option<&str>) -> Op
     {
         return None;
     }
+    let intent = match url.host_str()? {
+        "extract" => OpenIntent::QuickExtract,
+        "create" => OpenIntent::Create,
+        "browse" => OpenIntent::Preview,
+        _ => return None,
+    };
+    let mut preset = None;
     let query = url.query()?;
     let mut paths = Vec::new();
     let mut token_seen = false;
     for pair in query.split('&') {
         let (key, _) = pair.split_once('=')?;
-        if key != "path" && key != "token" {
+        if !matches!(key, "path" | "token" | "preset") {
             return None;
         }
         let (key, value) = url::form_urlencoded::parse(pair.as_bytes()).next()?;
-        if key == "token" {
+        if key == "preset" {
+            if preset.is_some()
+                || intent == OpenIntent::Preview
+                || !smartzip_config::valid_preset_name(&value)
+            {
+                return None;
+            }
+            preset = Some(value.into_owned());
+        } else if key == "token" {
             if token_seen {
                 return None;
             }
@@ -93,7 +135,8 @@ fn smartzip_request_from_url(url: &url::Url, expected_token: Option<&str>) -> Op
     if !paths.is_empty() && token_seen && expected_token.is_some() {
         Some(OpenRequest {
             paths,
-            intent: OpenIntent::QuickExtract,
+            intent,
+            preset,
         })
     } else {
         None
@@ -105,7 +148,8 @@ pub(crate) fn request_from_url(raw_url: &str, expected_token: Option<&str>) -> O
     if url.scheme() == "file" {
         return Some(OpenRequest {
             paths: vec![path_from_url(raw_url)?],
-            intent: OpenIntent::Preview,
+            intent: OpenIntent::Default,
+            preset: None,
         });
     }
     smartzip_request_from_url(&url, expected_token)
@@ -134,15 +178,27 @@ fn requests_with_token(
         .collect()
 }
 
-pub(crate) fn smartzip_extract_url(paths: &[PathBuf], token: &str) -> Option<String> {
-    if paths.is_empty() {
+fn finder_url(request: &OpenRequest, token: &str) -> Option<String> {
+    if token.is_empty() || request.paths.is_empty() {
         return None;
     }
-    let mut url = url::Url::parse("smartzip://extract").ok()?;
+    let mut url = url::Url::parse(match request.intent {
+        OpenIntent::QuickExtract => "smartzip://extract",
+        OpenIntent::Create => "smartzip://create",
+        OpenIntent::Preview => "smartzip://browse",
+        OpenIntent::Default => return None,
+    })
+    .ok()?;
     {
         let mut query = url.query_pairs_mut();
         query.append_pair("token", token);
-        for path in paths {
+        if let Some(name) = request.preset.as_deref() {
+            if request.intent == OpenIntent::Preview || !smartzip_config::valid_preset_name(name) {
+                return None;
+            }
+            query.append_pair("preset", name);
+        }
+        for path in &request.paths {
             let path = path.to_str()?;
             if path.is_empty() || path.contains('\0') || !Path::new(path).is_absolute() {
                 return None;
@@ -154,13 +210,23 @@ pub(crate) fn smartzip_extract_url(paths: &[PathBuf], token: &str) -> Option<Str
     Some(url)
 }
 
-pub(crate) fn forward_finder_quick_extract(paths: &[OsString]) -> Result<(), String> {
-    if paths.is_empty() {
-        return Err("--finder-quick-extract requires at least one file".into());
+fn finder_request(args: &[OsString]) -> Result<OpenRequest, &'static str> {
+    match args.split_first() {
+        Some((flag, args)) if flag == "--finder-action" => parse_args(args.iter().cloned()),
+        // Existing workflows use the original flag followed by literal paths.
+        Some((flag, paths)) if flag == "--finder-quick-extract" => Ok(OpenRequest {
+            paths: paths.iter().map(PathBuf::from).collect(),
+            intent: OpenIntent::QuickExtract,
+            preset: None,
+        }),
+        _ => Err("无法识别的 Finder 操作"),
     }
-    let paths: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
-    let token = finder_token().ok_or("Finder quick extract is unsupported on this platform")?;
-    let url = smartzip_extract_url(&paths, &token).ok_or("could not construct SmartZip URL")?;
+}
+
+pub(crate) fn forward_finder_action(args: &[OsString]) -> Result<(), String> {
+    let request = finder_request(args)?;
+    let token = finder_token().ok_or("Finder 操作令牌不可用")?;
+    let url = finder_url(&request, &token).ok_or("Finder 操作、预设或路径无效")?;
     forward_finder_url(&url)
 }
 
@@ -252,21 +318,44 @@ mod tests {
             OsString::from("--quick-extract"),
             OsString::from("--"),
             OsString::from("-archive.zip"),
-        ]);
+        ])
+        .unwrap();
         assert_eq!(r.intent, OpenIntent::QuickExtract);
         assert_eq!(r.paths, vec![PathBuf::from("-archive.zip")]);
         let r = parse_args([
             OsString::from("archive.zip"),
             OsString::from("--quick-extract"),
-        ]);
-        assert_eq!(r.intent, OpenIntent::Preview);
+        ])
+        .unwrap();
+        assert_eq!(r.intent, OpenIntent::Default);
         assert_eq!(r.paths[1], PathBuf::from("--quick-extract"));
         let r = parse_args([
             OsString::from("--"),
             OsString::from("a.zip"),
             OsString::from("--"),
-        ]);
+        ])
+        .unwrap();
         assert_eq!(r.paths, vec![PathBuf::from("a.zip"), PathBuf::from("--")]);
+    }
+    #[test]
+    fn create_with_preset_distinguishes_flags_from_literal_names() {
+        let r = parse_args(
+            [
+                "--create",
+                "--preset",
+                "共享 ZIP",
+                "--",
+                "--browse",
+                "a & b",
+            ]
+            .map(OsString::from),
+        )
+        .unwrap();
+        assert_eq!(r.intent, OpenIntent::Create);
+        assert_eq!(r.preset.as_deref(), Some("共享 ZIP"));
+        assert_eq!(r.paths, [PathBuf::from("--browse"), PathBuf::from("a & b")]);
+        assert!(parse_args(["--create", "--preset", "--"].map(OsString::from)).is_err());
+        assert!(parse_args(["--browse", "--quick-extract"].map(OsString::from)).is_err());
     }
     #[test]
     fn file_url_decodes_unicode_and_rejects_remote() {
@@ -284,17 +373,53 @@ mod tests {
         );
     }
     #[test]
+    fn finder_actions_keep_literal_paths_and_binding() {
+        for (flag, intent, preset) in [
+            ("--create", OpenIntent::Create, Some("压缩_1")),
+            ("--quick-extract", OpenIntent::QuickExtract, Some("整理")),
+            ("--browse", OpenIntent::Preview, None),
+        ] {
+            let mut raw = vec!["--finder-action", flag];
+            if let Some(name) = preset {
+                raw.extend(["--preset", name]);
+            }
+            raw.extend(["--", "/tmp/中文 & %2F+ #?.zip", "/tmp/--preset"]);
+            let request =
+                finder_request(&raw.into_iter().map(OsString::from).collect::<Vec<_>>()).unwrap();
+            assert_eq!(request.intent, intent);
+            assert_eq!(request.preset.as_deref(), preset);
+            let url = finder_url(&request, "abc").unwrap();
+            assert_eq!(request_from_url(&url, Some("abc")), Some(request));
+            assert!(request_from_url(&url, Some("wrong")).is_none());
+            assert!(request_from_url(&format!("{url}&preset=another"), Some("abc")).is_none());
+        }
+        let legacy =
+            finder_request(&["--finder-quick-extract", "/tmp/a.zip"].map(OsString::from)).unwrap();
+        assert_eq!(legacy.intent, OpenIntent::QuickExtract);
+        assert_eq!(legacy.preset, None);
+    }
+
+    #[test]
     fn smartzip_url_roundtrips_multiple_paths() {
         let paths = vec![
             PathBuf::from("/tmp/中文 archive.zip"),
             PathBuf::from("/tmp/a&b.zip"),
         ];
-        let url = smartzip_extract_url(&paths, "test-token").unwrap();
+        let url = finder_url(
+            &OpenRequest {
+                paths: paths.clone(),
+                intent: OpenIntent::QuickExtract,
+                preset: None,
+            },
+            "test-token",
+        )
+        .unwrap();
         assert_eq!(
             request_from_url(&url, Some("test-token")),
             Some(OpenRequest {
                 paths,
-                intent: OpenIntent::QuickExtract
+                intent: OpenIntent::QuickExtract,
+                preset: None
             })
         );
     }
@@ -303,7 +428,15 @@ mod tests {
         let paths: Vec<_> = (0..1001)
             .map(|i| PathBuf::from(format!("/tmp/{}/archive-{i}.zip", "a".repeat(300))))
             .collect();
-        let url = smartzip_extract_url(&paths, "test-token").unwrap();
+        let url = finder_url(
+            &OpenRequest {
+                paths: paths.clone(),
+                intent: OpenIntent::QuickExtract,
+                preset: None,
+            },
+            "test-token",
+        )
+        .unwrap();
         assert!(url.len() > 256 * 1024);
         assert_eq!(
             request_from_url(&url, Some("test-token")).unwrap().paths,
@@ -352,7 +485,7 @@ mod tests {
             Some("test-token"),
         );
         assert_eq!(requests.len(), 2);
-        assert_eq!(requests[0].intent, OpenIntent::Preview);
+        assert_eq!(requests[0].intent, OpenIntent::Default);
         assert_eq!(requests[1].intent, OpenIntent::QuickExtract);
     }
 }

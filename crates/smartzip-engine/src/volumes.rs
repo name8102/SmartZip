@@ -1,4 +1,6 @@
 pub mod alias;
+mod explicit;
+pub use explicit::ExplicitVolumes;
 pub mod directory;
 pub mod fingerprint;
 pub mod sequence;
@@ -10,33 +12,35 @@ use smartzip_core::ArchiveFormat;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, Clone, PartialEq, Eq)]
 pub enum VolumeWarning {
+    UnverifiedLength,
+    Incomplete { reason: String },
     FilenameGap { from: u64, to: u64 },
     PrefixClipped { clipped: usize },
     SuffixClipped { clipped: usize },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, serde::Serialize, Clone)]
 pub struct VolumeProblem {
     pub reason: String,
     pub format: Option<ArchiveFormat>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, serde::Serialize, Clone)]
 pub struct VolumeMember {
     pub path: PathBuf,
     pub filename_ordinal: Option<u64>,
     pub logical_index: Option<u32>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, serde::Serialize, Clone, PartialEq, Eq)]
 pub enum ZipSplitKind {
     Spanned, // .z01 + .zip (ZIP's own multi-disk)
     Raw,     // .zip.001 style (raw byte split, e.g., 7z -v)
     Unknown, // not proven
 }
-#[derive(Debug, Clone)]
+#[derive(Debug, serde::Serialize, Clone)]
 pub struct VolumeSet {
     pub format: ArchiveFormat,
     pub entrypoint: PathBuf,
@@ -46,7 +50,7 @@ pub struct VolumeSet {
     pub zip_kind: Option<ZipSplitKind>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, serde::Serialize, Clone)]
 pub struct VolumeSetHypothesis {
     /// A complete, structurally plausible grouping available for extraction trials.
     pub trial_set: Option<VolumeSet>,
@@ -55,7 +59,8 @@ pub struct VolumeSetHypothesis {
     pub warnings: Vec<VolumeWarning>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, serde::Serialize, Clone)]
+#[serde(tag = "status", content = "details", rename_all = "snake_case")]
 pub enum VolumeResolution {
     Single,
     Resolved(VolumeSet),
@@ -67,6 +72,20 @@ pub enum VolumeResolution {
     GroupingAmbiguous {
         hypotheses: Vec<VolumeSetHypothesis>,
     },
+}
+
+impl std::fmt::Display for VolumeWarning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Incomplete { reason } => write!(f, "分卷不完整：{reason}"),
+            Self::UnverifiedLength => {
+                f.write_str("流格式没有总卷数或总长度，请核对末卷；保留所有源卷")
+            }
+            Self::FilenameGap { from, to } => write!(f, "编号从 {from} 跳到 {to}，请核对顺序"),
+            Self::PrefixClipped { clipped } => write!(f, "已排除开头 {clipped} 个无关文件"),
+            Self::SuffixClipped { clipped } => write!(f, "已排除末尾 {clipped} 个无关文件"),
+        }
+    }
 }
 
 impl VolumeResolution {
@@ -136,6 +155,12 @@ pub struct VolumeResolver {
     directory_evidence: std::collections::HashMap<PathBuf, (std::time::SystemTime, bool)>,
 }
 
+impl Default for VolumeResolver {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl VolumeResolver {
     pub fn new() -> Self {
         Self {
@@ -157,6 +182,15 @@ impl VolumeResolver {
         let Some(parent) = path.parent() else {
             return VolumeResolution::Single;
         };
+        // Path::parent("a.001") is "", which cannot be passed to read_dir.
+        if parent.as_os_str().is_empty() {
+            let mut absolute = candidate.clone();
+            let Ok(path) = std::path::absolute(path) else {
+                return VolumeResolution::Single;
+            };
+            absolute.path = path;
+            return self.resolve(&absolute);
+        }
 
         // Check if file exists and is regular file.
         match std::fs::symlink_metadata(path) {
@@ -180,11 +214,36 @@ impl VolumeResolver {
             }
         }
 
+        if let Some(resolution) = standard_stream_parts(path) {
+            return resolution;
+        }
+        // Plain unnumbered files cannot belong to any ordinal hypothesis.
+        // Avoid probing the entire Downloads directory for every user input.
+        if probe == VolumeProbeResult::NotApplicable {
+            use unicode_normalization::UnicodeNormalization;
+            let name = path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .nfkc()
+                .collect::<String>();
+            if sequence::parse_ordinal_tokens(&name).is_empty()
+                && !matches!(
+                    path.extension()
+                        .and_then(|s| s.to_str())
+                        .map(str::to_ascii_lowercase)
+                        .as_deref(),
+                    Some("rar" | "zip")
+                )
+            {
+                return VolumeResolution::Single;
+            }
+        }
         // A raw continuation can be paired only with an actual volume anchor.
         // Cache negative directory evidence before generating name hypotheses:
         // numbered ordinary members (e.g. thousands of text files) share it.
         if probe == VolumeProbeResult::NotApplicable && !self.has_volume_anchor(parent) {
-            return VolumeResolution::Single;
+            return orphan_resolution(path);
         }
 
         // Need directory index only when sibling discovery required.
@@ -279,7 +338,9 @@ impl VolumeResolver {
                         .clone()
                         .unwrap_or(ArchiveFormat::Unknown("unknown".into())),
                     members: Vec::new(),
-                    warnings: Vec::new(),
+                    warnings: vec![VolumeWarning::Incomplete {
+                        reason: prob.reason,
+                    }],
                 });
             }
             return VolumeResolution::GroupingAmbiguous { hypotheses: hypos };
@@ -294,7 +355,7 @@ impl VolumeResolver {
         if resolved_hypotheses.len() > 1 {
             // Multiple distinct plausible groupings -> GroupingAmbiguous
             // Need to distinguish if they are actually same member set (coalesced) – then treat as one.
-            // Check if sets are identical (same sorted paths). If identical, coalesce.
+            // Coalesce identical logical streams, never different orders of the same files.
             let mut unique: Vec<VolumeSet> = Vec::new();
             for (set, _) in &resolved_hypotheses {
                 if !unique.iter().any(|u| same_member_set(u, set)) {
@@ -317,7 +378,7 @@ impl VolumeResolver {
             return VolumeResolution::GroupingAmbiguous { hypotheses: hypos };
         }
         // No plausible hypothesis
-        VolumeResolution::Single
+        orphan_resolution(path)
     }
 
     /// Resolve one candidate through the shared integration path.
@@ -382,6 +443,82 @@ impl VolumeResolver {
     }
 }
 
+fn split_suffix(path: &Path) -> Option<&str> {
+    let suffix = path.extension()?.to_str()?;
+    (suffix.len() >= 3 && suffix.bytes().all(|b| b.is_ascii_digit())).then_some(suffix)
+}
+
+fn orphan_resolution(path: &Path) -> VolumeResolution {
+    if let Some(suffix) = split_suffix(path) {
+        if let Some(format) = path
+            .file_stem()
+            .and_then(crate::nested::format_from_extension)
+        {
+            if suffix.parse::<u32>().is_ok_and(|n| n > 1) {
+                return VolumeResolution::Incomplete(VolumeProblem {
+                    reason: "no matching first part for this continuation".into(),
+                    format: Some(format),
+                });
+            }
+        }
+    }
+    VolumeResolution::Single
+}
+
+/// Raw compressed streams do not contain a volume table. Require both a
+/// conventional numeric suffix and a matching first-part signature. Never
+/// mix these weaker naming observations with the 7z/ZIP/RAR hypotheses.
+fn standard_stream_parts(path: &Path) -> Option<VolumeResolution> {
+    use smartzip_archive::volumes::{VolumeFamily, VolumeSet as Observed};
+    split_suffix(path)?;
+    let format = crate::nested::format_from_extension(path.file_stem()?)?;
+    if matches!(
+        format,
+        ArchiveFormat::SevenZip | ArchiveFormat::Zip | ArchiveFormat::Rar
+    ) {
+        return None;
+    }
+    let observed = Observed::collect(path).ok()?;
+    if observed.family != VolumeFamily::ByteSplit || observed.format.as_ref() != Some(&format) {
+        return None;
+    }
+    if observed.ambiguous || !observed.missing.is_empty() || !observed.unreadable.is_empty() {
+        let reason = observed
+            .missing
+            .first()
+            .or_else(|| observed.unreadable.first())
+            .map(|p| format!("missing or unreadable volume {}", p.display()))
+            .unwrap_or_else(|| observed.issues.join("; "));
+        return Some(VolumeResolution::Incomplete(VolumeProblem {
+            reason,
+            format: Some(format),
+        }));
+    }
+    if observed.members.len() < 2 {
+        return None;
+    }
+    let members = observed
+        .members
+        .into_iter()
+        .map(|m| VolumeMember {
+            path: m.path,
+            filename_ordinal: Some(m.number.into()),
+            logical_index: m.number.checked_sub(1),
+        })
+        .collect();
+    Some(VolumeResolution::ResolvedWithWarnings {
+        set: VolumeSet {
+            format,
+            entrypoint: observed.entrypoint,
+            members,
+            expected_volume_count: None,
+            expected_logical_size: None,
+            zip_kind: None,
+        },
+        warnings: vec![VolumeWarning::UnverifiedLength],
+    })
+}
+
 fn prepare_resolved(
     candidate: &mut crate::types::ExtractionCandidate,
     set: VolumeSet,
@@ -403,6 +540,13 @@ fn volume_input(set: &VolumeSet) -> (PathBuf, smartzip_core::ArchiveInput) {
     let total = set.members.len();
     let mut volumes = std::collections::BTreeMap::new();
     let mut names = Vec::with_capacity(total);
+    let stream_name = set
+        .entrypoint
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .filter(|stem| crate::nested::format_from_extension(stem).as_ref() == Some(&set.format))
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("payload.{}", set.format.as_str()));
     for (index, member) in set.members.iter().enumerate() {
         let seq = index + 1;
         let name = match set.format {
@@ -411,7 +555,7 @@ fn volume_input(set: &VolumeSet) -> (PathBuf, smartzip_core::ArchiveInput) {
             ArchiveFormat::Zip if raw_zip => format!("payload.zip.{seq:03}"),
             ArchiveFormat::Zip if seq == total => "payload.zip".into(),
             ArchiveFormat::Zip => format!("payload.z{seq:02}"),
-            _ => format!("payload.vol{seq:03}"),
+            _ => format!("{stream_name}.{seq:03}"),
         };
         volumes.insert(name.clone(), member.path.clone());
         names.push(name);
@@ -571,8 +715,8 @@ fn resolve_hypothesis_inner(
         let max_ord = *slot_candidates.keys().last().unwrap_or(&v);
         let is_gap_or_existing = slot_candidates.contains_key(&v)
             || (v >= min_ord && v <= max_ord)
-            || v == max_ord + 1
-            || (min_ord > 0 && v + 1 == min_ord);
+            || max_ord.checked_add(1) == Some(v)
+            || v.checked_add(1) == Some(min_ord);
         if !is_gap_or_existing {
             continue;
         }
@@ -608,7 +752,7 @@ fn resolve_hypothesis_inner(
                         .iter()
                         .find(|&&o| o > ord)
                         .copied()
-                        .unwrap_or(ord + 1),
+                        .unwrap_or_else(|| ord.saturating_add(1)),
                 );
             }
             // Also check trailing
@@ -1020,6 +1164,22 @@ fn resolve_hypothesis_inner(
     } else {
         None
     };
+    if zip_kind == Some(ZipSplitKind::Unknown) && final_members.len() == 1 {
+        let path = &final_members[0].path;
+        let numbered = split_suffix(path).is_some()
+            || path
+                .extension()
+                .and_then(|s| s.to_str())
+                .and_then(zip_disk_number)
+                .is_some();
+        if numbered {
+            return HypothesisOutcome::Incomplete(VolumeProblem {
+                reason: "ZIP part has no matching end disk or complete directory".into(),
+                format: Some(format),
+            });
+        }
+        return HypothesisOutcome::NotViable;
+    }
     if zip_kind == Some(ZipSplitKind::Unknown) && final_members.len() > 1 {
         return HypothesisOutcome::Ambiguous(VolumeSetHypothesis {
             trial_set: None,
@@ -1046,19 +1206,15 @@ fn resolve_hypothesis_inner(
         expected_logical_size: agg_expected_logical,
         zip_kind,
     };
-    if warnings.is_empty() {
-        HypothesisOutcome::Resolved { set, warnings }
-    } else {
-        HypothesisOutcome::Resolved { set, warnings }
-    }
+    HypothesisOutcome::Resolved { set, warnings }
 }
 fn same_member_set(a: &VolumeSet, b: &VolumeSet) -> bool {
-    if a.members.len() != b.members.len() {
-        return false;
-    }
-    let a_paths: HashSet<PathBuf> = a.members.iter().map(|m| m.path.clone()).collect();
-    let b_paths: HashSet<PathBuf> = b.members.iter().map(|m| m.path.clone()).collect();
-    a_paths == b_paths
+    a.format == b.format
+        && a.zip_kind == b.zip_kind
+        && a.members
+            .iter()
+            .map(|m| &m.path)
+            .eq(b.members.iter().map(|m| &m.path))
 }
 
 fn compute_clip_indices(
@@ -1156,200 +1312,22 @@ fn probe_logical_index(path: &Path, expected_format: &ArchiveFormat) -> Option<u
         _ => None,
     }
 }
-fn read_logical_range(
-    members: &[VolumeMember],
-    logical_offset: u64,
-    len: usize,
-) -> Option<Vec<u8>> {
-    if members.is_empty() || len == 0 {
-        return None;
-    }
-    let mut ordered = members.to_vec();
-    ordered.sort_by_key(|m| m.filename_ordinal.unwrap_or(0));
-    let mut remaining_offset = logical_offset;
-    let mut remaining_len = len;
-    let mut out = Vec::with_capacity(len);
-    for m in &ordered {
-        let file_len = std::fs::metadata(&m.path).ok()?.len();
-        if remaining_offset >= file_len {
-            remaining_offset -= file_len;
-            continue;
-        }
-        let mut file = std::fs::File::open(&m.path).ok()?;
-        let avail = (file_len - remaining_offset) as usize;
-        let take = std::cmp::min(avail, remaining_len);
-        let mut buf = vec![0u8; take];
-        use std::io::{Read, Seek, SeekFrom};
-        file.seek(SeekFrom::Start(remaining_offset)).ok()?;
-        file.read_exact(&mut buf).ok()?;
-        out.extend_from_slice(&buf);
-        remaining_len -= take;
-        remaining_offset = 0;
-        if remaining_len == 0 {
-            break;
-        }
-    }
-    if out.len() == len {
-        Some(out)
-    } else {
-        None
-    }
-}
-fn read_logical_tail(members: &[VolumeMember], tail_len: usize) -> Option<Vec<u8>> {
-    if members.is_empty() || tail_len == 0 {
-        return None;
-    }
-    let mut ordered = members.to_vec();
-    ordered.sort_by_key(|m| m.filename_ordinal.unwrap_or(0));
-    let total: u64 = ordered
-        .iter()
-        .filter_map(|m| std::fs::metadata(&m.path).ok().map(|md| md.len()))
-        .sum();
-    if total == 0 {
-        return None;
-    }
-    let start = total.saturating_sub(tail_len as u64);
-    read_logical_range(members, start, tail_len.min(total as usize))
-}
 fn is_zip_raw_logical_closure(members: &[VolumeMember]) -> bool {
-    if members.is_empty() {
+    let Some(first) = members.first() else {
         return false;
-    }
-    let mut ordered = members.to_vec();
-    ordered.sort_by_key(|m| m.filename_ordinal.unwrap_or(0));
-    let total: u64 = ordered
-        .iter()
-        .filter_map(|m| std::fs::metadata(&m.path).ok().map(|md| md.len()))
-        .sum();
-    if total < 22 {
-        return false;
-    }
-    let tail_len = std::cmp::min(total as usize, 65557 + 22 + 20 + 56);
-    let logical_tail = match read_logical_tail(&ordered, tail_len) {
-        Some(b) => b,
-        None => return false,
     };
-    // Also need logical EOCD position for verification, but we can search in logical_tail
-    let buf = logical_tail;
-    // Find classic EOCD in logical tail (handles cross-volume split via logical_tail)
-    let mut eocd_pos: Option<usize> = None;
-    for i in (0..=buf.len().saturating_sub(4)).rev() {
-        if buf[i..i + 4] == [0x50, 0x4b, 0x05, 0x06] {
-            if buf.len() >= i + 22 {
-                let comment_len = u16::from_le_bytes([buf[i + 20], buf[i + 21]]) as usize;
-                if i + 22 + comment_len == buf.len() {
-                    eocd_pos = Some(i);
-                    break;
-                }
-            }
-        }
-    }
-    if let Some(pos) = eocd_pos {
-        let eocd = &buf[pos..];
-        if eocd.len() >= 22 {
-            let this_disk = u16::from_le_bytes([eocd[4], eocd[5]]) as u32;
-            let cd_start_disk = u16::from_le_bytes([eocd[6], eocd[7]]) as u32;
-            let cd_size = u32::from_le_bytes([eocd[12], eocd[13], eocd[14], eocd[15]]) as u64;
-            let cd_offset = u32::from_le_bytes([eocd[16], eocd[17], eocd[18], eocd[19]]) as u64;
-            let total_entries = u16::from_le_bytes([eocd[10], eocd[11]]) as u32;
-            let is_zip64_placeholder =
-                total_entries == 0xFFFF || cd_size == 0xFFFFFFFF || cd_offset == 0xFFFFFFFF;
-            if !is_zip64_placeholder {
-                if this_disk != 0 || cd_start_disk != 0 {
-                    return false;
-                }
-                let comment_len = u16::from_le_bytes([eocd[20], eocd[21]]) as u64;
-                let logical_eocd_pos = total.saturating_sub(22 + comment_len);
-                if cd_offset + cd_size != logical_eocd_pos {
-                    return false;
-                }
-                // Verify CD signature at logical cd_offset
-                if let Some(cd_buf) = read_logical_range(&ordered, cd_offset, 4) {
-                    if cd_buf != [0x50, 0x4b, 0x01, 0x02] {
-                        return false;
-                    }
-                } else {
-                    return false;
-                }
-                return true;
-            } else {
-                // ZIP64 placeholder: verify locator and ZIP64 EOCD via logical offsets
-                if pos < 20 || buf[pos - 20..pos - 16] != [0x50, 0x4b, 0x06, 0x07] {
-                    return false;
-                }
-                let locator = &buf[pos - 20..pos];
-                let total_disks =
-                    u32::from_le_bytes([locator[16], locator[17], locator[18], locator[19]]);
-                if total_disks != 1 {
-                    return false;
-                }
-                let zip64_offset = u64::from_le_bytes([
-                    locator[8],
-                    locator[9],
-                    locator[10],
-                    locator[11],
-                    locator[12],
-                    locator[13],
-                    locator[14],
-                    locator[15],
-                ]);
-                let zip64_buf = match read_logical_range(&ordered, zip64_offset, 56) {
-                    Some(b) => b,
-                    None => return false,
-                };
-                if zip64_buf[0..4] != [0x50, 0x4b, 0x06, 0x06] {
-                    return false;
-                }
-                let this_disk64 = u32::from_le_bytes([
-                    zip64_buf[16],
-                    zip64_buf[17],
-                    zip64_buf[18],
-                    zip64_buf[19],
-                ]);
-                let cd_start_disk64 = u32::from_le_bytes([
-                    zip64_buf[20],
-                    zip64_buf[21],
-                    zip64_buf[22],
-                    zip64_buf[23],
-                ]);
-                if this_disk64 != 0 || cd_start_disk64 != 0 {
-                    return false;
-                }
-                let cd_size64 = u64::from_le_bytes([
-                    zip64_buf[40],
-                    zip64_buf[41],
-                    zip64_buf[42],
-                    zip64_buf[43],
-                    zip64_buf[44],
-                    zip64_buf[45],
-                    zip64_buf[46],
-                    zip64_buf[47],
-                ]);
-                let cd_offset64 = u64::from_le_bytes([
-                    zip64_buf[48],
-                    zip64_buf[49],
-                    zip64_buf[50],
-                    zip64_buf[51],
-                    zip64_buf[52],
-                    zip64_buf[53],
-                    zip64_buf[54],
-                    zip64_buf[55],
-                ]);
-                if cd_offset64.checked_add(cd_size64) != Some(zip64_offset) {
-                    return false;
-                }
-                if let Some(cd_sig) = read_logical_range(&ordered, cd_offset64, 4) {
-                    if cd_sig != [0x50, 0x4b, 0x01, 0x02] {
-                        return false;
-                    }
-                } else {
-                    return false;
-                }
-                return true;
-            }
-        }
-    }
-    false
+    let input = smartzip_core::ArchiveInput {
+        path: first.path.clone(),
+        offset: 0,
+        length: None,
+        volumes: members
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (format!("payload.zip.{:03}", i + 1), m.path.clone()))
+            .collect(),
+    };
+    smartzip_archive::source::InputReader::open(&input)
+        .is_ok_and(|mut reader| smartzip_archive::volumes::complete_byte_zip(&mut reader))
 }
 
 fn try_fallback_hypothesis<'a>(

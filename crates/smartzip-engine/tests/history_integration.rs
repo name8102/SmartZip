@@ -403,3 +403,72 @@ async fn explicit_encoding_is_saved_for_future_known_file_reuse() {
     assert_eq!(reused_row.encoding.as_deref(), Some("utf-8"));
     assert!(reused_row.encoding_corrected);
 }
+
+#[tokio::test]
+async fn a_remote_extraction_is_a_reminder_not_a_local_output() {
+    let archive = fixture_path("enc_utf8.zip");
+    let db = SmartZipDb::in_memory().unwrap();
+    let service = PasswordService::new(PasswordRepository::new(db.connection()));
+    let recorder = DbTaskHistoryRecorder::new(db.connection());
+    let engine = SmartZipEngine::default();
+    let output = TempDir::new().unwrap();
+    let run = |dir: PathBuf| request(vec![archive.clone()], dir);
+    let backend = backend();
+    let first = engine
+        .extract(
+            &backend,
+            &service,
+            run(output.path().to_owned()),
+            Default::default(),
+            smartzip_engine::ExtractObserver {
+                history: Some(&recorder),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    let old = &first.archive_results[0];
+    let hash = old.sample_hash.as_deref().unwrap();
+    let size = old.sample_size.unwrap();
+    let previous_path = old.output.as_ref().unwrap().clone();
+    drop(output);
+    assert!(!previous_path.exists());
+    let remote = "77778888999900007777888899990000";
+    db.connection()
+        .execute(
+            "DELETE FROM known_archives WHERE sample_hash=? AND size=?",
+            (hash, size),
+        )
+        .unwrap();
+    db.connection()
+        .execute(
+            "UPDATE archive_memory SET device=? WHERE sample_hash=? AND file_size=?",
+            (remote, hash, size),
+        )
+        .unwrap();
+    let new = TempDir::new().unwrap();
+    let next = engine
+        .extract(
+            &backend,
+            &service,
+            run(new.path().to_owned()),
+            Default::default(),
+            smartzip_engine::ExtractObserver {
+                history: Some(&recorder),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        next.status,
+        smartzip_engine::history::TaskCompletionStatus::PendingDecision
+    );
+    assert_eq!(next.duplicates[0].remote_device.as_deref(), Some(remote));
+    assert_eq!(next.duplicates[0].output.as_ref(), Some(&previous_path));
+    assert!(std::fs::read_dir(new.path()).unwrap().next().is_none());
+    assert!(KnownArchiveRepository::new(db.connection())
+        .previous_success(hash, size)
+        .unwrap()
+        .is_none());
+}

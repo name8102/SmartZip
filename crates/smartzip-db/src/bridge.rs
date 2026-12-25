@@ -1,7 +1,11 @@
 //! FileFlux carries opaque JSON lines. The hub serializes writes; a durable
 //! per-device sequence makes a lost reply safe even for additive statistics.
 //! Clients send local mutations *before* applying authoritative snapshots.
-//! Paths, jobs and evidence that output was published are never replicated.
+//! Only terminal history labels cross devices. No task, credential, event,
+//! or local proof of publication is reconstructed from them.
+mod history;
+pub mod settings;
+use crate::history::HistoryEntry;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use serde::{Deserialize, Serialize};
 use std::error::Error;
@@ -9,11 +13,25 @@ use std::error::Error;
 pub type Result<T> = std::result::Result<T, Box<dyn Error>>;
 pub const MAX_LINE: usize = 1024 * 1024;
 const BATCH: usize = 512;
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Change {
+    History {
+        uid: String,
+        entry: Option<HistoryEntry>,
+    },
+    Memory {
+        hash: String,
+        size: i64,
+        entry: Option<HistoryEntry>,
+    },
+    Setting {
+        name: String,
+        value: Option<String>,
+        seed: bool,
+    },
     Seed {
         value: String,
         source: String,
@@ -76,6 +94,19 @@ pub struct Response {
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 enum Snapshot {
+    History {
+        uid: String,
+        entry: Option<HistoryEntry>,
+    },
+    Memory {
+        hash: String,
+        size: i64,
+        entry: Option<HistoryEntry>,
+    },
+    Setting {
+        name: String,
+        value: Option<String>,
+    },
     Removed {
         digest: String,
     },
@@ -113,9 +144,10 @@ pub fn start(db: &mut Connection, hub: bool) -> Result<()> {
     if !configured(&tx)? {
         tx.execute_batch(include_str!("bridge.sql"))?;
         tx.execute(
-            "INSERT INTO sz_state(id,node,role) VALUES(1,lower(hex(randomblob(16))),?)",
+            "INSERT INTO sz_state(id,node,role) SELECT 1,node,? FROM history_device",
             [role],
         )?;
+        tx.execute_batch(include_str!("bridge_history.sql"))?;
     } else if !tx.query_row("SELECT role=? FROM sz_state", [role], |r| {
         r.get::<_, bool>(0)
     })? {
@@ -146,7 +178,8 @@ pub fn request(db: &Connection) -> Result<Request> {
     let mut stmt = tx.prepare("SELECT seq,payload FROM sz_out ORDER BY seq LIMIT ?")?;
     let mut rows = stmt.query([BATCH as i64 + 1])?;
     while let Some(row) = rows.next()? {
-        let change: Change = serde_json::from_str(row.get_ref(1)?.as_str()?)?;
+        let mut change: Change = serde_json::from_str(row.get_ref(1)?.as_str()?)?;
+        history::hydrate(&tx, &mut change)?;
         let cost = serde_json::to_vec(&change)?.len() + 32;
         if req.changes.len() == BATCH || cost > left {
             if req.changes.is_empty() {
@@ -183,6 +216,13 @@ fn compact(db: &Connection) -> Result<()> {
     while let Some(row) = changes.next()? {
         let change: Change = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
         match change {
+            Change::History { uid, .. } => {
+                feed.execute(("history", uid, -2))?;
+            }
+            Change::Memory { hash, size, .. } => {
+                feed.execute(("memory", hash, size))?;
+            }
+            Change::Setting { .. } => return Err("unexpected queued hub setting".into()),
             Change::Link { value, hash, size } => {
                 feed.execute((digest(&value), hash, size))?;
             }
@@ -245,8 +285,22 @@ fn valid_stats(delta: i64, last: &Option<String>) -> bool {
     (0..=i64::MAX / 2).contains(&delta) && last.as_ref().is_none_or(|s| s.len() <= 128)
 }
 
-fn merge(db: &Connection, change: &Change, cursor: i64) -> Result<()> {
+fn merge(
+    db: &Connection,
+    change: &Change,
+    cursor: i64,
+    device: &str,
+    check: settings::Validator,
+) -> Result<()> {
     match change {
+        Change::History { uid, entry } => history::event(db, uid, entry.as_ref(), Some(device))?,
+        Change::Memory { hash, size, entry } => {
+            history::success(db, hash, *size, entry.as_ref(), Some((device, cursor)))?
+        }
+        Change::Setting { name, value, seed } => {
+            settings::validate(name, value.as_deref(), check)?;
+            settings::merge(db, name, value.as_deref(), *seed)?;
+        }
         Change::Add {
             value,
             source,
@@ -322,7 +376,7 @@ fn snapshots(db: &Connection, reply: &mut Response) -> Result<()> {
          FROM sz_feed f LEFT JOIN sz_keys k USING(digest)
          LEFT JOIN passwords p ON p.id=k.pid
          LEFT JOIN known_archives a ON a.sample_hash=f.hash AND a.size=f.bytes
-         WHERE f.seq>? AND (f.bytes<0 OR (f.digest='' AND a.confirmed_encoding IS NOT NULL)
+         WHERE f.seq>? AND (f.bytes<0 OR f.digest='memory' OR (f.digest='' AND a.confirmed_encoding IS NOT NULL)
          OR EXISTS(SELECT 1 FROM archive_passwords q WHERE q.sample_hash=f.hash AND q.size=f.bytes AND q.password_id=p.id))
          ORDER BY f.seq LIMIT ?")?;
     let mut rows = stmt.query((reply.cursor, BATCH as i64 + 1))?;
@@ -331,7 +385,9 @@ fn snapshots(db: &Connection, reply: &mut Response) -> Result<()> {
         let digest: String = row.get(1)?;
         let hash: String = row.get(2)?;
         let size: i64 = row.get(3)?;
-        let snapshot = if digest.is_empty() {
+        let snapshot = if matches!(digest.as_str(), "history" | "memory" | "setting") {
+            history::snapshot(db, &digest, hash, size)?
+        } else if digest.is_empty() {
             Snapshot::Encoding {
                 hash,
                 size,
@@ -367,6 +423,14 @@ fn snapshots(db: &Connection, reply: &mut Response) -> Result<()> {
 }
 
 pub fn exchange(db: &mut Connection, req: &Request) -> Result<Response> {
+    exchange_checked(db, req, settings::reject)
+}
+
+pub fn exchange_checked(
+    db: &mut Connection,
+    req: &Request,
+    check: settings::Validator,
+) -> Result<Response> {
     if req.version != VERSION
         || req.device.len() != 32
         || !req.device.bytes().all(|ch| ch.is_ascii_hexdigit())
@@ -396,7 +460,7 @@ pub fn exchange(db: &mut Connection, req: &Request) -> Result<Response> {
         if *seq != ack + 1 {
             return Err("missing synchronization operation".into());
         }
-        merge(&tx, change, req.cursor)?;
+        merge(&tx, change, req.cursor, &req.device, check)?;
         ack = *seq;
     }
     compact(&tx)?;
@@ -422,8 +486,16 @@ pub fn exchange(db: &mut Connection, req: &Request) -> Result<Response> {
     Ok(reply)
 }
 
-fn restore(db: &Connection, item: &Snapshot) -> Result<()> {
+fn restore(db: &Connection, item: &Snapshot, check: settings::Validator) -> Result<()> {
     match item {
+        Snapshot::History { uid, entry } => history::event(db, uid, entry.as_ref(), None)?,
+        Snapshot::Memory { hash, size, entry } => {
+            history::success(db, hash, *size, entry.as_ref(), None)?
+        }
+        Snapshot::Setting { name, value } => {
+            settings::validate(name, value.as_deref(), check)?;
+            settings::restore(db, name, value.as_deref())?;
+        }
         Snapshot::Removed { digest } => {
             db.execute(
                 "DELETE FROM passwords WHERE id IN (SELECT pid FROM sz_keys WHERE digest=?)",
@@ -461,6 +533,15 @@ fn restore(db: &Connection, item: &Snapshot) -> Result<()> {
 }
 
 pub fn accept(db: &mut Connection, req: &Request, reply: Response) -> Result<bool> {
+    accept_checked(db, req, reply, settings::reject)
+}
+
+pub fn accept_checked(
+    db: &mut Connection,
+    req: &Request,
+    reply: Response,
+    check: settings::Validator,
+) -> Result<bool> {
     if reply.version != VERSION
         || reply.hub.len() != 32
         || !reply.hub.bytes().all(|ch| ch.is_ascii_hexdigit())
@@ -494,7 +575,7 @@ pub fn accept(db: &mut Connection, req: &Request, reply: Response) -> Result<boo
     if !dirty && !reply.items.is_empty() {
         tx.execute("UPDATE sz_state SET applying=1", [])?;
         for item in &reply.items {
-            restore(&tx, item)?
+            restore(&tx, item, check)?
         }
         tx.execute("UPDATE sz_state SET applying=0", [])?;
     }

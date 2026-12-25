@@ -1,6 +1,72 @@
 //! Command-specific request execution; rendering and exit policy remain explicit.
 use super::*;
 
+fn bind_parts(
+    engine: SmartZipEngine,
+    roots: &[PathBuf],
+    parts: Vec<PathBuf>,
+) -> Result<SmartZipEngine, Box<dyn std::error::Error>> {
+    if parts.is_empty() {
+        return Ok(engine);
+    }
+    let [first] = roots else {
+        return Err("--volume requires exactly one positional first part".into());
+    };
+    let paths = std::iter::once(first.clone()).chain(parts).collect();
+    Ok(engine.with_explicit_volumes(smartzip_engine::volumes::ExplicitVolumes::ordered(paths)?))
+}
+
+fn print_parts(path: PathBuf, json: bool, events: bool) -> Result<(), Box<dyn std::error::Error>> {
+    use smartzip_engine::volumes::{VolumeMember, VolumeResolution, VolumeResolver};
+    if !std::fs::symlink_metadata(&path)?.is_file() {
+        return Err("expected a regular archive part".into());
+    }
+    let result = VolumeResolver::new().resolve(&smartzip_engine::ExtractionCandidate::root(path));
+    if json {
+        if events {
+            return stream::report("detect", &serde_json::json!({"parts":result}), 0, true);
+        }
+        println!("{}", serde_json::to_string_pretty(&result)?);
+        return Ok(());
+    }
+    let print_members = |members: &[VolumeMember]| {
+        for (i, member) in members.iter().enumerate() {
+            println!("  {}. {}", i + 1, safe_text(&member.path.to_string_lossy()));
+        }
+    };
+    match result {
+        VolumeResolution::Single => println!("No split group identified"),
+        VolumeResolution::Incomplete(problem) => {
+            println!("Incomplete: {}", safe_text(&problem.reason))
+        }
+        VolumeResolution::GroupingAmbiguous { hypotheses } => {
+            for (i, candidate) in hypotheses.iter().enumerate() {
+                println!("Candidate {} ({})", i + 1, candidate.format.as_str());
+                print_members(&candidate.members);
+                for warning in &candidate.warnings {
+                    println!("  {warning}");
+                }
+            }
+            println!("Specify the first part, then repeat --volume in order.");
+        }
+        resolved => {
+            let (set, warnings) = resolved.into_resolved_parts().unwrap();
+            println!("{}: {} part(s)", set.format.as_str(), set.members.len());
+            if let Some(bytes) = set.expected_logical_size {
+                println!("Expected length: {bytes}");
+            }
+            if let Some(count) = set.expected_volume_count {
+                println!("Expected part count: {count}");
+            }
+            print_members(&set.members);
+            for warning in warnings {
+                println!("  {warning}");
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) async fn detect(
     backend: &BackendRouter,
     db: Option<&SmartZipDb>,
@@ -10,13 +76,20 @@ pub(super) async fn detect(
     cancellation: tokio_util::sync::CancellationToken,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let DetectCommand {
+        io,
+        parts,
+        volumes,
         path,
         deep,
         json,
         max_scan_bytes,
         min_confidence,
     } = request;
+    let json = json || io.events;
 
+    if parts {
+        return print_parts(path, json, io.events);
+    }
     let config = ScannerConfig {
         min_confidence: min_confidence.into(),
         ..scanner_config(deep, max_scan_bytes)
@@ -24,6 +97,7 @@ pub(super) async fn detect(
     let engine = SmartZipEngine::with_scanner_config(config.clone())
         .with_cancellation_token(cancellation.clone())
         .with_run_policy(policy.clone());
+    let engine = bind_parts(engine, std::slice::from_ref(&path), volumes)?;
     let services = policy.services(db.map(SmartZipDb::connection));
     let recorder = services.stores();
     let result = engine
@@ -33,14 +107,18 @@ pub(super) async fn detect(
                 path,
                 scanner: config,
             },
-            task_listener(json, verbose_routing, policy),
+            if io.events {
+                Some(stream::listener("detect", cancellation.clone()))
+            } else {
+                task_listener(json, verbose_routing, policy)
+            },
             services
                 .has_stores()
                 .then_some(&recorder as &dyn smartzip_engine::history::TaskHistoryRecorder),
         )
         .await?;
 
-    print_detect_result(&result, json)?;
+    print_detect_result(&result, json, io.events)?;
     command_exit(if result.status == "unreadable" { 1 } else { 0 })
 }
 
@@ -53,10 +131,15 @@ pub(super) async fn test_archives(
     cancellation: tokio_util::sync::CancellationToken,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let TestCommand {
+        io,
+        volumes,
         paths,
+        password_stdin: _,
+        no_save_password: _,
         password,
         no_empty,
         encoding: _,
+        names,
         json,
         deep,
         max_scan_bytes,
@@ -65,9 +148,13 @@ pub(super) async fn test_archives(
         diagnostic_timeout,
         no_history,
     } = request;
+    let json = json || io.events;
     let request = smartzip_engine::TestWorkflowRequest {
+        encoding: names.mode(
+            parse_encoding_mode(&policy.values().extraction.encoding.mode),
+            paths.len(),
+        )?,
         paths,
-        encoding: parse_encoding_mode(&policy.values().extraction.encoding.mode),
         scanner: ScannerConfig {
             min_confidence: min_confidence.into(),
             ..scanner_config(deep, max_scan_bytes)
@@ -88,6 +175,7 @@ pub(super) async fn test_archives(
 
     let engine = SmartZipEngine::with_scanner_config(request.scanner.clone())
         .with_run_policy(policy.clone());
+    let engine = bind_parts(engine, &request.paths, volumes)?;
     let services = policy.services(db.map(SmartZipDb::connection));
     let recorder = services.stores();
     let prompter = StdinPrompter {
@@ -120,6 +208,11 @@ pub(super) async fn test_archives(
             _ => {}
         }) as smartzip_engine::TaskEventListener
     });
+    let listener = if io.events {
+        Some(stream::listener("test", cancellation.clone()))
+    } else {
+        listener
+    };
     let result = engine
         .test_archives(
             backend,
@@ -135,7 +228,7 @@ pub(super) async fn test_archives(
         )
         .await;
     let result = result?;
-    print_test_result(&result, json)?;
+    print_test_result(&result, json, io.events)?;
     command_exit(result.exit_code)
 }
 
@@ -148,16 +241,22 @@ pub(super) async fn list_archive(
     cancellation: tokio_util::sync::CancellationToken,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let ListCommand {
+        io,
+        volumes,
         path,
+        password_stdin: _,
+        no_save_password: _,
         password: manual_passwords,
         no_empty,
         encoding: _,
+        names,
         pick_encoding,
         json,
         deep,
         max_scan_bytes,
         min_confidence,
     } = request;
+    let json = json || io.events;
 
     let config = ScannerConfig {
         min_confidence: min_confidence.into(),
@@ -166,19 +265,18 @@ pub(super) async fn list_archive(
     let engine = SmartZipEngine::with_scanner_config(config.clone())
         .with_cancellation_token(cancellation.clone())
         .with_run_policy(policy.clone());
+    let engine = bind_parts(engine, std::slice::from_ref(&path), volumes)?;
     let services = policy.services(db.map(SmartZipDb::connection));
     let recorder = services.stores();
     let stdin_lock = StdinLock::configured(cancellation.clone(), policy, json);
     let password_prompter = StdinPrompter {
         lock: stdin_lock.clone(),
     };
-    let encoding_mode = select_list_encoding(
-        path.clone(),
-        &policy.values().extraction.encoding.mode,
-        pick_encoding,
-        stdin_lock.clone(),
-    )
-    .await?;
+    validate_pick(pick_encoding, &stdin_lock)?;
+    let encoding_mode = names.mode(
+        parse_encoding_mode(&policy.values().extraction.encoding.mode),
+        1,
+    )?;
     let result = engine
         .list_archive_with_listener_interactive(
             backend,
@@ -197,15 +295,22 @@ pub(super) async fn list_archive(
             } else {
                 None
             },
-            Some(&StdinEncodingPrompter { lock: stdin_lock }),
-            task_listener(json, verbose_routing, policy),
+            Some(&StdinEncodingPrompter {
+                lock: stdin_lock,
+                force: pick_encoding,
+            }),
+            if io.events {
+                Some(stream::listener("list", cancellation.clone()))
+            } else {
+                task_listener(json, verbose_routing, policy)
+            },
             services
                 .has_stores()
                 .then_some(&recorder as &dyn smartzip_engine::history::TaskHistoryRecorder),
         )
         .await?;
 
-    print_list_result(&result, json)?;
+    print_list_result(&result, json, io.events)?;
     Ok(())
 }
 
@@ -218,24 +323,35 @@ pub(super) async fn extract(
     cancellation: tokio_util::sync::CancellationToken,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let ExtractCommand {
+        io,
+        planning,
+        discard_incomplete,
+        on_duplicate: _,
+        stdout: _,
+        volumes,
         paths,
         output,
         recursion_limit,
+        password_stdin: _,
+        no_save_password: _,
         password: manual_passwords,
         no_empty,
         deep,
         max_scan_bytes,
         encoding: _,
+        names,
+        pick_encoding,
         json,
         layout,
         single_root_name,
-        dry_run: _,
+        dry_run,
         embedded,
         force,
         members,
         manifest,
         no_history: _,
     } = request;
+    let json = json || io.events;
     let layout_policy = layout.into();
     let single_root_name_policy = single_root_name.into();
 
@@ -248,7 +364,10 @@ pub(super) async fn extract(
         .collect::<Result<Vec<_>, _>>()?;
     let output = output.map(std::path::absolute).transpose()?;
 
-    let encoding_mode = parse_encoding_mode(&policy.values().extraction.encoding.mode);
+    let encoding_mode = names.mode(
+        parse_encoding_mode(&policy.values().extraction.encoding.mode),
+        paths.len(),
+    )?;
 
     let output_dir = output.unwrap_or_else(|| default_output_dir(paths.first().unwrap()));
     let workflow_request = ExtractWorkflowRequest {
@@ -267,7 +386,6 @@ pub(super) async fn extract(
         force,
         limits: policy.values().limits.clone(),
     };
-    let prepared = smartzip_engine::PreparedExtractTask::new(policy.clone(), workflow_request)?;
     let stdin_lock = StdinLock::configured(cancellation.clone(), policy, json);
     let password_prompter = StdinPrompter {
         lock: stdin_lock.clone(),
@@ -278,14 +396,43 @@ pub(super) async fn extract(
     let embedded_prompter = StdinEmbeddedPrompter {
         lock: stdin_lock.clone(),
     };
+    validate_pick(pick_encoding, &stdin_lock)?;
     let encoding_prompter = StdinEncodingPrompter {
+        force: pick_encoding,
         lock: stdin_lock.clone(),
     };
     let engine = SmartZipEngine::default()
         .with_cancellation_token(cancellation.clone())
-        .with_member_selection(members)
+        .with_plan_options(planning.into_options(members, policy.values())?)
+        .with_incomplete_retention(!discard_incomplete)
         .with_manifest(manifest);
-    let event_listener = task_listener(json, verbose_routing, policy);
+    let engine = bind_parts(engine, &paths, volumes)?;
+    if dry_run {
+        let preview = engine.with_run_policy(policy.clone());
+        let services = policy.services(None);
+        let plans = preview
+            .plan_extraction(
+                backend,
+                &services.passwords,
+                workflow_request,
+                smartzip_engine::ExtractInteraction {
+                    password: stdin_lock.interactive.then_some(
+                        &password_prompter as &dyn smartzip_engine::InteractivePasswordPrompter,
+                    ),
+                    encoding: Some(&encoding_prompter),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await?;
+        return stream::report("extract", &serde_json::json!({"plans":plans}), 0, io.events);
+    }
+    let prepared = smartzip_engine::PreparedExtractTask::new(policy.clone(), workflow_request)?;
+    let event_listener = if io.events {
+        Some(stream::listener("extract", cancellation.clone()))
+    } else {
+        task_listener(json, verbose_routing, policy)
+    };
 
     let duplicate_prompter = StdinDuplicatePrompter {
         lock: stdin_lock.clone(),
@@ -314,7 +461,12 @@ pub(super) async fn extract(
     );
     let result = current_work.await?;
     let exit_code = result.status.exit_code() as i32;
-    print_extract_result(&result, json, db.is_some() && policy.reads_state())?;
+    print_extract_result(
+        &result,
+        json,
+        io.events,
+        db.is_some() && policy.reads_state(),
+    )?;
     command_exit(exit_code)
 }
 
@@ -340,46 +492,13 @@ pub(super) fn parse_encoding_mode(encoding: &str) -> EncodingMode {
     }
 }
 
-pub(super) async fn select_list_encoding(
-    path: PathBuf,
-    encoding: &str,
-    pick_encoding: bool,
-    control: StdinLock,
-) -> Result<EncodingMode, Box<dyn std::error::Error>> {
-    if pick_encoding && !control.interactive {
+fn validate_pick(pick: bool, control: &StdinLock) -> Result<(), Box<dyn std::error::Error>> {
+    if pick && !control.interactive {
         return Err(
             "--pick-encoding requires an interactive terminal; use --encoding for scripts".into(),
         );
     }
-    if !pick_encoding {
-        return Ok(parse_encoding_mode(encoding));
-    }
-    let choice = tokio::task::spawn_blocking(move || {
-        use std::io::Write;
-        let _guard = control.gate.lock().unwrap();
-        let candidates = encoding_preview_candidates();
-        eprintln!("\n  Candidate encodings for {}:", path.display());
-        for (idx, candidate) in candidates.iter().enumerate() {
-            eprintln!("  [{}] {}", idx + 1, candidate);
-        }
-        eprint!("  Pick encoding number (Enter for auto): ");
-        let _ = std::io::stderr().flush();
-        terminal_line(&control, false)
-    })
-    .await?;
-    let Some(choice) = choice else {
-        return Err(smartzip_core::SmartZipError::Cancelled.into());
-    };
-    let trimmed = choice.trim();
-    if trimmed.is_empty() {
-        return Ok(EncodingMode::Auto);
-    }
-    let idx: usize = trimmed.parse()?;
-    let selected = encoding_preview_candidates()
-        .get(idx.checked_sub(1).ok_or("invalid encoding choice")?)
-        .copied()
-        .ok_or_else(|| format!("invalid encoding choice: {trimmed}"))?;
-    Ok(parse_encoding_mode(selected))
+    Ok(())
 }
 
 pub(super) fn default_output_dir(first_path: &Path) -> PathBuf {

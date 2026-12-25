@@ -1,15 +1,14 @@
 # SmartZip
 
-SmartZip 是一个用 Rust 重写的跨平台压缩包辅助工具，目标是把**检测、递归解压、密码管理、编码处理**整合到统一工作流中。
+SmartZip 是可独立运行的归档管理器。Desktop、CLI、Rust 调用方及 FileFlux 使用同一套归档操作，不需要 SmartZip 常驻服务。
 
-## 当前能力
+## 开始使用
 
-- **检测**：识别嵌入式压缩包和伪装成普通文件的压缩数据
-- **列出内容**：`list` 共享密码与编码处理；`enc` 可查看不同编码下的文件名
-- **校验**：`test` / `t` 完整校验归档，失败后自动诊断分卷，区分确认损坏、疑似组、缺失与未检查范围
-- **解压**：支持递归/嵌套解压，并可按需控制最大递归深度
-- **密码管理**：支持密码列表查看、添加、删除、导入、导出与清理
-- **编码处理**：支持自动识别与手动指定文件名编码
+- **打开归档**：双击或用「浏览」打开。方向键切换，空格放大，F11 全屏。内层归档只读。可修正名称编码、比较归档、导出成员清单。
+- **修改**：添加、替换、移动、重命名或外部编辑文件，撤销、重做后一次保存。另存可转换格式、重新压缩、分卷或调整加密。见[写入能力](docs/writing.md)。
+- **新建归档**：按预设合并、分别或按所在目录压缩。脚本可用 `smartzip presets --json`、`smartzip write --preset zip -o out.zip input`。以实际预设名为准。
+- **解压**：可直接执行或[预览路径、处理同名、排除和改名](docs/extraction-planning.md)。缺卷、损坏或中断不删除已交付的独立成员。见[校验与恢复](docs/integrity.md)。
+- **嵌入**：`smartzip-archive::session` 提供目录、范围读取、缓存、成员验证与交付；`smartzip-engine` 负责可选的智能整理、历史与交互。参见[会话测量](docs/archive-browsing-baseline.md)、[壳层接口](docs/cli-pipes.md)和 [FileFlux 远端接口](https://github.com/name8102/FileFlux/blob/main/docs/archive-endpoints.md)。
 
 ## 使用指南
 
@@ -63,7 +62,7 @@ cargo run -p smartzip-cli -- extract <path>
 cargo run -p smartzip-cli -- test <任意一卷>
 cargo run -p smartzip-cli -- t movie.part03.rar other.zip --json
 cargo run -p smartzip-cli -- password list
-cargo run -p smartzip-cli -- password add <password>
+cargo run -p smartzip-cli -- password add  # 在终端隐藏输入
 ```
 
 常用短别名：
@@ -84,9 +83,9 @@ cargo run -p smartzip-cli -- password add <password>
 - `--output <dir>`：指定输出目录
 - `--deep`：启用深度扫描
 - `--encoding <name>`：指定文件名编码
-- `-p/--password <value>`：预置密码
+- `--password-stdin` 或 `-p -`：从标准输入读取已知密码，不接受命令行明文。密码库列表默认遮挡，显式 `pw list --reveal` 才显示值。
 
-`test` 接受多个归档或任意分卷，同组输入只校验一次。默认 `--diagnose auto`，失败后追加只读校验和至多一次不同后端复核；`--diagnose off` 关闭追加诊断，`--diagnostic-timeout 30` 限制追加阶段为 30 秒，`--no-history` 不保存任务记录。JSON 模式不提示输入，可用 `-p` 提供密码。
+`test` 接受多个归档或任意分卷，同组输入只校验一次。默认 `--diagnose auto`，失败后追加只读校验和至多一次不同后端复核；`--diagnose off` 关闭追加诊断，`--diagnostic-timeout 30` 限制追加阶段为 30 秒，`--no-history` 不保存任务记录。JSON 模式不提示输入，可用 `--password-stdin` 提供已知密码。
 
 RAR5 的独立局部校验可以确认具体坏卷；跨卷 ZIP 数据、7z solid 依赖或无法解密的元数据通常只能给候选组或未知范围。疑似组不代表组内每卷都坏。退出码为 `0` 全部完整、`1` 无组完整、`2` 部分组完整、`130` 取消；参数错误仍使用 `2`。
 
@@ -109,7 +108,8 @@ cargo run -p smartzip-gui -- /path/to/archive.zip
 仅构建、打包并安装 GUI（Linux/macOS；macOS 14+）：
 
 ```bash
-just install-gui                      # release，使用当前平台默认安装位置
+just install                          # GUI 和同版本 CLI；不覆盖已有自管 CLI
+just install-gui                      # 只安装 GUI
 just install-gui debug                # 安装 debug 版
 just install-gui release /Applications/SmartZip.app  # 自定义安装位置，需有写入权限
 # 不使用 just：
@@ -121,7 +121,7 @@ macOS 会校验签名并替换同标识的旧应用，Linux 会更新已管理�
 macOS 仅打包、不安装：
 
 ```bash
-cargo build -p smartzip-gui -p smartzip-archive --release
+cargo build -p smartzip-gui -p smartzip-archive -p smartzip-cli --release
 python3 scripts/package_sevenzip.py --output target/release/lib
 python3 scripts/package-macos.py --profile release
 ```
@@ -135,11 +135,12 @@ python3 scripts/package-macos.py --profile release
 - 等待解压队列在启用可写历史时自动保存，重启后等待手动开始；临时密码不会保存。正在执行的任务不会在重启时恢复，重新解压使用目标增量判断。
 - 归档预览按内部目录浏览，支持面包屑和返回上级；点击文件可预览受支持的文本或图片。密码管理用于持久密码库，临时密码在排队任务详情中设置。
 
-打包与启动不会自动更改默认程序。Finder 右键菜单绑定应用当前位置，移动应用后需重新安装该菜单。Linux 支持注册归档打开方式、设置默认程序与桌面快速解压操作；具体文件管理器的右键扩展未提供。Windows 系统集成尚未接入。
+打包与启动不会自动更改默认程序。Finder 右键菜单绑定应用当前位置，移动应用后需重新安装该菜单。Linux 支持注册归档打开方式、设置默认程序与桌面快速解压操作；FileFlux Browser 可直接读取自定义菜单及预设。Windows 不在本轮范围内。
 
 ## 工作区结构
 
 - `crates/smartzip-cli`：命令行入口
+- `crates/smartzip-files`：Desktop、FileFlux Browser 共享的文件目录、选择和预览组件
 - `crates/smartzip-engine`：解压与扫描编排
 - `crates/smartzip-archive`：压缩包后端抽象
 - `crates/smartzip-scanner`：嵌入式压缩包/伪装数据扫描

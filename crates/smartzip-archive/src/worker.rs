@@ -6,7 +6,7 @@ use std::{
     io::{self, BufWriter, Read, Write},
     path::PathBuf,
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
 };
@@ -108,7 +108,12 @@ pub(crate) struct Request {
 pub(crate) enum Operation {
     Probe,
     List,
-    Verify,
+    Verify {
+        indices: Option<Vec<u32>>,
+    },
+    Read {
+        indices: Vec<u32>,
+    },
     Decode {
         indices: Option<Vec<u32>>,
         report_members: bool,
@@ -118,7 +123,10 @@ pub(crate) type IndexedOutput = (u32, Option<u32>, Option<u64>);
 
 #[derive(Serialize, Deserialize)]
 pub(crate) enum Event {
-    Done,
+    Opened,
+    Done {
+        read: u64,
+    },
     Probe {
         format: String,
         encrypted: Option<bool>,
@@ -485,12 +493,16 @@ pub fn run() -> io::Result<()> {
             Ok(None) => {}
             Err(error) => pipe.event(&Event::Error(error))?,
         }
-        pipe.event(&Event::Done)?;
+        let read = cached
+            .as_ref()
+            .map_or(0, |v| v.reads.swap(0, Ordering::Relaxed));
+        pipe.event(&Event::Done { read })?;
     }
     Ok(())
 }
 
 struct OpenCatalog {
+    reads: Arc<AtomicU64>,
     id: String,
     session: smartzip_sevenzip::Session,
     entries: Option<Vec<Entry>>,
@@ -507,9 +519,10 @@ fn serve(
         *library = Some(Library::load(&request.library.path())?);
     }
     let session_default_name = request.name.clone();
-    // Verify and plain probe must authenticate independently. Reuse only
-    // an indexed decode of the exact catalog previously listed/decoded.
-    let reuse = pipe.report_members
+    // Member reporting controls the output protocol, not session lifetime.
+    // A scoped read may use the same open catalog. A test, probe or new
+    // listing must open independently even if the input identity matches.
+    let reuse = (pipe.report_members || matches!(request.operation, Operation::Read { .. }))
         && cached
             .as_ref()
             .is_some_and(|catalog| catalog.id == request.catalog_id);
@@ -523,8 +536,9 @@ fn serve(
             flags: Default::default(),
             stream_errors: vec![],
         })?;
+        let reads = Arc::new(AtomicU64::default());
         let session = library.as_ref().unwrap().open(
-            Box::new(stream),
+            Box::new(stream.counted(reads.clone())),
             OpenOptions {
                 format: request.format,
                 name: request.name,
@@ -534,6 +548,7 @@ fn serve(
             pipe.clone(),
         )?;
         *cached = Some(OpenCatalog {
+            reads,
             id: request.catalog_id,
             session,
             entries: None,
@@ -544,9 +559,6 @@ fn serve(
         entries: catalog_entries,
         ..
     } = cached.as_mut().unwrap();
-    if reuse {
-        session.set_control(pipe.clone());
-    }
     let protocol_error = |e: io::Error| Error {
         message: e.to_string(),
         hresult: None,
@@ -554,6 +566,11 @@ fn serve(
         flags: Default::default(),
         stream_errors: vec![],
     };
+    if reuse {
+        session.set_control(pipe.clone());
+    } else {
+        pipe.event(&Event::Opened).map_err(protocol_error)?;
+    }
     let list = matches!(&request.operation, Operation::List);
     let (indices, test) = match request.operation {
         Operation::Probe => {
@@ -564,7 +581,8 @@ fn serve(
             .map_err(protocol_error)?;
             return Ok(None);
         }
-        Operation::Verify => (None, true),
+        Operation::Verify { indices } => (indices, true),
+        Operation::Read { indices } => (Some(indices), false),
         Operation::List => (None, false),
         Operation::Decode { indices, .. } => (indices, false),
     };
@@ -627,7 +645,17 @@ fn serve(
             })
             .map_err(protocol_error)?;
         } else {
-            let mut entries = load_entries()?;
+            let mut entries = match (&indices, catalog_entries.as_ref()) {
+                (Some(indices), Some(catalog)) => indices
+                    .iter()
+                    .map(|&index| {
+                        catalog.get(index as usize).cloned().ok_or_else(|| {
+                            protocol_error(io::Error::other("archive index out of range"))
+                        })
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+                _ => load_entries()?,
+            };
             name_entries(&mut entries);
             if list {
                 *catalog_entries = Some(entries.clone());
@@ -669,7 +697,10 @@ fn serve(
     )?;
     let verification = if test {
         let complete = match successful_indices(&report) {
-            Some(indices) => !session.missing_file_results(&indices)?,
+            Some(passed) => match &indices {
+                Some(selection) => selection.iter().all(|i| passed.contains(i)),
+                None => !session.missing_file_results(&passed)?,
+            },
             None => false,
         };
         let mut failed: Vec<_> = report

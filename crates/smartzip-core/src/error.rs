@@ -53,6 +53,12 @@ pub enum SmartZipError {
         diagnostic: String,
     },
 
+    #[error("incomplete archive volumes for {path}: {detail}; supply the missing parts in order or use recovery")]
+    IncompleteVolumes { path: PathBuf, detail: String },
+
+    #[error("ambiguous archive volumes for {path}: {detail}; select the parts in order")]
+    AmbiguousVolumes { path: PathBuf, detail: String },
+
     #[error("corrupted archive {path}: {detail}")]
     CorruptedArchive { path: PathBuf, detail: String },
 
@@ -118,6 +124,8 @@ impl SmartZipError {
             }
             Self::UnsafeArchivePath { .. } => "unsafe_path",
             Self::CorruptedArchive { .. } => "corrupt_archive",
+            Self::IncompleteVolumes { .. } => "incomplete_volumes",
+            Self::AmbiguousVolumes { .. } => "ambiguous_volumes",
             Self::ResourceLimit { .. } => "resource_limit",
             Self::Cancelled => "cancelled",
             Self::BackendProtocolError { .. } => "backend_protocol",

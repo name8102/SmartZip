@@ -75,6 +75,7 @@ fn finish(handle: &JobHandle) -> (JobOutcome, Vec<smartzip_core::TaskEvent>) {
         for message in handle.drain() {
             match message {
                 JobMessage::Event(event) => events.push(event),
+                JobMessage::Step(_, _) => {}
                 JobMessage::Finished(outcome) => return (outcome, events),
                 JobMessage::Failed(error) => panic!("worker failed: {error}"),
                 JobMessage::Prompt(_) => panic!("unexpected interaction"),
@@ -118,26 +119,28 @@ fn real_backend_detect_list_test_extract_preserve_source() {
             let JobDetail::Archive(view) = outcome.detail else {
                 panic!("missing archive view")
             };
-            let children = view.browser.children(&[]);
-            assert_eq!(children[0].path, "hello.txt");
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
-            let bytes = runtime
-                .block_on(view.router.read_member(
-                    &view.adapter,
-                    smartzip_archive::MemberReadRequest {
-                        archive: archive.clone(),
-                        entry: children[0].reference.clone().unwrap(),
-                        input: Some(view.input.clone()),
-                        password: None,
-                        extent: smartzip_archive::ReadExtent::Complete { max_bytes: 0 },
-                    },
+            let row = view
+                .catalog
+                .get(view.catalog.get(smartzip_files::ROOT).children[0]);
+            assert_eq!(&*row.name, "hello.txt");
+            let session = view.session.as_ref().unwrap();
+            assert!(
+                view.original.is_some(),
+                "whole ZIP must be editable: {:?}",
+                session.write_source().err()
+            );
+            let before = session.metrics();
+            let bytes = io_runtime()
+                .unwrap()
+                .block_on(session.read_complete(
+                    row.index().unwrap() as u32,
+                    8192,
                     CancellationToken::new(),
                 ))
                 .unwrap();
-            assert_eq!(bytes.bytes, b"GUI runtime acceptance\n");
+            assert_eq!(bytes, b"GUI runtime acceptance\n");
+            assert_eq!(session.metrics().catalogs_opened, before.catalogs_opened);
+            assert_eq!(session.metrics().workers_started, before.workers_started);
         }
         assert!(archive.exists());
     }
@@ -156,7 +159,7 @@ fn real_backend_password_wait_cancels_without_output_or_source_deletion() {
         paths: vec![archive.clone()],
         settings: TaskSettings {
             output: Some(temp.path().join("output")),
-            delete_source: true,
+            delete_source: Some(true),
             ..Default::default()
         },
         resolved: Some(config()),
@@ -202,7 +205,7 @@ fn real_backend_success_recycles_only_explicit_source() {
         settings: TaskSettings {
             output: Some(temp.path().join("output")),
             recursive: Some(false),
-            delete_source: true,
+            delete_source: Some(true),
             ..Default::default()
         },
         resolved: Some(config()),
@@ -230,7 +233,7 @@ fn changed_source_invalidates_catalog_and_keeps_original_input() {
         settings: TaskSettings {
             output: Some(temp.path().join("output")),
             recursive: Some(false),
-            delete_source: true,
+            delete_source: Some(true),
             ..Default::default()
         },
         resolved: Some(config()),
@@ -347,7 +350,7 @@ fn real_backend_source_recycling_removes_the_successful_volume_set() {
             settings: TaskSettings {
                 output: Some(temp.path().join("output")),
                 recursive: Some(false),
-                delete_source: true,
+                delete_source: Some(true),
                 ..Default::default()
             },
             resolved: Some(if all {

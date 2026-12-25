@@ -51,6 +51,8 @@ pub struct Job {
     pub prompt_revision: u64,
     pub dismiss_requested: bool,
     pub request_revision: u64,
+    pub persisting: bool,
+    pub parking: bool,
     pub task_id: Option<String>,
     /// A configured draft stays queued until the user explicitly starts it.
     held: bool,
@@ -103,6 +105,29 @@ impl Job {
         }
     }
 
+    pub fn needs_secret(&self) -> bool {
+        self.request
+            .settings
+            .creation
+            .as_ref()
+            .is_some_and(|c| c.encrypted)
+            && self.request.settings.passwords.is_empty()
+    }
+    pub fn title(&self) -> String {
+        if self.request.operation == TaskOperation::Create {
+            if let Some(name) = self.outputs.first().and_then(|p| p.file_name()) {
+                return name.to_string_lossy().into_owned();
+            }
+            if let Some(options) = &self.request.settings.creation {
+                if options.group == smartzip_config::PresetGroup::Together {
+                    if let Ok(name) = options.output_name(&self.request.paths) {
+                        return name;
+                    }
+                }
+            }
+        }
+        self.name()
+    }
     pub fn name(&self) -> String {
         let first = self
             .request
@@ -190,11 +215,37 @@ impl Job {
                 self.phase.label().into()
             }
         };
+        if let JobDetail::Extract(detail) = &outcome.detail {
+            if self.outputs.is_empty() {
+                self.outputs.extend(
+                    detail
+                        .archive_results
+                        .iter()
+                        .filter(|r| r.incremental > 0 || r.written > 0)
+                        .filter_map(|r| r.output.clone()),
+                );
+            }
+            if matches!(self.phase, Phase::Partial | Phase::Failed) {
+                if let Some(summary) = outcome.detail.extraction_summary() {
+                    self.stage = summary;
+                }
+            }
+        }
+        if let JobDetail::Work(report) = &outcome.detail {
+            self.outputs = report.outputs.clone();
+            if let Some(line) = report.lines.first() {
+                if matches!(self.phase, Phase::Failed | Phase::Partial)
+                    || self.request.operation == TaskOperation::Check
+                {
+                    self.stage = line.clone();
+                }
+            }
+        }
         self.events.extend(outcome.warnings);
         self.result = outcome.detail;
         self.prompt = None;
         self.handle = None;
-        self.request.settings.passwords.clear();
+        self.request.release();
     }
 }
 #[derive(Default)]
@@ -246,8 +297,7 @@ impl Queue {
     }
 
     fn enqueue_with_hold(&mut self, mut request: JobRequest, held: bool) -> u64 {
-        if request.operation == TaskOperation::Extract && request.settings.queued_task_id.is_none()
-        {
+        if request.durable() && request.settings.queued_task_id.is_none() {
             request.settings.queued_task_id = Some(smartzip_core::TaskId::new().to_string());
         }
         self.next_id += 1;
@@ -267,6 +317,8 @@ impl Queue {
             prompt_revision: 0,
             dismiss_requested: false,
             request_revision: 0,
+            persisting: false,
+            parking: false,
             task_id: None,
             held,
             start_requested: false,
@@ -286,6 +338,37 @@ impl Queue {
             .is_some_and(|job| job.held)
     }
 
+    pub fn apply_plan(
+        &mut self,
+        id: u64,
+        revision: u64,
+        mut request: JobRequest,
+    ) -> Result<(), &'static str> {
+        let job = self
+            .jobs
+            .iter_mut()
+            .find(|j| {
+                j.id == id && j.phase == Phase::Queued && j.held && j.request_revision == revision
+            })
+            .ok_or("原任务已经变化，请返回任务列表重新预览。")?;
+        request.settings.queued_task_id = job.request.settings.queued_task_id.clone();
+        job.request = request;
+        job.request_revision += 1;
+        self.selected = Some(id);
+        self.start(id);
+        Ok(())
+    }
+
+    pub fn preview(&mut self, id: u64) -> Option<(JobRequest, u64)> {
+        let job = self
+            .jobs
+            .iter_mut()
+            .find(|j| j.id == id && j.phase == Phase::Queued)?;
+        job.held = true;
+        job.start_requested = false;
+        Some((job.request.clone(), job.request_revision))
+    }
+
     /// Start exactly one queued job, even while automatic queue starts are paused.
     pub fn start(&mut self, id: u64) -> bool {
         let Some(job) = self
@@ -295,6 +378,10 @@ impl Queue {
         else {
             return false;
         };
+        if job.needs_secret() {
+            job.stage = "请重新输入新归档的密码".into();
+            return false;
+        }
         job.held = false;
         job.start_requested = true;
         job.stage = "等待调度".into();
@@ -304,7 +391,7 @@ impl Queue {
     pub fn start_all(&mut self) {
         self.paused = false;
         for job in &mut self.jobs {
-            if job.phase == Phase::Queued {
+            if job.phase == Phase::Queued && !job.needs_secret() {
                 job.held = false;
             }
         }
@@ -378,7 +465,10 @@ impl Queue {
     }
     pub fn apply_global_settings(&mut self, settings: &TaskSettings) {
         for job in &mut self.jobs {
-            if job.phase != Phase::Queued || job.request.operation != TaskOperation::Extract {
+            if job.phase != Phase::Queued
+                || job.request.operation != TaskOperation::Extract
+                || job.request.settings.plan.is_some()
+            {
                 continue;
             }
             let previous_settings = job.request.settings.clone();
@@ -439,7 +529,7 @@ impl Queue {
             match job.phase {
                 Phase::Queued => {
                     job.phase = Phase::Cancelled;
-                    job.request.settings.passwords.clear();
+                    job.request.release();
                     job.stage = "启动前取消".into();
                 }
                 p if p.active() => {
@@ -529,11 +619,53 @@ impl Queue {
             }
         }
     }
+    // Stopping a batch releases native workers and temporary files. Its
+    // repeatable request becomes a held job; codec state is never serialized.
+    pub fn park(&mut self, id: u64) {
+        let Some(j) = self.jobs.iter_mut().find(|j| j.id == id) else {
+            return;
+        };
+        if j.phase == Phase::Queued {
+            j.held = true;
+            j.start_requested = false;
+            return;
+        }
+        if !matches!(j.phase, Phase::Running | Phase::Waiting) || !j.request.durable() {
+            return;
+        }
+        j.parking = true;
+        self.cancel(id);
+    }
+    pub fn park_all(&mut self) {
+        self.hold_all();
+        let ids = self
+            .jobs
+            .iter()
+            .filter(|j| j.phase.active())
+            .map(|j| j.id)
+            .collect::<Vec<_>>();
+        for id in ids {
+            self.park(id);
+        }
+    }
     pub fn cancel_all(&mut self) {
         self.paused = true;
         let ids: Vec<_> = self.jobs.iter().map(|j| j.id).collect();
         for id in ids {
             self.cancel(id);
+        }
+    }
+    pub fn move_down(&mut self, id: u64) {
+        if let Some(index) = self
+            .jobs
+            .iter()
+            .position(|j| j.id == id && j.phase == Phase::Queued)
+        {
+            if let Some(next) =
+                (index + 1..self.jobs.len()).find(|&n| self.jobs[n].phase == Phase::Queued)
+            {
+                self.jobs.swap(index, next);
+            }
         }
     }
     pub fn move_up(&mut self, id: u64) {
@@ -550,7 +682,11 @@ impl Queue {
             }
         }
     }
+    #[cfg(test)]
     pub fn tick(&mut self) -> bool {
+        self.tick_with_limit(usize::MAX)
+    }
+    pub fn tick_with_limit(&mut self, limit: usize) -> bool {
         let mut changed = false;
         for job in &mut self.jobs {
             if let Some(handle) = &mut job.handle {
@@ -574,6 +710,12 @@ impl Queue {
             for message in messages {
                 changed = true;
                 match message {
+                    JobMessage::Step(label, progress) => {
+                        if job.phase == Phase::Running {
+                            job.stage = label;
+                            job.progress = progress;
+                        }
+                    }
                     JobMessage::Event(event) => job.event(event),
                     JobMessage::Prompt(prompt) => {
                         if job.phase != Phase::Cancelling {
@@ -597,16 +739,74 @@ impl Queue {
                         job.events.push(error);
                         job.prompt = None;
                         job.handle = None;
-                        job.request.settings.passwords.clear();
+                        job.request.release();
                     }
                 }
             }
         }
+        let mut parked = vec![];
+        for job in self
+            .jobs
+            .iter_mut()
+            .filter(|j| j.parking && !j.phase.active())
+        {
+            job.parking = false;
+            if job.phase == Phase::Completed {
+                continue;
+            }
+            let mut request = job.request.clone();
+            request.settings.queued_task_id = None;
+            request.settings.passwords.clear();
+            // Never ask for sources already successfully recycled.
+            if request.operation == TaskOperation::Extract {
+                let done = job
+                    .files
+                    .iter()
+                    .filter(|f| {
+                        f.parent_id.is_none() && f.root_outcome.as_deref() == Some("completed")
+                    })
+                    .flat_map(|f| {
+                        f.volumes
+                            .as_ref()
+                            .map(|v| v.inputs.clone())
+                            .unwrap_or_else(|| vec![f.path.clone()])
+                    })
+                    .collect::<std::collections::HashSet<_>>();
+                request.paths.retain(|p| !done.contains(p));
+            }
+            if !request.paths.is_empty() {
+                job.dismiss_requested = true;
+                parked.push(request);
+            }
+        }
+        for request in parked {
+            self.restore(request);
+        }
         self.jobs
             .retain(|job| !job.dismiss_requested || job.phase.active());
-        for (position, job) in self.jobs.iter_mut().enumerate().filter(|(_, job)| {
-            job.phase == Phase::Queued && (job.start_requested || (!self.paused && !job.held))
-        }) {
+        // Waiting for a decision must not stall unrelated roots. Keep a hard
+        // cap on pending dialogs even when the CPU slots are all available.
+        let busy = self
+            .jobs
+            .iter()
+            .filter(|j| j.phase.active() && j.phase != Phase::Waiting)
+            .count();
+        let active = self.jobs.iter().filter(|j| j.phase.active()).count();
+        let slots = limit
+            .saturating_sub(busy)
+            .min(limit.saturating_add(8).saturating_sub(active));
+        for (position, job) in self
+            .jobs
+            .iter_mut()
+            .enumerate()
+            .filter(|(_, job)| {
+                job.phase == Phase::Queued
+                    && !job.needs_secret()
+                    && !job.persisting
+                    && (job.start_requested || (!self.paused && !job.held))
+            })
+            .take(slots)
+        {
             changed = true;
             job.start_requested = false;
             match spawn_job_at(job.request.clone(), position as i64) {
@@ -614,11 +814,11 @@ impl Queue {
                     job.handle = Some(handle);
                     job.phase = Phase::Running;
                     job.stage = "正在准备".into();
-                    job.request.settings.passwords.clear();
+                    job.request.release();
                 }
                 Err(error) => {
                     job.phase = Phase::Failed;
-                    job.request.settings.passwords.clear();
+                    job.request.release();
                     job.failure_summary = Some(error.clone());
                     job.stage = error;
                 }
@@ -858,7 +1058,7 @@ mod tests {
         let global = TaskSettings {
             recursive: Some(true),
             smart_layout: Some(true),
-            delete_source: true,
+            delete_source: Some(true),
             auto_encoding: Some(false),
             output: Some("global-output".into()),
             ..Default::default()
@@ -872,7 +1072,7 @@ mod tests {
         assert_eq!(q.jobs[1].request.settings.output, global.output);
         assert_eq!(q.jobs[2].request.settings.recursive, None);
         assert_eq!(q.jobs[2].request.settings.smart_layout, None);
-        assert!(!q.jobs[2].request.settings.delete_source);
+        assert_eq!(q.jobs[2].request.settings.delete_source, None);
         assert_eq!(q.jobs[2].request.settings.auto_encoding, None);
         assert_eq!(q.jobs[2].request.settings.output, None);
         assert_eq!(q.jobs[2].id, active);
@@ -885,12 +1085,12 @@ mod tests {
         q.jobs[0].request.settings.passwords.push("keep".into());
         q.update_settings(id, |settings| {
             settings.recursive = Some(false);
-            settings.delete_source = true;
+            settings.delete_source = Some(true);
         })
         .unwrap();
         let global = TaskSettings {
             recursive: Some(true),
-            delete_source: false,
+            delete_source: Some(false),
             ..Default::default()
         };
 
@@ -901,7 +1101,7 @@ mod tests {
         });
 
         assert_eq!(q.jobs[0].request.settings.recursive, Some(false));
-        assert!(!q.jobs[0].request.settings.delete_source);
+        assert_eq!(q.jobs[0].request.settings.delete_source, Some(false));
         assert_eq!(q.jobs[0].request.settings.passwords, vec!["keep"]);
     }
 

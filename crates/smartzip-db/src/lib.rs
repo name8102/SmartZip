@@ -2,11 +2,14 @@
 
 pub mod bridge;
 pub mod file_extractions;
+pub mod history;
 pub mod known_archives;
 pub mod library;
 pub mod password;
 pub mod sample_hash;
 pub mod schema;
+mod snapshot;
+pub use snapshot::Snapshot;
 pub mod task;
 pub mod task_event;
 pub mod timestamp;
@@ -24,6 +27,8 @@ pub enum DbError {
     Sqlite(#[from] rusqlite::Error),
     #[error("unsupported database schema version {0}")]
     UnsupportedSchema(u32),
+    #[error("{0}")]
+    Snapshot(&'static str),
     #[error(transparent)]
     Json(#[from] serde_json::Error),
 }

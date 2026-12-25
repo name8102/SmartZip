@@ -1,0 +1,247 @@
+use super::*;
+use crate::{layout::Layout, member_output};
+use smartzip_archive::{
+    paths::{filters, selected},
+    ArchiveListing, EntryKind,
+};
+
+pub(super) struct Selection {
+    pub paths: Vec<PlannedPath>,
+    pub layout: Layout,
+    pub batch: PathBuf,
+}
+
+fn checked(path: &Path) -> Result<PathBuf> {
+    smartzip_archive::safety::safe_entry_path(path.to_string_lossy().as_bytes()).ok_or_else(|| {
+        SmartZipError::UnsafeArchivePath {
+            entry: path.display().to_string(),
+        }
+    })
+}
+
+fn system(path: &Path) -> bool {
+    path.iter().filter_map(|c| c.to_str()).any(|c| {
+        c == "__MACOSX"
+            || c == ".DS_Store"
+            || c.starts_with("._")
+            || c.eq_ignore_ascii_case("Thumbs.db")
+            || c.eq_ignore_ascii_case("desktop.ini")
+    })
+}
+
+fn batch_suffix(source: &Path, root: &Option<PathBuf>) -> Result<PathBuf> {
+    let Some(root) = root else {
+        return Ok(PathBuf::new());
+    };
+    let actual = source.canonicalize().map_err(|e| at(source, e))?;
+    let root = root.canonicalize().map_err(|e| at(root, e))?;
+    actual
+        .parent()
+        .and_then(|parent| parent.strip_prefix(root).ok())
+        .map(PathBuf::from)
+        .ok_or_else(|| invalid("source is outside batch root"))
+}
+
+impl Selection {
+    pub fn new(
+        listing: &ArchiveListing,
+        source: &Path,
+        stem: &Path,
+        options: &PlanOptions,
+        placement: Placement,
+    ) -> Result<Self> {
+        use PlanAction::*;
+        let mut selected_ids: HashSet<_> = options.indices.iter().copied().collect();
+        let mut unknown: HashSet<_> = selected_ids
+            .iter()
+            .chain(options.renames.keys())
+            .chain(&options.omit_indices)
+            .copied()
+            .collect();
+        let mut directories = options
+            .directories
+            .iter()
+            .map(|p| checked(p))
+            .collect::<Result<HashSet<_>>>()?;
+        let mut changed_dirs = BTreeMap::new();
+        let relative = options.relative_to.as_deref().map(checked).transpose()?;
+        let include = filters(&options.include).map_err(|e| SmartZipError::io(None, e))?;
+        let mut patterns = options.exclude.clone();
+        patterns.extend(options.clean_patterns.iter().cloned());
+        let exclude = filters(&patterns).map_err(|e| SmartZipError::io(None, e))?;
+        let mut ids = HashSet::new();
+        for entry in &listing.entries {
+            let Some(native) = entry.native.as_ref() else {
+                continue;
+            };
+            let id = native.reference.index;
+            if !ids.insert(id) {
+                return Err(invalid("duplicate native catalog index"));
+            }
+            unknown.remove(&id);
+            if entry.is_dir {
+                if let Some(path) = member_output::usable(entry) {
+                    if selected_ids.remove(&id) {
+                        directories.insert(path.clone());
+                    }
+                    if let Some(name) = options.renames.get(&id) {
+                        changed_dirs.insert(path, checked(name)?);
+                    }
+                }
+            }
+        }
+        if let Some(id) = unknown.iter().next() {
+            return Err(invalid(format!("no catalog member with index {id}")));
+        }
+        let restrict = !options.indices.is_empty() || !directories.is_empty();
+        let mut paths = Vec::with_capacity(listing.entries.len());
+        let mut nonempty = HashSet::new();
+        for (ordinal, entry) in listing.entries.iter().enumerate() {
+            let index = entry
+                .native
+                .as_ref()
+                .map_or(ordinal as u32, |n| n.reference.index);
+            let mut row = PlannedPath {
+                index,
+                source: entry.path.clone(),
+                target: None,
+                is_dir: entry.is_dir,
+                action: Skip,
+                nested_pending: false,
+                conflicts: vec![],
+                reason: None,
+            };
+            if entry.is_dir && entry.path.components().eq([std::path::Component::CurDir]) {
+                paths.push(row);
+                continue;
+            }
+            let path = member_output::usable(entry);
+            if restrict
+                && !selected_ids.contains(&index)
+                && !path
+                    .as_ref()
+                    .is_some_and(|p| p.ancestors().any(|p| directories.contains(p)))
+            {
+                paths.push(row);
+                continue;
+            }
+            if options.omit_indices.contains(&index) {
+                row.reason = Some("omitted".into());
+                paths.push(row);
+                continue;
+            }
+            let Some(path) = path.filter(|_| entry.native.is_some()) else {
+                row.action = Reject;
+                row.conflicts.push(PathConflict::Unsafe);
+                row.reason =
+                    Some("unsafe archive path, special member or missing native index".into());
+                paths.push(row);
+                continue;
+            };
+            if !selected(&path, &include, &exclude) || (options.clean_system && system(&path)) {
+                row.reason = Some("filtered".into());
+                paths.push(row);
+                continue;
+            }
+            let mut target = if let Some(relative) = &relative {
+                match path.strip_prefix(relative) {
+                    Ok(rest) if !rest.as_os_str().is_empty() => rest.to_owned(),
+                    _ => {
+                        paths.push(row);
+                        continue;
+                    }
+                }
+            } else {
+                path.clone()
+            };
+            if let Some(name) = options.renames.get(&index) {
+                target = checked(name)?;
+            } else if !changed_dirs.is_empty() {
+                if let Some((parent, new)) = path
+                    .ancestors()
+                    .find_map(|p| changed_dirs.get(p).map(|new| (p, new)))
+                {
+                    target = new.join(path.strip_prefix(parent).unwrap());
+                }
+            }
+            if options.flatten {
+                if entry.is_dir {
+                    paths.push(row);
+                    continue;
+                }
+                target = target.file_name().unwrap().into();
+            }
+            if !entry.is_dir && options.clean_empty {
+                nonempty.extend(target.ancestors().skip(1).map(Path::to_owned));
+            }
+            row.target = Some(target);
+            row.action = if entry.is_dir { Directory } else { Write };
+            row.nested_pending = entry
+                .native
+                .as_ref()
+                .is_some_and(|n| n.kind == EntryKind::File);
+            paths.push(row);
+        }
+        if options.clean_empty {
+            for row in &mut paths {
+                if row.is_dir && row.target.as_ref().is_some_and(|t| !nonempty.contains(t)) {
+                    row.action = Skip;
+                    row.target = None;
+                    row.reason = Some("empty directory".into());
+                }
+            }
+        }
+        let explicit = options
+            .name
+            .as_deref()
+            .map(Path::new)
+            .map(checked)
+            .transpose()?;
+        if explicit
+            .as_ref()
+            .is_some_and(|p| p.components().count() != 1)
+        {
+            return Err(invalid("the output name must be a single component"));
+        }
+        let stem = checked(stem).unwrap_or_else(|_| PathBuf::from("archive"));
+        let policy = options.layout.unwrap_or_default();
+        let mut layout = Layout::new(
+            paths
+                .iter()
+                .filter_map(|r| Some((r.target.as_deref()?, r.is_dir))),
+            &stem,
+            policy,
+            options.naming.unwrap_or_default(),
+        );
+        if !options.renames.is_empty() {
+            layout = Layout::direct(stem.clone());
+        }
+        if options.here || options.flatten || relative.is_some() {
+            layout = Layout::direct(PathBuf::new());
+        }
+        if placement == Placement::SingleChild
+            && options.naming != Some(SingleRootNamePolicy::PreserveBoth)
+            && matches!(
+                policy,
+                OutputLayoutPolicy::Smart | OutputLayoutPolicy::FlatSingle
+            )
+        {
+            layout.prefix.clear();
+        }
+        if let Some(name) = explicit {
+            layout.prefix = name;
+        } else if placement == Placement::SeparateChild
+            || (placement == Placement::Root
+                && options.independent
+                && layout.prefix.as_os_str().is_empty())
+        {
+            layout.prefix = stem;
+        }
+        let batch = batch_suffix(source, &options.batch_root)?;
+        Ok(Self {
+            paths,
+            layout,
+            batch,
+        })
+    }
+}

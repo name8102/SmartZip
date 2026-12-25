@@ -33,6 +33,17 @@ pub(crate) fn group_with_resolver(
                 crate::volumes::VolumeResolution::Single
             };
             use crate::volumes::VolumeResolution::*;
+            let diagnostic = match &resolution {
+                ResolvedWithWarnings { warnings, .. } => format!(
+                    "已识别分卷组：{}",
+                    warnings
+                        .iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join("；")
+                ),
+                _ => "已识别分卷组，等待执行确认".into(),
+            };
             match resolution {
                 Resolved(set) | ResolvedWithWarnings { set, .. } => {
                     let members: Vec<_> = set.members.into_iter().map(|m| m.path).collect();
@@ -41,12 +52,13 @@ pub(crate) fn group_with_resolver(
                         candidates: vec![members.clone()],
                         members,
                         selected: vec![],
-                        diagnostic: "已识别分卷组，等待执行确认".into(),
+                        diagnostic,
                     }
                 }
                 GroupingAmbiguous { hypotheses } => {
                     let candidates: Vec<Vec<_>> = hypotheses
                         .into_iter()
+                        .filter(|h| !h.members.is_empty())
                         .map(|h| h.members.into_iter().map(|m| m.path).collect())
                         .collect();
                     let mut members: Vec<_> = candidates.iter().flatten().cloned().collect();
@@ -122,12 +134,11 @@ fn merge_overlapping(seeds: Vec<VolumeGroupDetails>) -> Vec<VolumeGroupDetails> 
         group.inputs.retain(|p| seen.insert(p.clone()));
         group.members.sort();
         group.members.dedup();
-        for candidate in &mut group.candidates {
-            candidate.sort();
-            candidate.dedup();
-        }
-        group.candidates.sort();
-        group.candidates.dedup();
+        // Sequence order can differ from lexical order (e.g. 9, 10 and .z01, .zip).
+        let mut seen_groups = HashSet::new();
+        group
+            .candidates
+            .retain(|parts| seen_groups.insert(parts.clone()));
         if group.candidates.len() > 1 {
             group.diagnostic = "分组待判定：重叠候选作为一个任务控制，保留所有输入逐一验证".into();
         }

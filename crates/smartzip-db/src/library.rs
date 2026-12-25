@@ -51,7 +51,7 @@ pub fn status(db: &Connection) -> Result<Value> {
     let mut result = json!({"ok":true,"passwords":passwords,"archives":archives,"device_id":null,"revision":0,
         "pending":0,"last_sync_at":null,"last_error":null,"role":null,"peers":[],"online":false});
     if bridge::configured(db)? {
-        db.query_row("SELECT node,role,last_sync,last_error,(SELECT count(*) FROM sz_out),
+        db.query_row("SELECT node,role,last_sync,coalesce(last_error,CASE WHEN config_error=1 THEN '配置同步暂缓，请检查配置文件和写入权限' END),(SELECT count(*) FROM sz_out),
                CASE WHEN role='hub' THEN coalesce((SELECT max(seq) FROM sz_feed),0) ELSE cursor END,
                coalesce(last_sync>datetime('now','-90 seconds') AND last_error IS NULL,0) FROM sz_state",[],|r|{
             for (index,key) in ["device_id","role","last_sync_at","last_error"].iter().enumerate(){

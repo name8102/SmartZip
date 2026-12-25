@@ -107,9 +107,15 @@ pub(super) fn enum_text(value: &impl std::fmt::Debug) -> String {
 pub(super) fn print_detect_result(
     result: &FileAwareDetectResult,
     json: bool,
+    events: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if json {
-        println!("{}", serde_json::to_string_pretty(result)?);
+        super::stream::report(
+            "detect",
+            result,
+            if result.status == "unreadable" { 1 } else { 0 },
+            events,
+        )?;
         return Ok(());
     }
 
@@ -193,6 +199,7 @@ pub(super) fn render_extract_event(event: &smartzip_core::TaskEvent, verbose_rou
             let encoding = match &detection.selected {
                 smartzip_core::EncodingMode::Auto => "auto",
                 smartzip_core::EncodingMode::Override(s) => s.as_str(),
+                smartzip_core::EncodingMode::PerMember(_) => "mixed",
             };
             eprintln!(
                 "  encoding: {encoding} (confidence: {:.0}%)",
@@ -322,9 +329,10 @@ pub(super) fn print_history_test_report(json: Option<&str>) {
 pub(super) fn print_list_result(
     result: &smartzip_engine::ListArchiveResult,
     json: bool,
+    events: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if json {
-        println!("{}", serde_json::to_string_pretty(&result)?);
+        super::stream::report("list", result, 0, events)?;
     } else {
         println!(
             "{} [{}] enc={} password={} task-id={}",
@@ -353,9 +361,10 @@ pub(super) fn print_list_result(
 pub(super) fn print_test_result(
     result: &smartzip_engine::TestWorkflowResult,
     json: bool,
+    events: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if json {
-        println!("{}", serde_json::to_string_pretty(&result)?);
+        super::stream::report("test", result, result.exit_code, events)?;
     } else {
         for report in &result.files {
             print_test_report(report);
@@ -368,13 +377,16 @@ pub(super) fn print_test_result(
 pub(super) fn print_extract_result(
     result: &smartzip_engine::ExtractWorkflowResult,
     json: bool,
+    events: bool,
     show_task_id: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&build_extract_json_output(&result))?
-        );
+        super::stream::report(
+            "extract",
+            &build_extract_json_output(result),
+            result.status.exit_code() as i32,
+            events,
+        )?;
     } else {
         let processed_count = result.processed.len();
         let skipped_count = result.skipped.len();
@@ -385,6 +397,15 @@ pub(super) fn print_extract_result(
             println!("skipped {} candidate(s)", skipped_count);
             for skipped in &result.skipped {
                 println!("  - {} (depth {})", skipped.path.display(), skipped.depth);
+            }
+        }
+        for failure in result
+            .archive_results
+            .iter()
+            .flat_map(|r| &r.member_failures)
+        {
+            if let Some(path) = &failure.incomplete_path {
+                println!("incomplete (not verified): {}", path.display());
             }
         }
         for duplicate in &result.duplicates {

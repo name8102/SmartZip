@@ -11,6 +11,7 @@ pub struct InputReader {
     position: u64,
     length: u64,
     active: Option<ActivePart>,
+    reads: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
 }
 struct ActivePart {
     index: usize,
@@ -24,6 +25,10 @@ struct Part {
     length: u64,
 }
 impl InputReader {
+    pub(crate) fn counted(mut self, reads: std::sync::Arc<std::sync::atomic::AtomicU64>) -> Self {
+        self.reads = Some(reads);
+        self
+    }
     pub fn open(input: &ArchiveInput) -> io::Result<Self> {
         let paths = byte_split_paths(input);
         let single = if paths.len() == 1 {
@@ -79,6 +84,7 @@ impl InputReader {
         }
         Ok(Self {
             parts: sliced,
+            reads: None,
             position: 0,
             length: end - input.offset,
             active: single.map(|file| ActivePart {
@@ -89,6 +95,25 @@ impl InputReader {
         })
     }
 }
+/// The worker already concatenates byte splits. Present the inner name to
+/// the handler, not another .001 wrapper or a synthetic stream member name.
+pub(crate) fn logical_name(input: &ArchiveInput) -> String {
+    let Some((name, _)) = input.volumes.iter().find(|(_, p)| *p == &input.path) else {
+        return input
+            .path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+    };
+    if let Some((base, ext)) = name.rsplit_once('.') {
+        if !ext.is_empty() && ext.bytes().all(|c| c.is_ascii_digit()) && input.volumes.len() > 1 {
+            return base.to_owned();
+        }
+    }
+    name.clone()
+}
+
 fn byte_split_paths(input: &ArchiveInput) -> Vec<PathBuf> {
     let name = input
         .volumes
@@ -146,6 +171,9 @@ impl Read for InputReader {
         }
         let count = (bytes.len() as u64).min(part.length - local) as usize;
         let n = active.file.read(&mut bytes[..count])?;
+        if let Some(bytes) = &self.reads {
+            bytes.fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+        }
         active.position += n as u64;
         if n == 0 {
             return Err(io::Error::new(
@@ -220,6 +248,8 @@ pub(crate) fn catalog_id(input: &ArchiveInput, library: &std::path::Path) -> io:
             use std::os::unix::fs::MetadataExt;
             hash.update(&metadata.dev().to_le_bytes());
             hash.update(&metadata.ino().to_le_bytes());
+            hash.update(&metadata.ctime().to_le_bytes());
+            hash.update(&metadata.ctime_nsec().to_le_bytes());
         }
     }
     Ok(hash.finalize().to_hex().to_string())

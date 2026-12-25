@@ -1,6 +1,6 @@
 # Nix 开发环境与 NixOS 安装
 
-SmartZip 的 flake 为 Linux（x86_64 / aarch64）和 macOS（Apple Silicon / Intel）提供开发 shell。CLI 和 GUI 的 Nix 安装包面向 Linux。`flake.lock` 固定 Nixpkgs 26.05 的快照及内容哈希；Rust 1.100.1 通过同样锁定的 rust-overlay 提供，工具链下载也有固定哈希。Cargo 依赖仍由 `Cargo.lock` 固定。首次使用需要启用 Nix 的 `nix-command` 和 `flakes` 实验功能。
+SmartZip 的 flake 为 Linux（x86_64 / aarch64）和 macOS（Apple Silicon / Intel）提供开发 shell。CLI 和 GUI 的 Nix 安装包面向 Linux。`flake.lock` 固定 Nixpkgs nixos-unstable 的快照及内容哈希；Rust 1.100.1 通过同样锁定的 rust-overlay 提供，工具链下载也有固定哈希。Cargo 依赖仍由 `Cargo.lock` 固定。首次使用需要启用 Nix 的 `nix-command` 和 `flakes` 实验功能。
 
 ## Linux 运行、安装与升级
 
@@ -14,7 +14,7 @@ nix build .#smartzip
 ./result/bin/smartzip doctor
 ```
 
-包内提供 `smartzip`、`smartzip-gui`、`smartzip-archive-worker` 和官方 7-Zip 26.06 全格式原生库（含 RAR 解码器），两个入口的 wrapper 设置库与 worker 的绝对路径，不依赖 7-Zip CLI。固定源码、许可证与本地重建方式见[原生 7-Zip 说明](native-sevenzip.md)。GUI 入口还提供 X11/Wayland、字体、Vulkan/OpenGL 动态库和桌面集成命令；桌面文件声明支持的归档 MIME 类型与快速解压操作，不设置默认文件关联。配置、数据库和任务历史继续使用原来的 XDG 路径。
+包内提供 `smartzip`、`smartzip-gui`、`smartzip-archive-worker`、`smartzip-stream` 和官方 7-Zip 26.06 全格式原生库（含 RAR 解码器），两个入口的 wrapper 设置库与 worker 的绝对路径，不依赖 7-Zip CLI。固定源码、许可证与本地重建方式见[原生 7-Zip 说明](native-sevenzip.md)。GUI 入口还提供 X11/Wayland、字体、Vulkan/OpenGL 动态库、mpv 和桌面集成命令；桌面文件声明支持的归档 MIME 类型与快速解压操作，不设置默认文件关联。配置、数据库和任务历史继续使用原来的 XDG 路径。
 
 安装到当前用户的 Nix profile：
 
@@ -59,7 +59,18 @@ nix fmt flake.nix nix/*.nix
 
 Linux 上的 `nix flake check` 在隔离环境中运行已安装的 CLI，使用真实 7-Zip 完成后端诊断、列出、完整性校验和解压，并比对内容。Nix 包构建不重复运行全 workspace 测试，需要时使用上面的开发 shell 命令。
 
-macOS 可在开发 shell 内运行 `cargo run -p smartzip-cli -- doctor` 检查原生后端，或用 `just install` 构建并安装 `.app` 和 CLI。GUI 的拖放、输入法和文件关联需要桌面验收。
+### macOS 打包与本机安装
+
+在开发 shell 内构建后运行打包命令，不安装、不启动 GUI、不更改关联：
+
+```sh
+cargo build --locked --release -p smartzip-cli -p smartzip-gui -p smartzip-archive
+just package-macos release
+```
+
+产物为 `$CARGO_TARGET_DIR/release/bundle/SmartZip.app`。调试包使用已有的 debug 可执行文件和 `just package-macos debug`。打包脚本检查包内 CLI、原生库版本及源码，清空开发环境变量后做一次写包和回读。图标、签名和动态库布局见[原生后端分发说明](native-sevenzip.md)。
+
+`just install` 构建并安装，macOS 默认目标为 `~/Applications/SmartZip.app`。它还在 `$CARGO_HOME/bin/smartzip`（默认 `~/.cargo/bin/smartzip`）创建指向包内 CLI 的链接；遇到旧的普通文件或不同目标的链接会提前停止。先自行保留旧文件，或用 `just install-gui` 只安装应用，不改终端入口，应用内仍含 CLI。已有签名包可用 `python3 scripts/install-macos.py --source /path/to/SmartZip.app` 安装。卸载时只删除应用和自己创建的 CLI 链接。拖放、输入法和文件关联需要桌面验收。
 
 ## 更新固定版本
 
@@ -69,7 +80,7 @@ nix develop -c rustc --version
 nix flake check
 ```
 
-更新 Rust 时同时修改 `flake.nix` 中明确的版本号，检查工具链符合 `Cargo.toml` 的最低版本；完成受影响验证后提交 Nix 配置及 `flake.lock`。升级 Nixpkgs 稳定分支时，同时修改 `flake.nix` 的 input URL。不能只依赖设备的全局 channel 或 registry，否则不同机器的环境无法由仓库锁定。
+更新 Rust 时同步检查 `rust-toolchain.toml` 中的版本号，检查工具链符合 `Cargo.toml` 的最低版本；完成受影响验证后提交 Nix 配置及 `flake.lock`。升级 Nixpkgs 稳定分支时，同时修改 `flake.nix` 的 input URL。不能只依赖设备的全局 channel 或 registry，否则不同机器的环境无法由仓库锁定。
 
 打包方法采用 [Nixpkgs 的 Rust 构建支持](https://nixos.org/manual/nixpkgs/stable/#rust)；旧二进制的加载路径问题见 [NixOS 二进制打包说明](https://wiki.nixos.org/wiki/Packaging/Binaries)。
 

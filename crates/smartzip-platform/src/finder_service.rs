@@ -1,13 +1,12 @@
-//! Installation of the macOS Finder Quick Action for extracting archives.
-
-#[cfg(any(target_os = "macos", test))]
-use plist::Value;
-#[cfg(any(target_os = "macos", test))]
-use std::fs;
+//! Finder Quick Actions. Stage all workflows before changing any generated item.
+//! Foreign workflows, including edited copies, are never replaced or removed.
+use crate::system_integration::{validate_actions, QuickAction};
 use std::{
     io,
     path::{Path, PathBuf},
 };
+#[cfg(any(target_os = "macos", test))]
+use {plist::Value, std::fs};
 
 #[cfg(any(target_os = "macos", test))]
 const SERVICE_NAME: &str = "SmartZip 快速解压.workflow";
@@ -16,66 +15,25 @@ const OWNER_MARKER: &str = ".smartzip-owner";
 #[cfg(any(target_os = "macos", test))]
 const OWNER_VALUE: &str = "SmartZip Finder Quick Action";
 
+#[cfg(target_os = "macos")]
+fn services() -> io::Result<PathBuf> {
+    Ok(directories::BaseDirs::new()
+        .ok_or_else(|| io::Error::other("找不到用户目录"))?
+        .home_dir()
+        .join("Library/Services"))
+}
 #[cfg(not(target_os = "macos"))]
 fn unsupported() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::Unsupported,
-        "Finder Quick Actions are only supported on macOS",
-    )
+    io::Error::new(io::ErrorKind::Unsupported, "仅 macOS 支持 Finder 快速操作")
 }
 
-/// Return the path of the SmartZip Finder Quick Action.
-pub fn service_path() -> io::Result<PathBuf> {
+pub fn install(bundle: &Path, items: &[QuickAction]) -> io::Result<PathBuf> {
+    validate_actions(items)?;
     #[cfg(target_os = "macos")]
     {
-        let home = directories::BaseDirs::new()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "home directory unavailable"))?;
-        return Ok(home.home_dir().join("Library/Services").join(SERVICE_NAME));
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        Err(unsupported())
-    }
-}
-
-/// Install the Quick Action, returning its final path.
-pub fn install(bundle: &Path) -> io::Result<PathBuf> {
-    #[cfg(target_os = "macos")]
-    {
-        let destination = service_path()?;
-        if destination.try_exists()? {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                format!("refusing to replace existing {}", destination.display()),
-            ));
-        }
-        let services = destination
-            .parent()
-            .ok_or_else(|| io::Error::other("invalid Services path"))?;
-        fs::create_dir_all(services)?;
-        let temporary = tempfile::Builder::new()
-            .prefix(".smartzip-finder-")
-            .tempdir_in(services)?;
-        let temporary_path = temporary.path().to_path_buf();
-        let result = (|| {
-            let contents = temporary_path.join("Contents");
-            fs::create_dir_all(&contents)?;
-            write_plist(&contents.join("document.wflow"), workflow_document(bundle))?;
-            write_plist(&contents.join("Info.plist"), info_plist())?;
-            fs::write(
-                contents.join(OWNER_MARKER),
-                owner_manifest(
-                    &contents.join("document.wflow"),
-                    &contents.join("Info.plist"),
-                )?,
-            )?;
-            fs::rename(&temporary_path, &destination)?;
-            Ok(destination.clone())
-        })();
-        if result.is_err() {
-            let _ = fs::remove_dir_all(&temporary_path);
-        }
-        result
+        let root = services()?;
+        replace(&root, bundle, items)?;
+        Ok(root)
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -84,12 +42,10 @@ pub fn install(bundle: &Path) -> io::Result<PathBuf> {
     }
 }
 
-/// Report whether the generated Quick Action is installed.
 pub fn installed() -> io::Result<bool> {
     #[cfg(target_os = "macos")]
     {
-        let path = service_path()?;
-        Ok(path.is_dir() && owns_service(&path))
+        Ok(!owned_workflows(&services()?)?.is_empty())
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -97,21 +53,10 @@ pub fn installed() -> io::Result<bool> {
     }
 }
 
-/// Remove the generated Quick Action without replacing or deleting an unknown service.
 pub fn remove() -> io::Result<()> {
     #[cfg(target_os = "macos")]
     {
-        let path = service_path()?;
-        if !path.try_exists()? {
-            return Ok(());
-        }
-        if !owns_service(&path) {
-            return Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "refusing to remove an unowned Finder Quick Action",
-            ));
-        }
-        fs::remove_dir_all(path)
+        replace(&services()?, Path::new(""), &[])
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -120,8 +65,106 @@ pub fn remove() -> io::Result<()> {
 }
 
 #[cfg(any(target_os = "macos", test))]
+fn owned_workflows(root: &Path) -> io::Result<Vec<PathBuf>> {
+    if !root.try_exists()? {
+        return Ok(vec![]);
+    }
+    let mut paths = Vec::new();
+    for entry in fs::read_dir(root)? {
+        let path = entry?.path();
+        if path
+            .file_name()
+            .and_then(|v| v.to_str())
+            .is_some_and(|name| {
+                name == SERVICE_NAME
+                    || (name.starts_with("SmartZip ")
+                        && name.ends_with(".workflow")
+                        && name[9..]
+                            .as_bytes()
+                            .get(..2)
+                            .is_some_and(|n| n.iter().all(u8::is_ascii_digit)))
+            })
+            && owns_service(&path)
+        {
+            paths.push(path);
+        }
+    }
+    Ok(paths)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn replace(root: &Path, bundle: &Path, items: &[QuickAction]) -> io::Result<()> {
+    validate_actions(items)?;
+    let old = owned_workflows(root)?;
+    if items.is_empty() && old.is_empty() {
+        return Ok(());
+    }
+    fs::create_dir_all(root)?;
+    let scratch = tempfile::Builder::new()
+        .prefix(".smartzip-finder-")
+        .tempdir_in(root)?;
+    let mut staged = Vec::new();
+    for (index, item) in items.iter().enumerate() {
+        // Finder can order Services independently; the numeric prefix keeps
+        // the intended order visible, even in alphabetical menus.
+        let title = format!(
+            "SmartZip {:02} {}",
+            index + 1,
+            item.label.replace(['/', ':'], "／")
+        );
+        let path = root.join(format!("{title}.workflow"));
+        if fs::symlink_metadata(&path).is_ok() && !owns_service(&path) {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                format!("保留已修改或同名的快速操作：{}", path.display()),
+            ));
+        }
+        let temp = scratch.path().join(format!("new-{index}"));
+        let contents = temp.join("Contents");
+        fs::create_dir_all(&contents)?;
+        let document = contents.join("document.wflow");
+        let info = contents.join("Info.plist");
+        write_plist(&document, workflow_document(bundle, item))?;
+        write_plist(&info, info_plist(&title))?;
+        fs::write(
+            contents.join(OWNER_MARKER),
+            owner_manifest(&document, &info)?,
+        )?;
+        staged.push((temp, path));
+    }
+    let mut moved = Vec::new();
+    let update = (|| {
+        for (index, path) in old.into_iter().enumerate() {
+            let backup = scratch.path().join(format!("old-{index}"));
+            fs::rename(&path, &backup)?;
+            moved.push((path, backup));
+        }
+        for (source, destination) in staged {
+            fs::rename(&source, &destination)?;
+            moved.push((source, destination));
+        }
+        Ok(())
+    })();
+    if let Err(error) = update {
+        for (original, current) in moved.into_iter().rev() {
+            if fs::rename(current, original).is_err() {
+                return Err(io::Error::other(format!(
+                    "无法还原全部快速操作，备份保留在 {}：{error}",
+                    scratch.keep().display()
+                )));
+            }
+        }
+        return Err(error);
+    }
+    Ok(())
+}
+
+#[cfg(any(target_os = "macos", test))]
 fn owns_service(path: &Path) -> bool {
-    if !path.is_dir() || path.is_symlink() {
+    if !path.is_dir()
+        || path.is_symlink()
+        || fs::read_dir(path).map_or(true, |entries| entries.count() != 1)
+    {
         return false;
     }
     let contents = path.join("Contents");
@@ -214,11 +257,17 @@ fn shell_quote(value: &Path) -> String {
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn workflow_document(bundle: &Path) -> Value {
+fn workflow_document(bundle: &Path, item: &QuickAction) -> Value {
     let executable = bundle.join("Contents/MacOS/smartzip-gui");
+    let preset = item
+        .preset
+        .as_deref()
+        .map(|name| format!(" --preset {}", shell_quote(Path::new(name))))
+        .unwrap_or_default();
     let command = format!(
-        "exec {} --finder-quick-extract \"$@\"",
-        shell_quote(&executable)
+        r#"exec {} --finder-action {}{preset} -- "$@""#,
+        shell_quote(&executable),
+        item.action.flag()
     );
     let action = dict([
         (
@@ -270,15 +319,15 @@ fn workflow_document(bundle: &Path) -> Value {
     ])
 }
 
-#[cfg(target_os = "macos")]
-fn info_plist() -> Value {
+#[cfg(any(target_os = "macos", test))]
+fn info_plist(title: &str) -> Value {
     dict([(
         "NSServices",
         Value::Array(vec![dict([
             ("NSMessage", Value::String("runWorkflowAsService".into())),
             (
                 "NSMenuItem",
-                dict([("default", Value::String("SmartZip 快速解压".into()))]),
+                dict([("default", Value::String(title.into()))]),
             ),
             (
                 "NSSendFileTypes",
@@ -298,6 +347,47 @@ fn info_plist() -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn create() -> QuickAction {
+        QuickAction {
+            action: crate::system_integration::QuickIntent::Create,
+            preset: Some("常用_1".into()),
+            label: "存档 / 备份".into(),
+        }
+    }
+    #[test]
+    fn updates_only_owned_workflows_in_requested_order() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path();
+        let mut items = crate::system_integration::default_quick_actions();
+        items[2] = create();
+        replace(folder, folder, &items).unwrap();
+        let first = folder.join("SmartZip 01 浏览归档.workflow");
+        assert!(owns_service(&first));
+        let edited = folder.join("SmartZip 03 存档 ／ 备份.workflow");
+        fs::write(edited.join("note"), b"keep").unwrap();
+        assert!(replace(folder, folder, &items).is_err());
+        assert!(owns_service(&first));
+        items.reverse();
+        replace(folder, folder, &items).unwrap();
+        assert!(!first.exists());
+        let moved = folder.join("SmartZip 01 存档 ／ 备份.workflow");
+        assert!(owns_service(&moved));
+        let info = Value::from_file(moved.join("Contents/Info.plist")).unwrap();
+        assert_eq!(
+            info.as_dictionary().unwrap()["NSServices"]
+                .as_array()
+                .unwrap()[0]
+                .as_dictionary()
+                .unwrap()["NSMenuItem"]
+                .as_dictionary()
+                .unwrap()["default"]
+                .as_string(),
+            Some("SmartZip 01 存档 ／ 备份")
+        );
+        replace(folder, folder, &[]).unwrap();
+        assert_eq!(fs::read(edited.join("note")).unwrap(), b"keep");
+        assert!(owned_workflows(folder).unwrap().is_empty());
+    }
 
     #[test]
     fn workflow_quotes_bundle_paths_and_arguments() {
@@ -305,7 +395,7 @@ mod tests {
         let path = root.path().join("workflow.plist");
         write_plist(
             &path,
-            workflow_document(Path::new("/tmp/a path/it's SmartZip.app")),
+            workflow_document(Path::new("/tmp/a path/it's SmartZip.app"), &create()),
         )
         .unwrap();
         let value = Value::from_file(&path).unwrap();
@@ -346,7 +436,7 @@ mod tests {
             .as_string()
             .unwrap();
         assert!(command.contains("'/tmp/a path/it'\\''s SmartZip.app/Contents/MacOS/smartzip-gui'"));
-        assert!(command.contains("--finder-quick-extract \"$@\""));
+        assert!(command.contains("--finder-action --create --preset '常用_1' -- \"$@\""));
     }
 
     #[test]
@@ -394,8 +484,12 @@ mod tests {
 
         let workflow = root.path().join("SmartZip.workflow/Contents");
         fs::create_dir_all(&workflow).unwrap();
-        write_plist(&workflow.join("document.wflow"), workflow_document(&app)).unwrap();
-        let input = root.path().join("archive file's.zip");
+        write_plist(
+            &workflow.join("document.wflow"),
+            workflow_document(&app, &create()),
+        )
+        .unwrap();
+        let input = root.path().join("中文 $ (a); file's.zip");
         fs::write(&input, b"test").unwrap();
         let status = std::process::Command::new("/usr/bin/automator")
             .args([
@@ -408,7 +502,10 @@ mod tests {
         assert!(status.success());
         assert_eq!(
             fs::read_to_string(log).unwrap(),
-            format!("--finder-quick-extract\n{}\n", input.display())
+            format!(
+                "--finder-action\n--create\n--preset\n常用_1\n--\n{}\n",
+                input.display()
+            )
         );
     }
 }

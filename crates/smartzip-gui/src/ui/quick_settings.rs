@@ -36,7 +36,8 @@ impl View {
         let encoding = settings
             .auto_encoding
             .unwrap_or_else(|| config.is_some_and(|c| c.extraction.encoding.mode == "auto"));
-        let delete = settings.delete_source;
+        let source = settings.source_action(config);
+        let delete = source != smartzip_config::Cleanup::Keep;
         let output = settings
             .output
             .as_ref()
@@ -53,7 +54,15 @@ impl View {
                     [
                         (0u8, "递归解压", recursive),
                         (1, "智能整理", smart),
-                        (2, "完成后移入回收站", delete),
+                        (
+                            2,
+                            if source == smartzip_config::Cleanup::Delete {
+                                "成功后永久删除源包"
+                            } else {
+                                "成功后将源包移入回收站"
+                            },
+                            delete,
+                        ),
                         (3, "自动编码", encoding),
                     ]
                     .into_iter()
@@ -72,7 +81,7 @@ impl View {
                                             state.edit_settings(target, |settings| match index {
                                                 0 => settings.recursive = Some(*checked),
                                                 1 => settings.smart_layout = Some(*checked),
-                                                2 => settings.delete_source = *checked,
+                                                2 => settings.delete_source = Some(*checked),
                                                 _ => settings.auto_encoding = Some(*checked),
                                             });
                                             cx.notify();
@@ -96,7 +105,11 @@ impl View {
                     div()
                         .text_sm()
                         .text_color(cx.theme().muted_foreground)
-                        .child("仅在全部成功后回收源文件"),
+                        .child(if source == smartzip_config::Cleanup::Delete {
+                            "全部成功后按配置永久删除，不经过回收站。"
+                        } else {
+                            "仅在全部成功后回收源文件"
+                        }),
                 )
             })
             .child(div().text_sm().child(format!(
@@ -133,7 +146,7 @@ impl View {
                                             settings.recursive = None;
                                             settings.smart_layout = None;
                                             settings.auto_encoding = None;
-                                            settings.delete_source = false;
+                                            settings.delete_source = None;
                                         });
                                     }
                                     cx.notify();

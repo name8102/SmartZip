@@ -12,6 +12,7 @@ path = "src/bin/worker.rs"
 
 [dependencies]
 aho-corasick.workspace = true
+unicode-normalization.workspace = true
 tempfile.workspace = true
 smartzip-sevenzip.workspace = true
 blake3.workspace = true
@@ -19,12 +20,16 @@ libc.workspace = true
 async-trait.workspace = true
 process-wrap.workspace = true
 flate2 = "1"
+zstd = { version = "0.14", features = ["zstdmt"] }
+walkdir.workspace = true
+globset = "0.4"
 lzma-rust2 = { version = "0.26", default-features = false, features = ["std"] }
 serde.workspace = true
 serde_json.workspace = true
 smartzip-config.workspace = true
 smartzip-core.workspace = true
 smartzip-encoding.workspace = true
+smartzip-platform.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 which.workspace = true

@@ -18,7 +18,8 @@ mod unix {
     #[derive(serde::Serialize, serde::Deserialize)]
     struct Message {
         paths: Vec<Vec<u8>>,
-        quick: bool,
+        intent: OpenIntent,
+        preset: Option<String>,
     }
     pub struct Owner {
         _lock: File,
@@ -36,7 +37,8 @@ mod unix {
                 .iter()
                 .map(|p| p.as_os_str().as_bytes().to_vec())
                 .collect(),
-            quick: request.intent == OpenIntent::QuickExtract,
+            intent: request.intent,
+            preset: request.preset.clone(),
         })
         .map_err(io::Error::other)
     }
@@ -46,6 +48,9 @@ mod unix {
         stream.read_exact(&mut size)?;
         let length = u64::from_be_bytes(size);
         let length = usize::try_from(length).map_err(|_| io::Error::other("打开请求长度无效"))?;
+        if length > 16 * 1024 * 1024 {
+            return Err(io::Error::other("打开请求过大"));
+        }
         let mut data = vec![0; length];
         stream.read_exact(&mut data)?;
         let m: Message = serde_json::from_slice(&data).map_err(io::Error::other)?;
@@ -58,11 +63,8 @@ mod unix {
                 .into_iter()
                 .map(|p| PathBuf::from(std::ffi::OsString::from_vec(p)))
                 .collect(),
-            intent: if m.quick {
-                OpenIntent::QuickExtract
-            } else {
-                OpenIntent::Preview
-            },
+            intent: m.intent,
+            preset: m.preset,
         })
     }
     pub fn claim(
@@ -148,7 +150,8 @@ mod unix {
                 paths: (0..1001)
                     .map(|i| PathBuf::from(format!("/tmp/{}/{i}.zip", "a".repeat(512))))
                     .collect(),
-                intent: OpenIntent::QuickExtract,
+                intent: OpenIntent::Create,
+                preset: Some("共享 ZIP".into()),
             };
             let data = encode(&request).unwrap();
             assert!(data.len() > 1024 * 1024);
@@ -173,7 +176,8 @@ mod unix {
                         b"/tmp/nonutf8-\xff.zip".to_vec(),
                     )),
                 ],
-                intent: OpenIntent::QuickExtract,
+                intent: OpenIntent::Create,
+                preset: Some("共享 ZIP".into()),
             };
             let owner = claim(tmp.path(), &request, tx.clone()).unwrap().unwrap();
             assert!(claim(tmp.path(), &request, tx).unwrap().is_none());

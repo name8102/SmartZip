@@ -51,7 +51,7 @@ def desktop_exec(path):
     value = str(path).replace('%', '%%')
     for character in ('\\', '"', '`', '$'):
         value = value.replace(character, '\\' + character)
-    return '"' + value.replace('\\', '\\\\') + '" %F'
+    return '"' + value.replace('\\', '\\\\') + '" -- %F'
 
 
 def install_linux(binaries, destination):
@@ -62,6 +62,7 @@ def install_linux(binaries, destination):
         source = Path(temporary)
         (source / 'bin').mkdir()
         (source / 'licenses').mkdir()
+        shutil.copy2(ROOT / 'resources/icons/SmartZip.png', source / 'SmartZip.png')
         shutil.copy2(ROOT / 'resources/fonts/OFL.txt', source / 'licenses/NotoSansCJK-OFL.txt')
         for name, binary in binaries.items():
             shutil.copy2(binary, source / 'bin' / name)
@@ -76,19 +77,36 @@ def install_linux(binaries, destination):
     data_home = Path(os.environ.get('XDG_DATA_HOME') or Path.home() / '.local/share')
     launcher = data_home / 'applications/org.smartzip.SmartZip.desktop'
     launcher.parent.mkdir(parents=True, exist_ok=True)
+    mime = ';'.join(item['mime'] for item in json.loads((ROOT / 'resources/file-types.json').read_text()))
     launcher.write_text('[Desktop Entry]\nType=Application\nName=SmartZip\n'
                         'Comment=Extract and browse archives\n'
                         f'Exec={desktop_exec(destination / "bin/smartzip-gui")}\n'
-                        'Terminal=false\nCategories=Utility;Archiving;\n')
+                        f'Icon={destination / "SmartZip.png"}\n'
+                        f'MimeType={mime};\nTerminal=false\nCategories=Utility;Archiving;\n')
     return bundle
 
 
-def install_cli(binaries):
+def cli_link(destination):
+    relative = 'Contents/MacOS/smartzip' if sys.platform == 'darwin' else 'bin/smartzip'
+    executable = destination / relative
     cargo_home = Path(os.environ.get('CARGO_HOME', Path.home() / '.cargo')).expanduser()
-    cli_directory = cargo_home / 'bin'
-    cli_directory.mkdir(parents=True, exist_ok=True)
-    shutil.copy2(binaries['smartzip'], cli_directory / 'smartzip')
-    copy_runtime(binaries['smartzip'], cli_directory, binaries['smartzip-archive-worker'])
+    link = cargo_home / 'bin/smartzip'
+    if link.is_symlink() and link.readlink() == executable:
+        return link, executable
+    if link.is_symlink() or link.exists():
+        raise ValueError(f'保留现有 CLI：{link}。请先移走该文件，或使用 --gui-only。')
+    return link, executable
+
+
+def install_cli(destination):
+    # The CLI must use the very same archive worker and dylibs as the GUI.
+    link, executable = cli_link(destination)
+    if not executable.is_file():
+        raise ValueError(f'安装包缺少 CLI：{executable}')
+    if not link.is_symlink():
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(executable)
+    print(f'CLI：{link} → {executable}')
 
 
 def main(argv=None):
@@ -101,16 +119,19 @@ def main(argv=None):
         parser.error('当前支持 Linux 和 macOS 原生安装')
     default = '~/.local/opt/SmartZip' if sys.platform == 'linux' else '~/Applications/SmartZip.app'
     destination = Path(args.destination or default).expanduser().absolute()
+    if not args.gui_only:
+        cli_link(destination)
     binaries = build(args.profile)
     if sys.platform == 'darwin':
         installer = load('install_macos', 'install-macos.py')
         bundle = installer.PACKAGER.package(binaries['smartzip-gui'],
-                                           binaries['smartzip-gui'].parent / 'bundle/SmartZip.app')
+                                           binaries['smartzip-gui'].parent / 'bundle/SmartZip.app',
+                                           worker=binaries['smartzip-archive-worker'], cli=binaries['smartzip'])
         installer.install_bundle(bundle, destination)
     else:
         bundle = install_linux(binaries, destination)
     if not args.gui_only:
-        install_cli(binaries)
+        install_cli(destination)
     print(f'GUI 安装位置：{destination}\nGUI 打包产物：{bundle}')
 
 

@@ -286,3 +286,45 @@ fn recursion_depth_is_optional_and_accepts_large_explicit_values() {
         None
     );
 }
+
+#[test]
+fn cleanup_is_opt_in_and_syncs_only_archive_relative_patterns() {
+    let defaults = ResolvedConfig::load(None)
+        .unwrap()
+        .values
+        .extraction
+        .cleanup;
+    assert_eq!(defaults.sources, Cleanup::Keep);
+    assert_eq!(defaults.nested_archives, Cleanup::Keep);
+    assert!(!defaults.system_files && !defaults.empty_directories && defaults.patterns.is_empty());
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("config.toml");
+    fs::write(&path, "[extraction.cleanup]\nnested_archives='trash'\n").unwrap();
+    let changes = [
+        (
+            "extraction.cleanup.system_files".to_owned(),
+            Some("true".to_owned()),
+        ),
+        (
+            "extraction.cleanup.empty_directories".to_owned(),
+            Some("true".to_owned()),
+        ),
+        (
+            "extraction.cleanup.patterns".to_owned(),
+            Some("['**/*.tmp']".to_owned()),
+        ),
+    ]
+    .into();
+    portable::apply(&path, &changes).unwrap();
+    let actual = ResolvedConfig::load(Some(&path))
+        .unwrap()
+        .values
+        .extraction
+        .cleanup;
+    assert_eq!(actual.nested_archives, Cleanup::Trash);
+    assert!(actual.system_files && actual.empty_directories);
+    assert_eq!(actual.patterns, ["**/*.tmp"]);
+    for value in ["['../*']", "['/private/path']", "['D:/tmp']"] {
+        assert!(portable::validate("extraction.cleanup.patterns", Some(value)).is_err());
+    }
+}

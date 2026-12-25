@@ -27,14 +27,15 @@ impl Workspace {
             ));
         });
     }
-    pub(super) fn load_detail(&mut self, id: String) {
+    pub(super) fn load_detail(&mut self, item: library::HistorySummary) {
+        let id = item.id.clone();
         self.history_detail_request = Some(id.clone());
         self.history_detail = None;
         let tx = self.sender.clone();
         std::thread::spawn(move || {
             let _ = tx.send(LibraryMessage::TaskDetail(
                 id.clone(),
-                library::load_task_detail(&LibraryOptions::default(), &id),
+                library::inspect_history(&LibraryOptions::default(), item),
             ));
         });
     }

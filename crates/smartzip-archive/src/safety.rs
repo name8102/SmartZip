@@ -1,5 +1,14 @@
 use std::{borrow::Cow, path::PathBuf};
 
+/// Workspaces can contain decrypted files. Set permissions atomically on
+/// creation even when the host has a permissive umask.
+pub fn private_directory<'a>() -> tempfile::Builder<'a, 'a> {
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
+    builder
+}
+
 /// Normalize archive separators and reject paths that can escape the output
 /// directory when joined. Validate each component before pushing it.
 pub fn safe_entry_path(raw_name: &[u8]) -> Option<PathBuf> {

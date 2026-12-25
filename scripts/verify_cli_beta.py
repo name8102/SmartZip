@@ -50,8 +50,8 @@ def main():
         env = dict(os.environ, XDG_DATA_HOME=str(root / "data"), XDG_CONFIG_HOME=str(root / "config"))
         base = [str(binary), "--config", str(config), "--db", str(db)]
 
-        def run(arguments, expected=0, command=None, history_db=None):
-            result = subprocess.run((command or base) + list(map(str, arguments)), stdin=subprocess.DEVNULL,
+        def run(arguments, expected=0, command=None, history_db=None, *, supplied=()):
+            result = subprocess.run((command or base) + list(map(str, arguments)), input="".join(line + "\n" for line in supplied),
                                     capture_output=True, text=True, env=env, timeout=30)
             assert result.returncode == expected, (arguments, result.returncode, result.stdout, result.stderr)
             report = json.loads(result.stdout)
@@ -195,25 +195,33 @@ def main():
         payload = root / "payload.bin"
         payload.write_bytes(os.urandom(128 * 1024))
         protected = root / "protected.7z"
-        subprocess.run([seven, "a", "-psecret", "-mhe=on", str(protected), str(payload)], check=True, stdout=subprocess.DEVNULL)
-        run(["test", protected, "-psecret", "--json"])
-        run(["extract", protected, "-psecret", "--output", root / "protected-out", "--json"])
-        run(["--set", 'passwords.sources=["manual"]', "test", protected, "-pwrong", "--json"], 1)
+        subprocess.run([seven, "a", "-p", "-mhe=on", str(protected), str(payload)], input=b"secret\nsecret\n", check=True, stdout=subprocess.DEVNULL)
+        temporary_db = root / "temporary.db"
+        run(["extract", protected, "--password-stdin", "--no-save-password", "-o", root / "temporary", "--json"],
+            command=[str(binary), "--config", str(config), "--db", str(temporary_db)], history_db=temporary_db, supplied=("secret",))
+        with sqlite3.connect(temporary_db) as conn:
+            assert conn.execute("select count(*) from passwords").fetchone()[0] == 0
+            assert conn.execute("select count(*) from archive_passwords").fetchone()[0] == 0
+            assert conn.execute("select count(*) from operation_history where status='completed'").fetchone()[0] > 0
+        checks.append("temporary password: kept operation history but no password or association")
+        run(["test", protected, "-p", "-", "--json"], supplied=('secret',))
+        run(["extract", protected, "-p", "-", "--output", root / "protected-out", "--json"], supplied=('secret',))
+        run(["--set", 'passwords.sources=["manual"]', "test", protected, "-p", "-", "--json"], 1, supplied=('wrong',))
         no_password_db = root / "no-password.db"
         run(["extract", protected, "--password-limit", "0", "--output", root / "no-password", "--json"], 1,
             [str(binary), "--config", str(config), "--db", str(no_password_db)], no_password_db)
         checks.append("real encrypted 7z: correct, wrong and unavailable passwords")
         disguised_protected = root / "encrypted.jpg"
         disguised_protected.write_bytes(protected.read_bytes())
-        report = run(["test", disguised_protected, "-pwrong", "-psecret", "--json"])
+        report = run(["test", disguised_protected, "-p", "-", "-p", "-", "--json"], supplied=('wrong', 'secret'))
         assert report["files"][0]["integrity"] == "intact"
-        report = run(["extract", disguised_protected, "-pwrong", "-psecret", "--output", root / "encrypted-jpg", "--json"])
+        report = run(["extract", disguised_protected, "-p", "-", "-p", "-", "--output", root / "encrypted-jpg", "--json"], supplied=('wrong', 'secret'))
         assert report["processed_count"] == 1 and report["skipped_count"] == 0
         assert next((root / "encrypted-jpg").rglob("payload.bin")).read_bytes() == payload.read_bytes()
         checks.append("encrypted JPG retries remaining passwords after ambiguous encrypted-data error")
         exhausted_db = root / "exhausted.db"
         exhausted_base = [str(binary), "--config", str(config), "--db", str(exhausted_db)]
-        report = run(["extract", disguised_protected, "-pwrong", "--no-empty", "--password-limit", "0", "--output", root / "exhausted", "--json"], 1, exhausted_base, exhausted_db)
+        report = run(["extract", disguised_protected, "-p", "-", "--no-empty", "--password-limit", "0", "--output", root / "exhausted", "--json"], 1, exhausted_base, exhausted_db, supplied=('wrong',))
         errors = [event["kind"]["Failed"]["error"] for event in report["events"] if isinstance(event["kind"], dict) and "Failed" in event["kind"]]
         assert any("wrong password or damaged encrypted data" in error for error in errors), report
         with sqlite3.connect(exhausted_db) as conn:
@@ -225,7 +233,7 @@ def main():
         # Real terminal: echo disabled, whitespace preserved, Ctrl+C restores it.
         whitespace = root / "whitespace.7z"
         secret = " space secret "
-        subprocess.run([seven, "a", "-p" + secret, "-mhe=on", str(whitespace), str(payload)], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run([seven, "a", "-p", "-mhe=on", str(whitespace), str(payload)], input=((secret + "\n") * 2).encode(), check=True, stdout=subprocess.DEVNULL)
         for cancel in [False, True]:
             master, slave = pty.openpty()
             process = subprocess.Popen([str(binary), "--config", str(config), "--db", str(root / f"pty-{cancel}.db")] + ["extract", str(whitespace), "--password-limit", "0", "--output", str(root / ("pty-cancel" if cancel else "pty-output"))],
@@ -321,8 +329,8 @@ def main():
         assert report["files"][0]["password_status"] == "not_needed"
         checks.append("password in archive or entry names cannot change CRC failure classification")
         # Unicode truncation exercises a former byte-boundary panic.
-        subprocess.run(base + ["password", "add", "中文🙂" * 15], check=True, capture_output=True, env=env)
-        listed = subprocess.run(base + ["password", "list"], check=True, capture_output=True, text=True, env=env)
+        subprocess.run(base + ["password", "add"], input=("中文🙂" * 15 + "\n").encode(), check=True, capture_output=True, env=env)
+        listed = subprocess.run(base + ["password", "list", "--reveal"], check=True, capture_output=True, text=True, env=env)
         assert "中文" in listed.stdout
         assert stat.S_IMODE(db.stat().st_mode) == 0o600
         assert hashlib.sha256(archive.read_bytes()).hexdigest() == original_hash

@@ -77,7 +77,13 @@ fn v9_migrates_useful_history_without_replaying_execution() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(tables, 5);
+    assert_eq!(tables, 9);
+    assert_eq!(
+        conn.query_row("SELECT count(*) FROM desktop_requests", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
     assert!(!conn
         .prepare("PRAGMA foreign_key_check")
         .unwrap()
@@ -89,7 +95,7 @@ fn v9_migrates_useful_history_without_replaying_execution() {
     assert_eq!(
         smartzip_db::schema::current_version(SmartZipDb::open(&path).unwrap().connection())
             .unwrap(),
-        11
+        smartzip_db::schema::LATEST_VERSION
     );
 }
 
@@ -125,4 +131,63 @@ fn v10_unifies_primary_and_additional_passwords() {
         .unwrap()
         .exists([])
         .unwrap());
+}
+
+#[test]
+fn linked_v11_keeps_its_device_and_pending_sequence() {
+    use smartzip_db::{bridge, history::HistoryRepository};
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("linked.db");
+    let node = "aaaaaaaabbbbbbbbccccccccdddddddd";
+    {
+        let c = rusqlite::Connection::open(&file).unwrap();
+        c.execute_batch(include_str!("fixtures/schema-v10.sql"))
+            .unwrap();
+        c.execute_batch(include_str!("../src/migrate_v10.sql"))
+            .unwrap();
+        c.execute_batch(
+            "PRAGMA user_version=11;
+            INSERT INTO tasks(id,kind,status,started_at,finished_at,output_path)
+            VALUES('old','extract','completed','2026-05-01','2026-05-02','/old/location');
+            INSERT INTO known_archives(sample_hash,size,last_success_at,output_path)
+            VALUES('prior',11,'2026-05-02','/old/location');",
+        )
+        .unwrap();
+        c.execute_batch(include_str!("../src/bridge.sql")).unwrap();
+        c.execute(
+            "INSERT INTO sz_state(id,node,role) VALUES(1,?,'client')",
+            [node],
+        )
+        .unwrap();
+        c.execute(
+            "INSERT INTO passwords(value,source) VALUES('managed-fixture','import')",
+            [],
+        )
+        .unwrap();
+    }
+    let mut db = SmartZipDb::open(&file).unwrap();
+    bridge::start(db.connection_mut(), false).unwrap();
+    let packet = serde_json::to_value(bridge::request(db.connection()).unwrap()).unwrap();
+    assert_eq!(packet["device"], node);
+    assert_eq!(packet["changes"][0][0], 1);
+    assert_eq!(packet["changes"][0][1]["op"], "add");
+    assert_eq!(packet["changes"].as_array().unwrap().len(), 3);
+    let repo = HistoryRepository::new(db.connection());
+    let event = repo.list(1, 0).unwrap().pop().unwrap();
+    assert_eq!(event.device, node);
+    assert!(event.local);
+    assert_eq!(event.output_path.as_deref(), Some("/old/location"));
+    assert_eq!(
+        repo.previous_success("prior", 11)
+            .unwrap()
+            .unwrap()
+            .finished_at,
+        "2026-05-02T00:00:00Z"
+    );
+    drop(db);
+    let db = SmartZipDb::open(&file).unwrap();
+    assert_eq!(
+        serde_json::to_value(bridge::request(db.connection()).unwrap()).unwrap(),
+        packet
+    );
 }

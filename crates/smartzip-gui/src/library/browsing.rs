@@ -13,62 +13,68 @@ pub struct Page<T> {
     pub rows: Vec<T>,
     pub has_more: bool,
 }
-#[derive(Clone, Debug)]
-pub struct HistorySummary {
-    pub task: TaskRecord,
-    pub input: String,
-    pub files: usize,
+pub use smartzip_db::history::HistoryItem as HistorySummary;
+#[derive(Clone, Default)]
+pub struct HistoryQuery {
+    pub text: String,
+    pub status: String,
+    pub offset: usize,
+    pub local_only: bool,
+    pub archives: bool,
 }
-
-pub fn history_page(options: &LibraryOptions, query: &Query) -> Result<Page<HistorySummary>> {
+pub fn history_page(
+    options: &LibraryOptions,
+    query: &HistoryQuery,
+) -> Result<Page<HistorySummary>> {
     let db = database(options, false)?;
-    let mut statement = db.connection().prepare(
-        "SELECT t.id,t.kind,t.status,t.output_path,t.started_at,t.finished_at,
-         COALESCE((SELECT f.input_path FROM archive_results f WHERE f.task_id=t.id ORDER BY f.id LIMIT 1), ''),
-         (SELECT count(*) FROM archive_results f WHERE f.task_id=t.id)
-         FROM tasks t WHERE (?1='' OR t.status=?1)
-         AND (?2='' OR instr(lower(COALESCE(t.output_path,'')),lower(?2))>0 OR instr(t.started_at,?2)>0
-         OR EXISTS(SELECT 1 FROM archive_results f WHERE f.task_id=t.id AND instr(lower(f.input_path),lower(?2))>0))
-         ORDER BY t.started_at DESC,t.id DESC LIMIT ?3 OFFSET ?4"
-    ).map_err(|e| e.to_string())?;
-    let mut rows = statement
-        .query_map(
-            (
-                &query.status,
-                &query.text,
-                (PAGE_SIZE + 1) as i64,
-                query.offset.min(i64::MAX as usize) as i64,
-            ),
-            |row| {
-                Ok(HistorySummary {
-                    task: TaskRecord {
-                        id: row.get(0)?,
-                        kind: row.get(1)?,
-                        status: row.get(2)?,
-                        output_path: row.get(3)?,
-                        started_at: row.get(4)?,
-                        finished_at: row.get(5)?,
-                    },
-                    input: row.get(6)?,
-                    files: row.get::<_, i64>(7)? as usize,
-                })
-            },
-        )
-        .map_err(|e| e.to_string())?
-        .collect::<std::result::Result<Vec<_>, _>>()
+    let filter = smartzip_db::history::HistoryFilter {
+        text: query.text.trim(),
+        status: &query.status,
+        local_only: query.local_only,
+        archives: query.archives,
+    };
+    let mut rows = smartzip_db::history::HistoryRepository::new(db.connection())
+        .search(filter, PAGE_SIZE + 1, query.offset)
         .map_err(|e| e.to_string())?;
     let has_more = rows.len() > PAGE_SIZE;
     rows.truncate(PAGE_SIZE);
     Ok(Page { rows, has_more })
 }
 
+pub struct HistoryInspection {
+    pub input_available: Option<bool>,
+    pub output_available: Option<bool>,
+    pub detail: Option<std::sync::Arc<TaskDetail>>,
+}
+
+pub fn inspect_history(
+    options: &LibraryOptions,
+    item: HistorySummary,
+) -> Result<HistoryInspection> {
+    // A historical path is not a capability. Only inspect absolute local paths;
+    // even probing a remote label could block on a mount or disclose its existence.
+    let available = |p: Option<&str>| {
+        p.map(Path::new)
+            .filter(|p| item.entry.local && p.is_absolute())
+            .map(Path::exists)
+    };
+    let task = item.local_task.filter(|_| item.entry.local);
+    Ok(HistoryInspection {
+        input_available: available(item.entry.input_path.as_deref()),
+        output_available: available(item.entry.output_path.as_deref()),
+        detail: task
+            .map(|id| load_task_detail(options, &id).map(std::sync::Arc::new))
+            .transpose()?,
+    })
+}
+
 #[derive(Debug)]
 pub struct PasswordPage {
     pub rows: Vec<PasswordSummary>,
-    pub has_more: bool,
+    pub count: usize,
     pub sync: String,
 }
-fn sync_summary(db: &SmartZipDb) -> Result<String> {
+pub(crate) fn sync_summary(db: &SmartZipDb) -> Result<String> {
     let status = smartzip_db::library::status(db.connection())
         .map_err(|_| "无法读取同步状态".to_string())?;
     if status["role"].is_null() {
@@ -88,19 +94,27 @@ fn sync_summary(db: &SmartZipDb) -> Result<String> {
 
 pub fn password_page(options: &LibraryOptions, query: &Query) -> Result<PasswordPage> {
     let db = database(options, false)?;
+    let filter="WHERE (?1='' OR (?1='enabled' AND disabled=0) OR (?1='disabled' AND disabled=1) OR (?1='pinned' AND pinned=1))
+         AND (?2='' OR instr(lower(value),lower(?2))>0 OR instr(lower(source),lower(?2))>0 OR CAST(id AS TEXT)=?2)";
+    let count = db
+        .connection()
+        .query_row(
+            &format!("SELECT count(*) FROM passwords {filter}"),
+            (&query.status, &query.text),
+            |row| row.get::<_, i64>(0).map(|n| n as usize),
+        )
+        .map_err(|_| "无法读取密码库".to_owned())?;
     let mut statement = db.connection().prepare(
-        "SELECT id,source,pinned,disabled,success_count,last_success_at,
-            (SELECT count(*) FROM archive_passwords WHERE password_id=passwords.id) FROM passwords
-         WHERE (?1='' OR (?1='enabled' AND disabled=0) OR (?1='disabled' AND disabled=1) OR (?1='pinned' AND pinned=1))
-         AND (?2='' OR instr(lower(value),lower(?2))>0 OR instr(lower(source),lower(?2))>0 OR CAST(id AS TEXT)=?2)
-         ORDER BY pinned DESC,success_count DESC,COALESCE(last_success_at,'') DESC,id ASC LIMIT ?3 OFFSET ?4"
+        &format!("SELECT id,source,pinned,disabled,success_count,last_success_at,
+            (SELECT count(*) FROM archive_passwords WHERE password_id=passwords.id) FROM passwords {filter}
+         ORDER BY pinned DESC,success_count DESC,COALESCE(last_success_at,'') DESC,id ASC LIMIT ?3 OFFSET ?4")
     ).map_err(|_| "无法读取密码库".to_owned())?;
-    let mut rows = statement
+    let rows = statement
         .query_map(
             (
                 &query.status,
                 &query.text,
-                (PAGE_SIZE + 1) as i64,
+                PAGE_SIZE as i64,
                 query.offset.min(i64::MAX as usize) as i64,
             ),
             |row| {
@@ -119,11 +133,9 @@ pub fn password_page(options: &LibraryOptions, query: &Query) -> Result<Password
         .map_err(|_| "无法读取密码库".to_owned())?
         .collect::<std::result::Result<Vec<_>, _>>()
         .map_err(|_| "无法读取密码库".to_owned())?;
-    let has_more = rows.len() > PAGE_SIZE;
-    rows.truncate(PAGE_SIZE);
     Ok(PasswordPage {
         rows,
-        has_more,
+        count,
         sync: sync_summary(&db)?,
     })
 }
@@ -170,7 +182,28 @@ pub fn change_passwords(
 }
 
 pub fn export_diagnostics(detail: &TaskDetail, path: &Path) -> Result<()> {
-    let value = serde_json::json!({"task":detail.task,"files":detail.files,"events":detail.events});
+    // Do not export opaque JSON, association IDs or message text from old
+    // databases. A diagnostic only needs the stage, paths and outcome.
+    let files: Vec<_> = detail
+        .files
+        .iter()
+        .map(|f| {
+            serde_json::json!({
+                "input":f.input_path,"output":f.output_path,"status":f.status,"size":f.file_size,
+                "encoding":f.encoding,"corrected":f.encoding_corrected,
+            })
+        })
+        .collect();
+    let events: Vec<_> = detail
+        .events
+        .iter()
+        .map(|e| {
+            serde_json::json!({
+                "level":e.level,"event":e.event_type,"at":e.created_at,
+            })
+        })
+        .collect();
+    let value = serde_json::json!({"task":detail.task,"files":files,"events":events});
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -206,7 +239,7 @@ mod tests {
         }
         let first = password_page(&options, &Query::default()).unwrap();
         assert_eq!(first.rows.len(), PAGE_SIZE);
-        assert!(first.has_more);
+        assert_eq!(first.count, 61);
         let second = password_page(
             &options,
             &Query {
@@ -216,7 +249,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(second.rows.len(), 11);
-        assert!(!second.has_more);
+        assert_eq!(second.count, 61);
         let found = password_page(
             &options,
             &Query {

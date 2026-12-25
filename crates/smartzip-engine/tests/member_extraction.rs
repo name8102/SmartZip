@@ -158,6 +158,75 @@ async fn corrupt_and_unsafe_members_do_not_rollback_verified_files_or_recycle_so
     assert!(!output.join("damage/bad.txt").exists());
     assert!(!output.join("escaped.txt").exists());
     assert_eq!(result.archive_results[0].member_failures.len(), 2);
+    assert!(result.archive_results[0]
+        .member_failures
+        .iter()
+        .all(|failure| failure.incomplete_path.is_none()));
+    // On retry the intact file counts as useful output, but nothing was
+    // republished. A partial result must not authorize recycling.
+    let retry = SmartZipEngine::default()
+        .with_source_recycling(true)
+        .with_archive_recycler(std::sync::Arc::new(fs::remove_file))
+        .extract(
+            &router(),
+            &passwords,
+            request(vec![input.clone()], &output, vec![]),
+            ExtractInteraction::default(),
+            ExtractObserver::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(retry.status, TaskCompletionStatus::Partial);
+    assert_eq!(retry.archive_results[0].incremental, 1);
+    assert_eq!(retry.archive_results[0].written, 0);
+    assert!(input.exists());
+    for limit in [0, 4096] {
+        let out = dir.path().join(format!("partial-{limit}"));
+        let mut req = request(vec![input.clone()], &out, vec![]);
+        req.limits.max_output_bytes = limit;
+        let result = SmartZipEngine::default()
+            .with_incomplete_retention(true)
+            .with_source_recycling(true)
+            .with_archive_recycler(std::sync::Arc::new(fs::remove_file))
+            .extract(
+                &router(),
+                &passwords,
+                req,
+                ExtractInteraction::default(),
+                ExtractObserver::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.status, TaskCompletionStatus::Partial);
+        let report = &result.archive_results[0];
+        assert_eq!(report.written, 1);
+        let mut isolated = report
+            .member_failures
+            .iter()
+            .filter_map(|e| e.incomplete_path.as_deref());
+        let path = isolated.next().unwrap();
+        assert!(isolated.next().is_none());
+        assert_eq!(path.file_name().unwrap(), "1-bad.txt.partial");
+        assert_eq!(fs::read(path).unwrap(), &bytes[data..data + 3]);
+        assert!(!out.join("damage/bad.txt").exists());
+        assert_eq!(fs::read(out.join("damage/good.txt")).unwrap(), b"good");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(path).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            assert_eq!(
+                fs::metadata(path.parent().unwrap())
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o700
+            );
+        }
+    }
     assert_eq!(fs::read(input).unwrap(), bytes);
 }
 
@@ -314,4 +383,47 @@ async fn pause_stops_a_running_member_and_cancel_keeps_verified_output() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn overwrite_answer_does_not_replace_a_different_file_that_appeared_during_prompt() {
+    use smartzip_engine::{
+        planning::PlanOptions, InteractiveOutputPrompter, OutputCollisionStrategy,
+    };
+    struct Collision;
+    #[async_trait::async_trait]
+    impl InteractiveOutputPrompter for Collision {
+        async fn prompt(&self, _: PathBuf, target: PathBuf) -> OutputCollisionStrategy {
+            fs::write(target, b"external replacement").unwrap();
+            OutputCollisionStrategy::Overwrite
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input.zip");
+    fs::write(&input, archive(&[("data", b"incoming")])).unwrap();
+    let output = dir.path().join("out");
+    fs::create_dir_all(output.join("input")).unwrap();
+    let target = output.join("input/data");
+    fs::write(&target, b"initial").unwrap();
+    let db = SmartZipDb::in_memory().unwrap();
+    let passwords = PasswordService::new(PasswordRepository::new(db.connection()));
+    let result = SmartZipEngine::default()
+        .with_plan_options(PlanOptions {
+            conflict: Some(smartzip_config::Conflict::Ask),
+            ..Default::default()
+        })
+        .extract(
+            &router(),
+            &passwords,
+            request(vec![input], &output, vec![]),
+            ExtractInteraction {
+                output: Some(&Collision),
+                ..Default::default()
+            },
+            ExtractObserver::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.archive_results[0].written, 0);
+    assert_eq!(fs::read(target).unwrap(), b"external replacement");
 }

@@ -60,7 +60,7 @@ fn get(db: &SmartZipDb, value: &str) -> Option<smartzip_db::password::PasswordRe
 }
 
 #[test]
-fn first_merge_preserves_links_but_not_paths_or_success_history() {
+fn first_merge_preserves_links_and_history_without_local_skip_authority() {
     let mut a = SmartZipDb::in_memory().unwrap();
     let first = add(&a, "head");
     let second = add(&a, "  member  ");
@@ -82,7 +82,7 @@ fn first_merge_preserves_links_but_not_paths_or_success_history() {
         .unwrap();
     start(hub.connection_mut(), true).unwrap();
     start(a.connection_mut(), false).unwrap();
-    assert!(!serde_json::to_string(&request(a.connection()).unwrap())
+    assert!(serde_json::to_string(&request(a.connection()).unwrap())
         .unwrap()
         .contains("/private"));
     sync(&mut a, &mut hub);
@@ -114,6 +114,12 @@ fn first_merge_preserves_links_but_not_paths_or_success_history() {
             1
         );
     }
+    let shared = smartzip_db::history::HistoryRepository::new(b.connection())
+        .previous_success("abc", 50)
+        .unwrap()
+        .unwrap();
+    assert_eq!(shared.output_path.as_deref(), Some("/private/task"));
+    assert!(!shared.local);
     assert!(KnownArchiveRepository::new(a.connection())
         .previous_success("abc", 50)
         .unwrap()
@@ -265,4 +271,130 @@ fn persistent_reconnect_and_bad_peer_do_not_corrupt_the_queue() {
     .is_err());
     assert!(!pending(db.connection()).unwrap());
     assert!(start(db.connection_mut(), true).is_err());
+}
+
+#[test]
+fn terminal_history_sync_is_not_an_execution_log_or_local_proof_of_output() {
+    use smartzip_db::history::HistoryRepository;
+    let mut a = new(false);
+    let mut b = new(false);
+    let mut hub = new(true);
+    let local = a.connection();
+    local.execute_batch(r#"
+        INSERT INTO tasks(id,kind,status,started_at,inputs_json,config_snapshot_json,diagnostics)
+        VALUES('not-a-remote-id','extract','running','2026-08-07T16:00:00Z',
+           '["private-draft"]','{"password":"private-config"}','["private-message"]');
+        INSERT INTO archive_results(task_id,input_path,sample_hash,file_size,status,reason,output_path,
+                                     has_password,details_json,test_report_json)
+        VALUES('not-a-remote-id','/download/a.zip','sample-a',100,'extracted','private-error',
+               '/removed/a',1,'{"temporary":"private-temp"}','"private-report"'),
+              ('not-a-remote-id','/download/b.zip','sample-b',88,'failed',NULL,NULL,0,NULL,NULL);
+    "#).unwrap();
+    assert!(!pending(local).unwrap());
+    assert!(HistoryRepository::new(local)
+        .list(10, 0)
+        .unwrap()
+        .is_empty());
+    KnownArchiveRepository::new(local)
+        .record_success("sample-a", 100, Some("/removed/a".as_ref()))
+        .unwrap();
+    local
+        .execute_batch(
+            "UPDATE tasks SET status='partial',finished_at='2026-08-07T16:00:01Z';
+                         UPDATE tasks SET status='partial',finished_at='2026-08-07T16:00:01Z';",
+        )
+        .unwrap();
+    let req = request(local).unwrap();
+    let wire = serde_json::to_string(&req).unwrap();
+    for excluded in [
+        "not-a-remote-id",
+        "private-",
+        "diagnostics",
+        "temporary",
+        "password_id",
+        "has_password",
+        "inputs_json",
+    ] {
+        assert!(!wire.contains(excluded));
+    }
+    let _lost = exchange(hub.connection_mut(), &req).unwrap();
+    sync(&mut a, &mut hub);
+    sync(&mut b, &mut hub);
+    let repo = HistoryRepository::new(b.connection());
+    let page = repo.list(1, 0).unwrap();
+    let next = repo.list(1, 1).unwrap();
+    assert_eq!(page.len(), 1);
+    assert_eq!(next.len(), 1);
+    assert_ne!(page[0].input_path, next[0].input_path);
+    assert!(repo.list(1, 2).unwrap().is_empty());
+    assert!(page.iter().chain(&next).all(|entry| !entry.local));
+    assert_eq!(
+        b.connection()
+            .query_row("SELECT count(*) FROM tasks", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    let prior = repo.previous_success("sample-a", 100).unwrap().unwrap();
+    assert_eq!(prior.output_path.as_deref(), Some("/removed/a"));
+    assert_eq!(prior.input_path.as_deref(), Some("/download/a.zip"));
+    assert!(!prior.local);
+    assert!(repo.previous_success("sample-b", 88).unwrap().is_none());
+    assert!(repo.previous_success("sample-a", 99).unwrap().is_none());
+    assert!(KnownArchiveRepository::new(b.connection())
+        .previous_success("sample-a", 100)
+        .unwrap()
+        .is_none());
+    assert_eq!(repo.clear(false).unwrap(), 2);
+    sync(&mut b, &mut hub);
+    sync(&mut a, &mut hub);
+    let local = HistoryRepository::new(a.connection());
+    assert!(local.list(10, 0).unwrap().is_empty());
+    assert!(
+        local
+            .previous_success("sample-a", 100)
+            .unwrap()
+            .unwrap()
+            .local
+    );
+    local.clear(true).unwrap();
+    sync(&mut a, &mut hub);
+    sync(&mut b, &mut hub);
+    assert!(HistoryRepository::new(b.connection())
+        .previous_success("sample-a", 100)
+        .unwrap()
+        .is_none());
+}
+
+#[test]
+fn cleared_offline_history_leaves_no_unsent_path_and_no_live_state() {
+    use smartzip_db::history::{HistoryRepository, NewHistory};
+    let mut a = new(false);
+    let mut hub = new(true);
+    let repo = HistoryRepository::new(a.connection());
+    let row = NewHistory {
+        kind: "extract",
+        status: "completed",
+        input_path: Some("/private-archive/name"),
+        output_path: Some("/private-archive/output"),
+        sample_hash: Some("local-only"),
+        file_size: Some(77),
+    };
+    assert!(repo
+        .record(NewHistory {
+            status: "running",
+            ..row
+        })
+        .is_err());
+    repo.record(row).unwrap();
+    assert_eq!(repo.list(10, 0).unwrap().len(), 1);
+    repo.clear(false).unwrap();
+    repo.clear(true).unwrap();
+    let req = request(a.connection()).unwrap();
+    assert!(!serde_json::to_string(&req)
+        .unwrap()
+        .contains("private-archive"));
+    sync(&mut a, &mut hub);
+    let remote = HistoryRepository::new(hub.connection());
+    assert!(remote.list(10, 0).unwrap().is_empty());
+    assert!(remote.previous_success("local-only", 77).unwrap().is_none());
 }

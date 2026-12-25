@@ -1,224 +1,241 @@
-use std::{collections::BTreeMap, sync::Arc};
+//! Immutable source catalog, independent of tab navigation, preview, or edits.
+use crate::member_preview::Issue;
+use smartzip_archive::{
+    session::{ArchiveSession, OpenOptions},
+    write::Source,
+    ArchiveListing,
+};
+use smartzip_files::{Catalog, Entry};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+use tokio_util::sync::CancellationToken;
 
-#[derive(Debug)]
 pub(crate) struct ArchiveView {
-    pub(crate) input: smartzip_core::ArchiveInput,
-    pub(crate) path: std::path::PathBuf,
-    pub(crate) adapter: String,
-    pub(crate) router: smartzip_archive::BackendRouter,
-    pub(crate) browser: ArchiveBrowser,
-    pub(crate) count: usize,
+    pub path: PathBuf,
+    pub session: Option<Arc<ArchiveSession>>,
+    pub catalog: Arc<Catalog>,
+    pub encoding: String,
+    /// Version captured at open, never just before Save.
+    pub original: Option<Source>,
+    _nested: Option<Arc<NestedFile>>,
+}
+impl std::fmt::Debug for ArchiveView {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ArchiveView")
+            .field("path", &self.path)
+            .field("count", &self.catalog.count())
+            .finish_non_exhaustive()
+    }
+}
+
+fn unix_time(filetime: u64) -> Option<i64> {
+    i64::try_from(filetime / 10_000_000)
+        .ok()?
+        .checked_sub(11_644_473_600)
+}
+
+pub(crate) fn files(listing: &ArchiveListing) -> Arc<Catalog> {
+    Arc::new(Catalog::new(listing.entries.iter().enumerate().map(
+        |(position, e)| {
+            let n = e.native.as_ref();
+            Entry {
+                index: n.map_or(position as u64, |n| u64::from(n.reference.index)),
+                path: e.path.to_string_lossy().into_owned(),
+                directory: e.is_dir,
+                size: e.uncompressed_size,
+                packed: e.compressed_size,
+                modified: n.and_then(|v| v.modified).and_then(unix_time),
+                method: n.and_then(|v| v.method.clone()),
+                encrypted: n.and_then(|v| v.encrypted).unwrap_or(false),
+                crc: n.and_then(|v| v.crc),
+            }
+        },
+    )))
 }
 
 impl ArchiveView {
-    pub(crate) fn new(
-        result: smartzip_engine::ListArchiveResult,
-        router: smartzip_archive::BackendRouter,
-    ) -> Self {
-        use smartzip_core::{RouteEvent, TaskEventKind};
-        let adapter = result
-            .events
-            .into_iter()
-            .rev()
-            .find_map(|event| match event.kind {
-                TaskEventKind::Route(RouteEvent::BackendSelected { adapter_id }) => {
-                    Some(adapter_id)
-                }
-                _ => None,
-            })
-            .unwrap_or_default();
-        let count = result.entries.len();
-        let browser = ArchiveBrowser::new(result.entries.into_iter().map(|entry| {
-            ArchiveEntry {
-                path: entry
-                    .path
-                    .into_os_string()
-                    .into_string()
-                    .unwrap_or_else(|path| path.to_string_lossy().into_owned()),
-                reference: entry.native.map(|native| native.reference),
-                is_dir: entry.is_dir,
-                size: entry.uncompressed_size,
-            }
-        }));
-        Self {
-            input: result.input,
+    pub(crate) fn new(result: smartzip_engine::OpenedArchive) -> Result<Self, String> {
+        let catalog = files(result.catalog.listing());
+        let session = result.catalog.session().cloned();
+        let original = if let Some(s) = &session {
+            let original = s.write_source().ok();
+            s.validate().map_err(|e| e.to_string())?;
+            original
+        } else {
+            None
+        };
+        Ok(Self {
             path: result.path,
-            adapter,
-            router,
-            browser,
-            count,
-        }
+            session,
+            catalog,
+            original,
+            encoding: result.encoding,
+            _nested: None,
+        })
+    }
+
+    pub async fn saved(path: PathBuf, password: Option<String>) -> Result<Self, String> {
+        let mut options = OpenOptions::local(&path).map_err(|e| e.to_string())?;
+        options.password = password;
+        let session = Arc::new(
+            ArchiveSession::open(options, CancellationToken::new())
+                .await
+                .map_err(|e| e.to_string())?,
+        );
+        let catalog = files(session.listing());
+        Ok(Self {
+            path,
+            original: session.write_source().ok(),
+            catalog,
+            encoding: "auto".into(),
+            session: Some(session),
+            _nested: None,
+        })
+    }
+
+    pub fn name(&self) -> String {
+        self.path
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ArchiveEntry {
-    pub(crate) path: String,
-    pub(crate) reference: Option<smartzip_archive::EntryRef>,
-    pub(crate) is_dir: bool,
-    pub(crate) size: Option<u64>,
+/// A verified child survives a password prompt, not a tab switch. Its parent
+/// is never decoded again just to open the child's header.
+pub(crate) struct NestedFile {
+    path: PathBuf,
+    _root: tempfile::TempDir,
 }
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ArchiveChild {
-    pub(crate) path: String,
-    pub(crate) reference: Option<smartzip_archive::EntryRef>,
-    pub(crate) name: String,
-    pub(crate) is_dir: bool,
-    pub(crate) size: Option<u64>,
-}
-#[derive(Clone, Debug, Default)]
-pub(crate) struct ArchiveBrowser {
-    directories: BTreeMap<Vec<String>, Arc<[ArchiveChild]>>,
-}
+impl NestedFile {
+    pub async fn prepare(
+        session: &ArchiveSession,
+        index: u32,
+        cancel: CancellationToken,
+    ) -> Result<Arc<Self>, Issue> {
+        let root = smartzip_archive::safety::private_directory()
+            .prefix("smartzip-nested-")
+            .tempdir()
+            .map_err(|e| e.to_string())?;
+        let path = verified_file(session, index, root.path(), cancel).await?;
+        Ok(Arc::new(Self { path, _root: root }))
+    }
 
-impl ArchiveBrowser {
-    pub(crate) fn new(entries: impl IntoIterator<Item = ArchiveEntry>) -> Self {
-        type Siblings = BTreeMap<(String, bool), Vec<ArchiveChild>>;
-        let mut directories: BTreeMap<Vec<String>, Siblings> = BTreeMap::new();
-        for entry in entries {
-            let Some(parts) = member_parts(&entry.path) else {
-                continue;
-            };
-            for depth in 0..parts.len() {
-                let directory = parts[..depth].iter().map(|s| s.to_string()).collect();
-                let name = parts[depth].to_owned();
-                let is_dir = depth + 1 < parts.len() || entry.is_dir;
-                let path = if is_dir {
-                    parts[..=depth].join("/")
-                } else {
-                    entry.path.clone()
-                };
-                let siblings = directories
-                    .entry(directory)
-                    .or_default()
-                    .entry((name.clone(), is_dir))
-                    .or_default();
-                if !is_dir || siblings.is_empty() {
-                    siblings.push(ArchiveChild {
-                        path,
-                        reference: if is_dir {
-                            None
-                        } else {
-                            entry.reference.clone()
-                        },
-                        name,
-                        is_dir,
-                        size: if is_dir { None } else { entry.size },
-                    });
-                }
-            }
-        }
-        Self {
-            directories: directories
-                .into_iter()
-                .map(|(path, grouped)| {
-                    let mut children: Vec<_> = grouped.into_values().flatten().collect();
-                    children.sort_by_cached_key(|child| (!child.is_dir, child.name.to_lowercase()));
-                    (path, children.into())
-                })
-                .collect(),
-        }
-    }
-    pub(crate) fn children(&self, directory: &[String]) -> Arc<[ArchiveChild]> {
-        self.directories.get(directory).cloned().unwrap_or_default()
-    }
-    pub(crate) fn path_parts(path: &str) -> Option<Vec<String>> {
-        member_parts(path).map(|parts| parts.into_iter().map(str::to_owned).collect())
+    pub async fn open(
+        self: &Arc<Self>,
+        password: Option<String>,
+        cancel: CancellationToken,
+    ) -> Result<ArchiveView, Issue> {
+        let mut options = OpenOptions::local(&self.path).map_err(|e| e.to_string())?;
+        options.password = password;
+        let session = ArchiveSession::open(options, cancel).await?;
+        let catalog = files(session.listing());
+        Ok(ArchiveView {
+            path: self.path.clone(),
+            session: Some(Arc::new(session)),
+            catalog,
+            encoding: "auto".into(),
+            original: None,
+            _nested: Some(self.clone()),
+        })
     }
 }
 
-// This is a read-only display hierarchy, not a filesystem path. Keep the original
-// display path on files; reads use the catalog reference rather than this label.
-fn member_parts(path: &str) -> Option<Vec<&str>> {
-    let parts: Vec<_> = path
-        .split('/')
-        .filter(|part| !part.is_empty() && *part != ".")
-        .collect();
-    (!parts.is_empty()).then_some(parts)
+pub(crate) async fn export(
+    session: &ArchiveSession,
+    index: u32,
+    parent: &Path,
+    cancel: CancellationToken,
+) -> Result<PathBuf, String> {
+    verified_file(session, index, parent, cancel)
+        .await
+        .map_err(|e| match e {
+            Issue::Cancelled => "已取消".into(),
+            Issue::Password => "请先用正确的密码打开归档成员".into(),
+            Issue::Message(text) => text,
+        })
+}
+
+async fn verified_file(
+    session: &ArchiveSession,
+    index: u32,
+    parent: &Path,
+    cancel: CancellationToken,
+) -> Result<PathBuf, Issue> {
+    let batch = session
+        .stage(&[index], Some(parent), cancel.clone())
+        .await?;
+    let root = parent.join("contents");
+    let files = batch.publish(&root, &cancel)?;
+    let file = files
+        .first()
+        .ok_or_else(|| "未生成已验证的文件".to_string())?;
+    Ok(root.join(&file.path))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn entry(path: &str, is_dir: bool) -> ArchiveEntry {
-        ArchiveEntry {
-            path: path.into(),
-            reference: None,
-            is_dir,
-            size: Some(7),
+    use smartzip_archive::write::{self, WriteOptions, WriteRequest};
+
+    #[tokio::test]
+    #[ignore = "requires native archive worker"]
+    async fn protected_nested_file_uses_the_verified_copy_until_tab_closes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let input = tmp.path().join("说明.txt");
+        std::fs::write(&input, b"nested").unwrap();
+        let child = tmp.path().join("inner.7z");
+        let parent = tmp.path().join("outer.zip");
+        let credential = format!("test-{}", std::process::id());
+        let cancel = CancellationToken::new();
+        for (source, target, encrypted) in
+            [(input, child.clone(), true), (child, parent.clone(), false)]
+        {
+            write::execute(
+                WriteRequest {
+                    inputs: vec![source],
+                    output: target,
+                    options: WriteOptions {
+                        password: encrypted.then(|| credential.clone()),
+                        encrypt_headers: encrypted.then_some(true),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                cancel.clone(),
+                |_| {},
+            )
+            .await
+            .unwrap();
         }
-    }
-    #[test]
-    fn shows_direct_children_with_implicit_directories_first() {
-        let browser = ArchiveBrowser::new(vec![
-            entry("z.txt", false),
-            entry("nested/file.txt", false),
-            entry("nested/deep/image.png", false),
-            entry("empty/", true),
-        ]);
-        let root = browser.children(&[]);
+        let session = ArchiveSession::open(OpenOptions::local(&parent).unwrap(), cancel.clone())
+            .await
+            .unwrap();
+        let file = NestedFile::prepare(&session, 0, cancel.clone())
+            .await
+            .unwrap();
+        let staged = file.path.clone();
+        assert!(matches!(
+            file.open(None, cancel.clone()).await,
+            Err(Issue::Password)
+        ));
+        let view = file.open(Some(credential), cancel.clone()).await.unwrap();
+        assert!(view.original.is_none());
+        drop(file);
+        assert!(staged.exists());
         assert_eq!(
-            root.iter()
-                .map(|child| child.name.as_str())
-                .collect::<Vec<_>>(),
-            ["empty", "nested", "z.txt"]
+            view.session
+                .as_ref()
+                .unwrap()
+                .read_complete(0, 1024, cancel)
+                .await
+                .unwrap(),
+            b"nested"
         );
-        assert_eq!(
-            browser.children(&["nested".into()])[1].path,
-            "nested/file.txt"
-        );
-    }
-    #[test]
-    fn read_only_browser_preserves_unusual_display_paths() {
-        for path in [
-            "../secret",
-            "/absolute",
-            "a/../b",
-            "a\\b",
-            "a//b",
-            "C:/archive.txt",
-        ] {
-            let browser = ArchiveBrowser::new(vec![entry(path, false)]);
-            let parts = ArchiveBrowser::path_parts(path).unwrap();
-            assert_eq!(browser.children(&parts[..parts.len() - 1])[0].path, path);
-        }
-    }
-    #[test]
-    fn accepts_tar_dot_prefix_and_preserves_file_path() {
-        let browser = ArchiveBrowser::new(vec![
-            entry("./", true),
-            entry("./folder/file name.txt", false),
-        ]);
-        assert_eq!(browser.children(&[])[0].name, "folder");
-        assert_eq!(
-            browser.children(&["folder".into()])[0].path,
-            "./folder/file name.txt"
-        );
-    }
-    #[test]
-    fn duplicate_names_keep_distinct_catalog_indices() {
-        let mut first = entry("same", false);
-        first.reference = Some(smartzip_archive::EntryRef {
-            catalog_id: "catalog".into(),
-            index: 1,
-        });
-        let mut second = first.clone();
-        second.reference.as_mut().unwrap().index = 4;
-        let browser = ArchiveBrowser::new(vec![first, second]);
-        let children = browser.children(&[]);
-        assert_eq!(children.len(), 2);
-        assert_eq!(children[0].reference.as_ref().unwrap().index, 1);
-        assert_eq!(children[1].reference.as_ref().unwrap().index, 4);
-    }
-    #[test]
-    fn merges_directory_and_preserves_duplicate_files() {
-        let browser = ArchiveBrowser::new(vec![
-            entry("same", false),
-            entry("same", false),
-            entry("same/child", false),
-        ]);
-        assert_eq!(browser.children(&[]).len(), 3);
-        assert!(browser.children(&[]).iter().any(|child| child.is_dir));
-        assert_eq!(browser.children(&["same".into()])[0].path, "same/child");
+        drop(view);
+        assert!(!staged.exists());
     }
 }

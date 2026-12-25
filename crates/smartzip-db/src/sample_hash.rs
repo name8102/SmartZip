@@ -90,6 +90,19 @@ pub fn sample_hash_segment(path: &Path, offset: u64, size: Option<u64>) -> Optio
     Some((hasher.finalize().to_hex().to_string(), size))
 }
 
+/// The input order is the resolved logical order, not an alphabetical path order.
+pub fn sample_hash_volumes(paths: &[std::path::PathBuf]) -> Option<(String, u64)> {
+    let mut hasher = blake3::Hasher::new_derive_key("SmartZip logical volume fingerprint v1");
+    let mut size = 0u64;
+    for path in paths {
+        let (part, bytes) = sample_hash(path)?;
+        size = size.checked_add(bytes)?;
+        hasher.update(&bytes.to_le_bytes());
+        hasher.update(part.as_bytes());
+    }
+    Some((hasher.finalize().to_hex().to_string(), size))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -168,17 +181,4 @@ mod tests {
         assert_eq!(ha, hb);
         assert_eq!(sa, 5);
     }
-}
-
-/// The input order is the resolved logical order, not an alphabetical path order.
-pub fn sample_hash_volumes(paths: &[std::path::PathBuf]) -> Option<(String, u64)> {
-    let mut hasher = blake3::Hasher::new_derive_key("SmartZip logical volume fingerprint v1");
-    let mut size = 0u64;
-    for path in paths {
-        let (part, bytes) = sample_hash(path)?;
-        size = size.checked_add(bytes)?;
-        hasher.update(&bytes.to_le_bytes());
-        hasher.update(part.as_bytes());
-    }
-    Some((hasher.finalize().to_hex().to_string(), size))
 }

@@ -76,6 +76,7 @@ pub(crate) fn detect(
 pub(crate) async fn inspect_file_with_listener(
     cancellation: tokio_util::sync::CancellationToken,
     run_policy: Option<&crate::CompiledRunPolicy>,
+    explicit: Option<&crate::volumes::ExplicitVolumes>,
     backend: &dyn ArchiveExecutor,
     request: InspectRequest,
     listener: Option<TaskEventListener>,
@@ -102,24 +103,18 @@ pub(crate) async fn inspect_file_with_listener(
         task_context.cancellation_token(),
     );
 
-    let scan_root = run_policy
-        .is_none_or(|p| p.values().extraction.embedded.root != smartzip_config::RootScan::Off);
     let mut probe = StorageProbe::new();
     let control = RootControl::new(task_context.cancellation_token());
-    let findings = if scan_root {
-        let storage = IoPlan::read(|path| probe.probe(path), [request.path.as_path()]);
-        storage.report(&events, &task_id, "scan", &request.path);
-        storage
-            .run(
-                &control,
-                scan_embedded_findings(&request.path, &request.scanner, control.token.clone()),
-            )
-            .await?
-    } else {
-        Vec::new()
-    };
-    let candidate = resolve_root_candidate(&request.path, &findings, &events, &task_id, scan_root);
-
+    let (preparation, findings) = discover_root(
+        &request.path,
+        &request.scanner,
+        explicit,
+        run_policy,
+        &events,
+        &task_id,
+        &control,
+    )
+    .await?;
     let detected_format;
     let status;
     let reason;
@@ -131,15 +126,13 @@ pub(crate) async fn inspect_file_with_listener(
     let known_encoding;
 
     {
-        let candidate =
-            candidate.unwrap_or_else(|| crate::ExtractionCandidate::root(request.path.clone()));
-        let resolved = prepare_resolved_archive(
-            &candidate,
-            None,
-            &[],
+        let (candidate, resolved) = prepare_root(
+            preparation,
             EncodingMode::Auto,
             history,
             run_policy,
+            &events,
+            &task_id,
         )?;
         if let Some(assessment) = &resolved.zip_encoding_assessment {
             events.push(TaskEvent {
@@ -260,6 +253,7 @@ pub(crate) async fn inspect_file_with_listener(
 pub(crate) async fn list_archive_with_listener_interactive(
     cancellation: tokio_util::sync::CancellationToken,
     run_policy: Option<&crate::CompiledRunPolicy>,
+    explicit: Option<&crate::volumes::ExplicitVolumes>,
     backend: &dyn ArchiveExecutor,
     passwords: &PasswordService<'_>,
     request: ListArchiveRequest,
@@ -267,7 +261,7 @@ pub(crate) async fn list_archive_with_listener_interactive(
     encoding_prompter: Option<&dyn InteractiveEncodingPrompter>,
     listener: Option<TaskEventListener>,
     history: Option<&dyn crate::history::TaskHistoryRecorder>,
-) -> smartzip_core::Result<ListArchiveResult> {
+) -> smartzip_core::Result<(ListArchiveResult, Option<String>)> {
     let password_prompter = password_prompter.filter(|_| {
         run_policy
             .is_none_or(|p| p.values().interaction.mode != smartzip_config::InteractionMode::Never)
@@ -302,86 +296,25 @@ pub(crate) async fn list_archive_with_listener_interactive(
     );
 
     // List and extract share the same resolver/materialization entrypoint.
-    let scan_root = run_policy
-        .is_none_or(|p| p.values().extraction.embedded.root != smartzip_config::RootScan::Off);
     let mut probe = StorageProbe::new();
     let control = RootControl::new(task_context.cancellation_token());
-    let findings = if scan_root {
-        let storage = IoPlan::read(|path| probe.probe(path), [request.path.as_path()]);
-        storage.report(&events, &task_id, "scan", &request.path);
-        storage
-            .run(
-                &control,
-                scan_embedded_findings(&request.path, &request.scanner, control.token.clone()),
-            )
-            .await?
-    } else {
-        Vec::new()
-    };
-    let candidate = resolve_root_candidate(&request.path, &findings, &events, &task_id, scan_root)
-        .unwrap_or_else(|| crate::types::ExtractionCandidate {
-            path: request.path.clone(),
-            relative_path: std::path::PathBuf::from(request.path.file_name().unwrap_or_default()),
-            depth: 0,
-            source: crate::types::CandidateSource::RootInput,
-            detected_format: None,
-            embedded_offset: None,
-            embedded_size: None,
-        });
-
-    let mut volume_resolver = crate::volumes::VolumeResolver::new();
-    let preparation = if run_policy.is_some_and(|p| !p.values().extraction.volumes.auto_discover) {
-        crate::volumes::VolumePreparation::Single(candidate)
-    } else {
-        volume_resolver.prepare(candidate)
-    };
-    let (candidate, volume_input, logical_volumes) = match preparation {
-        crate::volumes::VolumePreparation::Single(candidate) => (candidate, None, vec![]),
-        crate::volumes::VolumePreparation::Resolved {
-            candidate,
-            archive_path,
-            warnings,
-            input,
-            set,
-        } => {
-            for warning in warnings {
-                events.push(TaskEvent {
-                    task_id: task_id.clone(),
-                    kind: TaskEventKind::Warning {
-                        message: format!("volume warning: {warning:?}"),
-                    },
-                });
-            }
-            (
-                candidate,
-                Some((archive_path, input)),
-                set.members.into_iter().map(|m| m.path).collect(),
-            )
-        }
-        crate::volumes::VolumePreparation::Incomplete { candidate, problem } => {
-            return Err(smartzip_core::SmartZipError::CorruptedArchive {
-                path: candidate.path,
-                detail: problem.reason,
-            });
-        }
-        crate::volumes::VolumePreparation::GroupingAmbiguous {
-            candidate,
-            hypotheses,
-        } => {
-            return Err(smartzip_core::SmartZipError::CorruptedArchive {
-                path: candidate.path,
-                detail: format!("grouping ambiguous: {} hypotheses", hypotheses.len()),
-            });
-        }
-    };
-
-    let resolved = prepare_resolved_archive(
-        &candidate,
-        volume_input,
-        &logical_volumes,
+    let (preparation, _) = discover_root(
+        &request.path,
+        &request.scanner,
+        explicit,
+        run_policy,
+        &events,
+        &task_id,
+        &control,
+    )
+    .await?;
+    let (candidate, resolved) = prepare_root(
+        preparation,
         request.encoding_mode.clone(),
         history,
         run_policy,
+        &events,
+        &task_id,
     )?;
     if let Some(assessment) = &resolved.zip_encoding_assessment {
         events.push(TaskEvent {
@@ -473,19 +406,142 @@ pub(crate) async fn list_archive_with_listener_interactive(
     }
 
     completion.complete();
-    Ok(ListArchiveResult {
-        input: resolved.input.clone(),
-        task_id,
-        path: request.path,
-        detected_format: listing.format.or(candidate.detected_format),
-        physical: listing.physical,
-        entries: listing.entries,
-        encrypted: None,
+    Ok((
+        ListArchiveResult {
+            input: resolved.input.clone(),
+            task_id,
+            path: request.path,
+            detected_format: listing.format.or(candidate.detected_format),
+            physical: listing.physical,
+            entries: listing.entries,
+            encrypted: None,
+            encoding,
+            encoding_mode: outcome.encoding_mode,
+            // An ordinary catalog can open without authenticating a data password.
+            password_id: outcome.header_password_id,
+            used_password: listing.header_password_verified,
+            embedded_offset: candidate.embedded_offset,
+            events: snapshot,
+        },
+        outcome.header_password,
+    ))
+}
+
+async fn discover_root(
+    path: &std::path::Path,
+    scanner: &smartzip_scanner::ScannerConfig,
+    explicit: Option<&crate::volumes::ExplicitVolumes>,
+    run_policy: Option<&crate::CompiledRunPolicy>,
+    events: &EventSink,
+    task_id: &TaskId,
+    control: &RootControl,
+) -> smartzip_core::Result<(
+    crate::volumes::VolumePreparation,
+    Vec<smartzip_scanner::EmbeddedArchiveFinding>,
+)> {
+    use crate::volumes::VolumePreparation;
+    let root = crate::ExtractionCandidate::root(path.to_owned());
+    if let Some(group) = explicit {
+        group.validate_root(std::slice::from_ref(&root.path))?;
+        return Ok((group.prepare(root), vec![]));
+    }
+    // A stored member (e.g. a complete ZIP inside a split 7z) must never
+    // replace a structurally established outer volume group.
+    let preparation = if run_policy.is_some_and(|p| !p.values().extraction.volumes.auto_discover) {
+        VolumePreparation::Single(root)
+    } else {
+        crate::volumes::VolumeResolver::new().prepare(root)
+    };
+    if matches!(preparation, VolumePreparation::Resolved { .. }) {
+        return Ok((preparation, vec![]));
+    }
+    let scan = run_policy
+        .is_none_or(|p| p.values().extraction.embedded.root != smartzip_config::RootScan::Off);
+    let findings = if scan {
+        let mut probe = StorageProbe::new();
+        let storage = IoPlan::read(|path| probe.probe(path), [path]);
+        storage.report(events, task_id, "scan", path);
+        storage
+            .run(
+                control,
+                scan_embedded_findings(path, scanner, control.token.clone()),
+            )
+            .await?
+    } else {
+        Vec::new()
+    };
+    let candidate = resolve_root_candidate(path, &findings, events, task_id, scan);
+    let preparation = match candidate {
+        Some(candidate)
+            if matches!(preparation, VolumePreparation::Single(_))
+                || (candidate.embedded_offset.is_some_and(|offset| offset > 0)
+                    && crate::detect::probe_file_header(path)
+                        .ok()
+                        .flatten()
+                        .is_none()) =>
+        {
+            VolumePreparation::Single(candidate)
+        }
+        _ => preparation,
+    };
+    Ok((preparation, findings))
+}
+
+fn prepare_root(
+    preparation: crate::volumes::VolumePreparation,
+    encoding: EncodingMode,
+    history: Option<&dyn crate::history::TaskHistoryRecorder>,
+    run_policy: Option<&crate::CompiledRunPolicy>,
+    events: &EventSink,
+    task_id: &TaskId,
+) -> smartzip_core::Result<(crate::ExtractionCandidate, crate::types::PreparedArchive)> {
+    let (candidate, volume_input, logical_volumes) = match preparation {
+        crate::volumes::VolumePreparation::Single(candidate) => (candidate, None, vec![]),
+        crate::volumes::VolumePreparation::Resolved {
+            candidate,
+            archive_path,
+            warnings,
+            input,
+            set,
+        } => {
+            for warning in warnings {
+                events.push(TaskEvent {
+                    task_id: task_id.clone(),
+                    kind: TaskEventKind::Warning {
+                        message: format!("volume warning: {warning}"),
+                    },
+                });
+            }
+            (
+                candidate,
+                Some((archive_path, input)),
+                set.members.into_iter().map(|m| m.path).collect(),
+            )
+        }
+        crate::volumes::VolumePreparation::Incomplete { candidate, problem } => {
+            return Err(smartzip_core::SmartZipError::IncompleteVolumes {
+                path: candidate.path,
+                detail: problem.reason,
+            });
+        }
+        crate::volumes::VolumePreparation::GroupingAmbiguous {
+            candidate,
+            hypotheses,
+        } => {
+            return Err(smartzip_core::SmartZipError::AmbiguousVolumes {
+                path: candidate.path,
+                detail: format!("{} candidate groups", hypotheses.len()),
+            });
+        }
+    };
+
+    let resolved = prepare_resolved_archive(
+        &candidate,
+        volume_input,
+        &logical_volumes,
         encoding,
-        // An ordinary catalog can open without authenticating a data password.
-        password_id: outcome.header_password_id,
-        used_password: listing.header_password_verified,
-        embedded_offset: candidate.embedded_offset,
-        events: snapshot,
-    })
+        history,
+        run_policy,
+    )?;
+    Ok((candidate, resolved))
 }

@@ -6,6 +6,7 @@ pub enum Kind {
     Choice(&'static [(&'static str, &'static str)]),
     Text,
     Extensions,
+    Patterns,
     Number,
     List,
     ReadOnly,
@@ -136,6 +137,9 @@ pub const SECTIONS: &[Section] = &[
                 "新任务不合并已有输出目录。",
                 Kind::Bool
             ),
+            field!("extraction.cleanup.system_files","忽略系统杂项","例如 .DS_Store 和 Thumbs.db。只对本次输出生效。", Kind::Bool),
+            field!("extraction.cleanup.empty_directories","略过空目录","清理后的空目录不写入目标。",Kind::Bool),
+            field!("extraction.cleanup.patterns","自定义清理规则","每行一个相对路径匹配式，留空不清理。",Kind::Patterns),
             field!(
                 "extraction.cleanup.sources",
                 "成功后处理源归档",

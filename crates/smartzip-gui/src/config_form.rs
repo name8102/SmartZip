@@ -6,7 +6,8 @@ use crate::{
 use gpui::base::Disableable;
 use gpui::component::{
     button::{Button, ButtonVariants},
-    input::{Input, InputState},
+    checkbox::Checkbox,
+    input::{Input, InputState, Textarea, TextareaState},
     select::{Select, SelectState},
     switch::Switch,
     tab::{Tab, TabBar},
@@ -22,6 +23,7 @@ struct Draft {
     original: String,
     value: String,
     input: Option<Entity<InputState>>,
+    patterns: Option<Entity<TextareaState>>,
     select: Option<Entity<SelectState<Vec<SharedString>>>>,
     reset: bool,
     origin: String,
@@ -33,7 +35,8 @@ pub struct ConfigForm {
     _subscriptions: Vec<gpui::Subscription>,
     section: usize,
     pub saving: bool,
-    search: Entity<InputState>,
+    preset: bool,
+    pub(crate) search: Entity<InputState>,
     backend_list: Entity<crate::config_lists::ConfigLists>,
     source_list: Entity<crate::config_lists::ConfigLists>,
 }
@@ -49,13 +52,17 @@ impl ConfigForm {
             .map(|field| {
                 let current = smartzip_config::value_at(&values, field.key);
                 let text = match field.kind {
-                    Kind::Extensions => current
+                    Kind::Extensions | Kind::Patterns => current
                         .and_then(toml::Value::as_array)
                         .into_iter()
                         .flatten()
                         .filter_map(toml::Value::as_str)
                         .collect::<Vec<_>>()
-                        .join(", "),
+                        .join(if field.kind == Kind::Patterns {
+                            "\n"
+                        } else {
+                            ", "
+                        }),
                     Kind::Text | Kind::Choice(_) => current
                         .and_then(toml::Value::as_str)
                         .unwrap_or("")
@@ -64,6 +71,13 @@ impl ConfigForm {
                 };
                 let input = matches!(field.kind, Kind::Text | Kind::Number | Kind::Extensions)
                     .then(|| cx.new(|cx| InputState::new(window, cx).default_value(text.clone())));
+                let patterns = (field.kind == Kind::Patterns).then(|| {
+                    cx.new(|cx| {
+                        TextareaState::new(window, cx)
+                            .auto_grow(2, 5)
+                            .default_value(text.clone())
+                    })
+                });
                 let select = if let Kind::Choice(options) = field.kind {
                     let labels: Vec<SharedString> =
                         options.iter().map(|(_, label)| (*label).into()).collect();
@@ -80,6 +94,7 @@ impl ConfigForm {
                     original: text.clone(),
                     value: text,
                     input,
+                    patterns,
                     select,
                     reset: false,
                     origin: snapshot
@@ -108,6 +123,9 @@ impl ConfigForm {
             if let Some(input) = &field.input {
                 subscriptions.push(cx.observe(input, |_, _, cx| cx.notify()));
             }
+            if let Some(input) = &field.patterns {
+                subscriptions.push(cx.observe(input, |_, _, cx| cx.notify()));
+            }
             if let Some(select) = &field.select {
                 subscriptions.push(cx.observe(select, |_, _, cx| cx.notify()));
             }
@@ -115,12 +133,54 @@ impl ConfigForm {
         Self {
             fields,
             section: 0,
+            preset: false,
             saving: false,
             backend_list,
             source_list,
             search,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub fn preset(
+        snapshot: &ConfigSnapshot,
+        preset: &smartzip_config::Preset,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut form = Self::new(snapshot, window, cx);
+        form.preset = true;
+        for field in &mut form.fields {
+            field.reset = !preset.overrides.contains_key(field.field.key);
+        }
+        form
+    }
+
+    fn portable_field(f: &Field) -> bool {
+        f.key.starts_with("extraction.") && smartzip_config::portable::allowed(f.key)
+    }
+
+    pub fn overrides(
+        &self,
+        cx: &App,
+    ) -> Result<std::collections::BTreeMap<String, toml::Value>, String> {
+        self.patches(cx)
+            .into_iter()
+            .map(|(key, text)| {
+                let label = self
+                    .fields
+                    .iter()
+                    .find(|f| f.field.key == key)
+                    .map(|f| f.field.label)
+                    .unwrap_or("设置");
+                let value = text
+                    .as_deref()
+                    .unwrap_or_default()
+                    .parse::<toml::Value>()
+                    .map_err(|_| format!("「{label}」的值无效，请修正或取消勾选"))?;
+                Ok((key, value))
+            })
+            .collect()
     }
 
     /// TOML text is validated by the shared persistence layer, including invalid numeric input.
@@ -131,7 +191,9 @@ impl ConfigForm {
         self.fields
             .iter()
             .filter_map(|draft| {
-                if draft.field.kind == Kind::ReadOnly {
+                if draft.field.kind == Kind::ReadOnly
+                    || self.preset && (draft.reset || !Self::portable_field(draft.field))
+                {
                     return None;
                 }
                 if draft.reset {
@@ -146,6 +208,8 @@ impl ConfigForm {
                     })
                     .read(cx)
                     .value(cx)
+                } else if let Some(input) = &draft.patterns {
+                    input.read(cx).value().to_string()
                 } else if let (Kind::Choice(options), Some(select)) =
                     (draft.field.kind, &draft.select)
                 {
@@ -162,7 +226,7 @@ impl ConfigForm {
                         .map(|input| input.read(cx).value().to_string())
                         .unwrap_or_else(|| draft.value.clone())
                 };
-                if value == draft.original {
+                if !self.preset && value == draft.original {
                     return None;
                 }
                 let encoded = encode_edit(draft.field.kind, value);
@@ -174,7 +238,8 @@ impl ConfigForm {
     fn row(&self, index: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let draft = &self.fields[index];
         let field = draft.field;
-        let editor = if draft.reset {
+        let locked = self.saving || self.preset && draft.reset;
+        let editor = if draft.reset && !self.preset {
             div()
                 .text_base()
                 .text_color(cx.theme().muted_foreground)
@@ -193,8 +258,7 @@ impl ConfigForm {
                 }
                 Kind::Bool => Switch::new(("setting-switch", index))
                     .accessibility_label(field.label)
-                    .large()
-                    .disabled(self.saving)
+                    .disabled(locked)
                     .checked(draft.value == "true")
                     .on_change(cx.listener(move |this, checked: &bool, _, cx| {
                         this.fields[index].value = checked.to_string();
@@ -207,17 +271,18 @@ impl ConfigForm {
                         .as_ref()
                         .expect("choice field has select state"),
                 )
-                .large()
-                .disabled(self.saving)
+                .disabled(locked)
                 .into_any_element(),
+                Kind::Patterns => Textarea::new(draft.patterns.as_ref().unwrap())
+                    .disabled(locked)
+                    .into_any_element(),
                 Kind::Text | Kind::Number | Kind::Extensions => Input::new(
                     draft
                         .input
                         .as_ref()
                         .expect("editable text field has an input"),
                 )
-                .large()
-                .disabled(self.saving)
+                .disabled(locked)
                 .into_any_element(),
                 Kind::ReadOnly => div()
                     .text_base()
@@ -243,54 +308,94 @@ impl ConfigForm {
                 .unwrap_or_default(),
         );
         div()
-            .py_3()
+            .py_2()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap_2()
             .border_b_1()
-            .border_color(cx.theme().border)
+            .border_color(cx.theme().border.opacity(0.72))
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
                     .items_center()
+                    .flex_wrap()
                     .gap_3()
-                    .child(
-                        div()
-                            .w(gpui::px(190.))
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .text_base()
-                            .child(field.label)
-                            .child(
-                                Button::new(("setting-help", index))
-                                    .ghost()
-                                    .xsmall()
-                                    .label("?")
-                                    .tooltip(help),
-                            ),
-                    )
-                    .when_some(inline_editor, |row, editor| {
-                        row.child(div().flex_1().min_w(gpui::px(160.)).child(editor))
-                    })
-                    .when(field.kind != Kind::ReadOnly, |row| {
-                        row.child(
-                            Button::new(("setting-reset", index))
-                                .ghost()
-                                .xsmall()
+                    .when(self.preset, |d| {
+                        d.child(
+                            Checkbox::new(("preset-field", index))
+                                .accessibility_label(format!("覆盖{}", field.label))
+                                .checked(!draft.reset)
                                 .disabled(self.saving)
-                                .label(if draft.reset {
-                                    "撤销重置"
-                                } else {
-                                    "重置"
-                                })
-                                .tooltip("移除此项覆盖，恢复继承值")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.fields[index].reset = !this.fields[index].reset;
+                                .on_click(cx.listener(move |this, checked: &bool, _, cx| {
+                                    this.fields[index].reset = !*checked;
                                     cx.notify();
                                 })),
                         )
+                    })
+                    .child(
+                        div()
+                            .min_w(gpui::px(150.))
+                            .flex_1()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .id(("field-caption", index))
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(if locked {
+                                        cx.theme().muted_foreground
+                                    } else {
+                                        cx.theme().foreground
+                                    })
+                                    .child(field.label)
+                                    .tooltip(move |w, cx| {
+                                        gpui::component::tooltip::Tooltip::new(help.clone())
+                                            .build(w, cx)
+                                    }),
+                            )
+                            .when(!self.preset && !field.help.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(cx.theme().muted_foreground)
+                                        .child(field.help),
+                                )
+                            }),
+                    )
+                    .when_some(inline_editor, |row, editor| {
+                        if field.kind == Kind::Bool {
+                            row.child(editor)
+                        } else {
+                            row.child(
+                                div()
+                                    .min_w(gpui::px(148.))
+                                    .flex_1()
+                                    .max_w(gpui::px(360.))
+                                    .child(editor),
+                            )
+                        }
+                    })
+                    .when(!self.preset && field.kind != Kind::ReadOnly, |row| {
+                        row.child(div().w(gpui::px(54.)).flex().justify_end().when(
+                            draft.reset
+                                || !matches!(draft.origin.as_str(), "defaults-v1" | "内置默认"),
+                            |d| {
+                                d.child(
+                                    Button::new(("setting-reset", index))
+                                        .ghost()
+                                        .xsmall()
+                                        .disabled(self.saving)
+                                        .label(if draft.reset { "撤销" } else { "重置" })
+                                        .tooltip("移除此项覆盖，恢复继承值")
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.fields[index].reset = !this.fields[index].reset;
+                                            cx.notify();
+                                        })),
+                                )
+                            },
+                        ))
                     }),
             )
             // The ordered editors need the full content width.
@@ -302,55 +407,100 @@ impl Render for ConfigForm {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let query = self.search.read(cx).value().to_lowercase();
         let dirty = self.patches(cx).len();
-        let section = self.section;
-        let offset: usize = SECTIONS[..section]
+        let choices = SECTIONS
             .iter()
-            .map(|section| section.fields.len())
-            .sum();
+            .enumerate()
+            .filter(|(_, section)| !self.preset || section.fields.iter().any(Self::portable_field))
+            .collect::<Vec<_>>();
+        let selected = choices.get(self.section).map(|(i, _)| *i).unwrap_or(0);
+        let offset: usize = SECTIONS[..selected].iter().map(|s| s.fields.len()).sum();
+        let visible = self
+            .fields
+            .iter()
+            .enumerate()
+            .filter(|(i, d)| {
+                if self.preset && !Self::portable_field(d.field) {
+                    return false;
+                }
+                if query.is_empty() {
+                    (offset..offset + SECTIONS[selected].fields.len()).contains(i)
+                } else {
+                    format!("{} {} {}", d.field.label, d.field.key, d.field.help)
+                        .to_lowercase()
+                        .contains(&query)
+                }
+            })
+            .map(|(i, _)| i)
+            .collect::<Vec<_>>();
         div()
             .flex()
             .flex_col()
-            .gap_4()
             .w_full()
-            .child(Input::new(&self.search).cleanable(true))
-            .when(dirty > 0, |el| {
-                el.child(
+            .when(!self.preset, |d| d.min_h_0().flex_1())
+            .when(self.preset || dirty > 0, |d| {
+                d.child(
                     div()
-                        .text_base()
-                        .text_color(cx.theme().primary)
-                        .child(format!("{dirty} 项未保存")),
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .py_1()
+                        .flex_shrink_0()
+                        .when(self.preset, |d| {
+                            d.child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Input::new(&self.search).cleanable(true)),
+                            )
+                        })
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(if self.preset {
+                                    cx.theme().muted_foreground
+                                } else {
+                                    cx.theme().primary
+                                })
+                                .child(if self.preset {
+                                    format!("覆盖 {dirty} 项")
+                                } else {
+                                    format!("{dirty} 项未保存")
+                                }),
+                        ),
                 )
             })
-            .when(self.saving, |el| el.child("正在保存…"))
+            .when(query.is_empty(), |d| {
+                d.child(
+                    TabBar::new("config-sections")
+                        .underline()
+                        .menu(true)
+                        .selected_index(self.section)
+                        .children(choices.iter().map(|(_, s)| Tab::new().label(s.label)))
+                        .on_click(cx.listener(|t, i: &usize, _, cx| {
+                            t.section = *i;
+                            cx.notify();
+                        })),
+                )
+            })
+            .when(visible.is_empty(), |d| {
+                d.child(
+                    div()
+                        .py_5()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child("没有匹配的设置"),
+                )
+            })
             .child(
-                TabBar::new("config-sections")
-                    .underline()
-                    .menu(true)
-                    .selected_index(self.section)
+                div()
+                    .id(("config-rows", selected))
+                    .when(!self.preset, |d| d.flex_1().min_h_0().overflow_y_scroll())
                     .children(
-                        SECTIONS
-                            .iter()
-                            .map(|section| Tab::new().label(section.label)),
-                    )
-                    .on_click(cx.listener(|this, index: &usize, _, cx| {
-                        this.section = *index;
-                        cx.notify();
-                    })),
-            )
-            .children(
-                (0..self.fields.len())
-                    .filter(|&index| {
-                        if query.is_empty() {
-                            (offset..offset + SECTIONS[section].fields.len()).contains(&index)
-                        } else {
-                            let f = self.fields[index].field;
-                            format!("{} {} {}", f.label, f.key, f.help)
-                                .to_lowercase()
-                                .contains(&query)
-                        }
-                    })
-                    .map(|index| self.row(index, cx))
-                    .collect::<Vec<_>>(),
+                        visible
+                            .into_iter()
+                            .map(|i| self.row(i, cx))
+                            .collect::<Vec<_>>(),
+                    ),
             )
     }
 }
@@ -359,6 +509,16 @@ fn encode_edit(kind: Kind, value: String) -> Option<String> {
     match kind {
         Kind::Text | Kind::Number if value.trim().is_empty() => None,
         Kind::Text | Kind::Choice(_) => Some(toml::Value::String(value).to_string()),
+        Kind::Patterns => Some(
+            toml::Value::Array(
+                value
+                    .lines()
+                    .filter(|s| !s.trim().is_empty())
+                    .map(|s| toml::Value::String(s.into()))
+                    .collect(),
+            )
+            .to_string(),
+        ),
         Kind::Extensions => Some(
             toml::Value::Array(
                 value

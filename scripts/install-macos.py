@@ -19,6 +19,8 @@ def validate_destination(destination):
         raise ValueError("安装目标必须是非符号链接的 .app 路径")
     if destination.exists():
         try:
+            if (destination / "Contents").is_symlink() or (destination / "Contents/Info.plist").is_symlink():
+                raise ValueError("拒绝替换链接到其他目录的应用包")
             with (destination / "Contents/Info.plist").open("rb") as file:
                 info = plistlib.load(file)
         except (OSError, plistlib.InvalidFileException) as error:
@@ -27,17 +29,36 @@ def validate_destination(destination):
             raise ValueError(f"拒绝覆盖其他应用：{destination}")
 
 
+def verify_bundle(bundle):
+    from package_native_runtime import check_materials
+
+    contents = bundle / "Contents"
+    validate_destination(bundle)
+    if any(path.is_symlink() for path in contents.rglob("*")):
+        raise ValueError("应用包包含外部链接")
+    for name in ("smartzip", "smartzip-gui", "smartzip-archive-worker", "lib/7z.dylib"):
+        if not (contents / "MacOS" / name).is_file():
+            raise ValueError(f"应用包缺少：{name}")
+    check_materials(contents / "Resources")
+    subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", str(bundle)], check=True)
+
+
 def install_bundle(source, destination, verify=True):
     source, destination = Path(source), Path(destination)
     validate_destination(destination)
+    validate_destination(source)
     if source.resolve() == destination.resolve():
+        if verify:
+            verify_bundle(source)
         return destination
+    if source.resolve().is_relative_to(destination.resolve()) or destination.resolve().is_relative_to(source.resolve()):
+        raise ValueError("应用包与安装目标不得相互嵌套")
     destination.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".smartzip-install-", dir=destination.parent) as temporary:
         staging = Path(temporary) / "SmartZip.app"
         shutil.copytree(source, staging, symlinks=True)
         if verify:
-            subprocess.run(["/usr/bin/codesign", "--verify", "--strict", str(staging)], check=True)
+            verify_bundle(staging)
         # Keep the old application until the staged replacement is ready.
         backup = Path(temporary) / "previous.app"
         if destination.exists():
@@ -68,8 +89,11 @@ def main():
         parser.error("此安装脚本仅适用于 macOS")
     destination = args.destination.expanduser().absolute()
     validate_destination(destination)
-    if args.source is not None:
-        print(install_bundle(args.source.expanduser().absolute(), destination))
+    source = args.source
+    if source is None and Path(__file__).with_name("SmartZip.app").is_dir():
+        source = Path(__file__).with_name("SmartZip.app")
+    if source is not None:
+        print(install_bundle(source.expanduser().absolute(), destination))
         return
     executable = build(args.profile)
     bundle = PACKAGER.package(executable, executable.parent / "bundle/SmartZip.app")

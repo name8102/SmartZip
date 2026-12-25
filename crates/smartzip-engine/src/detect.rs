@@ -3,52 +3,8 @@ use std::fs::File;
 use std::io::Read;
 use std::path::Path;
 
-const MAGIC_ZIP: &[u8] = b"PK\x03\x04";
-const MAGIC_ZIP_EMPTY_CENTRAL: &[u8] = b"PK\x05\x06";
-const MAGIC_RAR4: &[u8] = b"Rar!\x1a\x07\x00";
-const MAGIC_RAR5: &[u8] = b"Rar!\x1a\x07\x01\x00";
-const MAGIC_7Z: &[u8] = b"\x37\x7a\xbc\xaf\x27\x1c";
-const MAGIC_GZIP: &[u8] = b"\x1f\x8b";
-const MAGIC_BZIP2: &[u8] = b"BZ";
-const MAGIC_BZIP2_FULL: &[u8] = b"BZh";
-const MAGIC_XZ: &[u8] = b"\xfd\x37\x7a\x58\x5a\x00";
-const MAGIC_TAR_AT_OFFSET_257: &[u8] = b"ustar\0";
-
-fn matches_prefix(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack.len() >= needle.len() && &haystack[..needle.len()] == needle
-}
-
 pub fn detect_archive_header(bytes: &[u8]) -> Option<(ArchiveFormat, u64)> {
-    if bytes.len() < 6 {
-        return None;
-    }
-
-    if matches_prefix(bytes, MAGIC_ZIP) || matches_prefix(bytes, MAGIC_ZIP_EMPTY_CENTRAL) {
-        return Some((ArchiveFormat::Zip, 0));
-    }
-    if matches_prefix(bytes, MAGIC_RAR5) {
-        return Some((ArchiveFormat::Rar, 0));
-    }
-    if matches_prefix(bytes, MAGIC_RAR4) {
-        return Some((ArchiveFormat::Rar, 0));
-    }
-    if matches_prefix(bytes, MAGIC_7Z) {
-        return Some((ArchiveFormat::SevenZip, 0));
-    }
-    if matches_prefix(bytes, MAGIC_GZIP) {
-        return Some((ArchiveFormat::Gzip, 0));
-    }
-    if matches_prefix(bytes, MAGIC_BZIP2_FULL) || matches_prefix(bytes, MAGIC_BZIP2) {
-        return Some((ArchiveFormat::Bzip2, 0));
-    }
-    if matches_prefix(bytes, MAGIC_XZ) {
-        return Some((ArchiveFormat::Xz, 0));
-    }
-    if bytes.len() >= 263 && &bytes[257..263] == MAGIC_TAR_AT_OFFSET_257 {
-        return Some((ArchiveFormat::Tar, 0));
-    }
-
-    None
+    smartzip_archive::volumes::signature_bytes(bytes).map(|format| (format, 0))
 }
 
 pub fn is_archive_at_offset(bytes: &[u8], offset: usize) -> bool {

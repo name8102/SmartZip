@@ -47,23 +47,82 @@ impl<'a> PasswordRepository<'a> {
         )?)
     }
 
+    /// Private sibling + no replacement: exporting must never truncate an
+    /// existing file, including the live database or a symlink to it.
+    pub fn export_lines(&self, path: &std::path::Path) -> Result<usize> {
+        use std::io::{BufWriter, Write};
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(std::path::Path::new("."));
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        let mut count = 0;
+        {
+            let mut out = BufWriter::new(file.as_file_mut());
+            let mut stmt = self.conn.prepare(
+                "SELECT value FROM passwords WHERE disabled=0
+                ORDER BY pinned DESC,success_count DESC,coalesce(last_success_at,'') DESC,id",
+            )?;
+            let mut rows = stmt.query([])?;
+            while let Some(row) = rows.next()? {
+                let value: String = row.get(0)?;
+                if value.contains(['\r', '\n']) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "a multiline value cannot be exported as one line",
+                    )
+                    .into());
+                }
+                writeln!(out, "{value}")?;
+                count += 1;
+            }
+            out.flush()?;
+        }
+        file.as_file().sync_all()?;
+        file.persist_noclobber(path).map_err(|e| e.error)?;
+        Ok(count)
+    }
+
     /// Import nonempty UTF-8 lines without trimming significant whitespace atomically, counting duplicates as input rows.
     pub fn import_lines(&self, reader: impl std::io::BufRead, source: &str) -> Result<u64> {
+        Ok(self.import_summary(reader, source)?.0)
+    }
+
+    /// Report both nonempty input lines and newly inserted unique entries in
+    /// the same transaction, even if a sync arrives during an import.
+    pub fn import_summary(
+        &self,
+        reader: impl std::io::BufRead,
+        source: &str,
+    ) -> Result<(u64, u64)> {
         let tx = self.conn.unchecked_transaction()?;
+        let before: i64 = tx.query_row("SELECT count(*) FROM passwords", [], |r| r.get(0))?;
         let mut count = 0;
         {
             let mut statement = tx.prepare(UPSERT_PASSWORD)?;
-            for line in reader.lines() {
+            for (index, line) in reader.lines().enumerate() {
                 let line = line?;
-                let value = line.as_str();
+                let value = if index == 0 {
+                    line.strip_prefix('\u{feff}').unwrap_or(&line)
+                } else {
+                    line.as_str()
+                };
+                if value.len() > 16384 || value.contains(['\0', '\r']) || source.len() > 512 {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        format!("invalid library data at line {}", index + 1),
+                    )
+                    .into());
+                }
                 if !value.is_empty() {
                     statement.execute(params![value, source, false])?;
                     count += 1;
                 }
             }
         }
+        let after: i64 = tx.query_row("SELECT count(*) FROM passwords", [], |r| r.get(0))?;
         tx.commit()?;
-        Ok(count)
+        Ok((count, after.saturating_sub(before) as u64))
     }
 
     pub fn disable_many(&self, ids: &[i64]) -> Result<()> {

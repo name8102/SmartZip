@@ -49,6 +49,7 @@ pub struct TestWorkflowResult {
 }
 
 pub(crate) async fn run(
+    explicit: Option<&crate::volumes::ExplicitVolumes>,
     backend: &dyn ArchiveExecutor,
     passwords: &PasswordService<'_>,
     request: TestWorkflowRequest,
@@ -66,6 +67,9 @@ pub(crate) async fn run(
             ),
         ));
     }
+    if let Some(group) = explicit {
+        group.validate_root(&request.paths)?;
+    }
     let task_id = TaskId::new();
     let events = EventSink::new(listener);
     let context = backend.begin_task_with_cancellation(
@@ -73,6 +77,10 @@ pub(crate) async fn run(
         Arc::new(events.clone()),
         request.control.cancellation_token(),
     );
+    let context = match explicit {
+        Some(group) => Arc::new(context.as_ref().clone().with_archive_input(group.input())),
+        None => context,
+    };
     events.push(TaskEvent::started(task_id.clone()));
     if let Some(history) = history {
         history.start_task(&task_id, "test", None);
@@ -118,7 +126,11 @@ pub(crate) async fn run(
     }
     let mut files: Vec<TestArchiveReport> = Vec::new();
     for path in &request.paths {
-        let set = match VolumeSet::collect(path) {
+        let observed = match explicit {
+            Some(group) => group.volume_set(),
+            None => VolumeSet::collect(path),
+        };
+        let set = match observed {
             Ok(mut set) => {
                 if set.format.is_none() {
                     set.format = crate::nested::format_from_extension(&set.entrypoint);
@@ -381,6 +393,15 @@ pub(crate) async fn run(
                         Arc::new(events.clone()),
                         context.cancellation_token().child_token(),
                     );
+                    let diagnostic_context = match explicit {
+                        Some(group) => Arc::new(
+                            diagnostic_context
+                                .as_ref()
+                                .clone()
+                                .with_archive_input(group.input()),
+                        ),
+                        None => diagnostic_context,
+                    };
                     let result = match diagnostic_admission(&storage, &io_control, control.deadline)
                         .await
                     {

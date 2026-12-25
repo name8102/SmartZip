@@ -95,6 +95,9 @@ pub fn edit_config_fields(path: &Path, patches: &[(String, Option<String>)]) -> 
             ));
         }
         if crate::value_at(&defaults, key).is_none()
+            && !key
+                .strip_prefix("presets.")
+                .is_some_and(crate::valid_preset_name)
             && ![
                 "state.database",
                 "extraction.output.directory",

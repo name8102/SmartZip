@@ -1,6 +1,8 @@
 //! Read-only volume discovery. Numbering is a naming observation, not proof of
 //! archive health or of the original byte lengths of a damaged split stream.
+pub(crate) mod ordered;
 use crate::integrity::PhysicalRange;
+pub use ordered::{complete_byte_zip, OrderedVolumes};
 use serde::{Deserialize, Serialize};
 use smartzip_core::ArchiveFormat;
 use std::fs::{self, File};
@@ -28,7 +30,7 @@ pub struct VolumeMember {
 }
 
 impl VolumeMember {
-    fn snapshot(path: PathBuf, number: u32) -> io::Result<Self> {
+    pub fn snapshot(path: PathBuf, number: u32) -> io::Result<Self> {
         let metadata = fs::metadata(&path)?;
         if !metadata.is_file() {
             return Err(io::Error::new(
@@ -191,25 +193,41 @@ fn absolute_name(path: &Path) -> io::Result<PathBuf> {
 }
 
 pub fn signature_format(path: &Path) -> Option<ArchiveFormat> {
-    let mut header = [0u8; 8];
+    if !fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
+    let mut header = [0u8; 512];
     let count = File::open(path).ok()?.read(&mut header).ok()?;
-    let bytes = &header[..count];
-    if bytes.starts_with(b"7z\xbc\xaf\x27\x1c") {
-        Some(ArchiveFormat::SevenZip)
-    } else if bytes.starts_with(b"Rar!\x1a\x07") {
-        Some(ArchiveFormat::Rar)
-    } else if bytes.starts_with(b"PK\x03\x04")
-        || bytes.starts_with(b"PK\x05\x06")
-        || bytes.starts_with(b"PK\x07\x08")
-    {
-        Some(ArchiveFormat::Zip)
-    } else {
-        None
+    signature_bytes(&header[..count])
+}
+
+/// Cheap evidence only. Opening a native handler, rather than a signature,
+/// establishes whether a file can actually be read.
+pub fn signature_bytes(bytes: &[u8]) -> Option<ArchiveFormat> {
+    use ArchiveFormat::*;
+    match bytes {
+        [b'P', b'K', 3, 4, ..] | [b'P', b'K', 5, 6, ..] | [b'P', b'K', 7, 8, ..] => Some(Zip),
+        [b'7', b'z', 0xbc, 0xaf, 0x27, 0x1c, ..] => Some(SevenZip),
+        [b'R', b'a', b'r', b'!', 0x1a, 7, 0, ..] | [b'R', b'a', b'r', b'!', 0x1a, 7, 1, 0, ..] => {
+            Some(Rar)
+        }
+        [0x1f, 0x8b, 8, ..] => Some(Gzip),
+        [b'B', b'Z', b'h', b'1'..=b'9', ..] => Some(Bzip2),
+        [0xfd, 0x37, 0x7a, 0x58, 0x5a, 0, ..] => Some(Xz),
+        [0x28, 0xb5, 0x2f, 0xfd, ..] => Some(Zstd),
+        [4, 0x22, 0x4d, 0x18, ..] => Some(Lz4),
+        [b'M', b'S', b'C', b'F', ..] => Some(Cab),
+        _ if bytes.starts_with(b"MSWIM\0\0\0") => Some(Unknown("wim".into())),
+        _ if matches!(bytes.get(257..263), Some(b"ustar\0" | b"ustar ")) => Some(Tar),
+        _ => None,
     }
 }
 
 /// A bounded naming hint, not proof that the ZIP directory is intact.
 pub(crate) fn zip_last_disk_hint(path: &Path) -> Option<u32> {
+    if !fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
     let mut file = File::open(path).ok()?;
     let length = file.metadata().ok()?.len();
     let start = length.saturating_sub(65535 + 22 + 20);
@@ -254,6 +272,14 @@ impl VolumeSet {
                     continue;
                 };
                 if other.family == pattern.family && other.stem == pattern.stem {
+                    if !entry.file_type()?.is_file() {
+                        issues.push(format!(
+                            "not a regular archive part: {}",
+                            entry.path().display()
+                        ));
+                        ambiguous = true;
+                        continue;
+                    }
                     found.push((other.number, entry.path()));
                 }
             }
@@ -359,6 +385,15 @@ impl VolumeSet {
             let numbers: std::collections::HashSet<_> = found.iter().map(|(n, _)| *n).collect();
             for number in pattern.start()..=max {
                 if !numbers.contains(&number) {
+                    // A filename such as part4294967294.rar must not cause allocation
+                    // of billions of paths. Never cap the *existing* member count.
+                    if missing.len() >= 10_000 {
+                        ambiguous = true;
+                        issues.push(format!(
+                            "too many missing parts through #{max}; showing first 10000"
+                        ));
+                        break;
+                    }
                     missing.push(parent.join(pattern.member_name(number)));
                 }
             }

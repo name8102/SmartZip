@@ -1,4 +1,6 @@
 //! ZIP central-directory names only; payload decoding belongs to the native library.
+mod catalog;
+pub use catalog::{assess, NameCatalog, NamePreview};
 use smartzip_core::{ArchiveInput, Result, SmartZipError};
 use std::io::{BufReader, Read, Seek, SeekFrom};
 
@@ -7,9 +9,55 @@ pub struct ZipName {
     pub raw_name: Vec<u8>,
     utf8: bool,
     unicode_name: Option<String>,
+    stored: Option<Stored>,
+}
+
+#[derive(Debug)]
+struct Stored {
+    local: u64,
+    size: u64,
+    crc: u32,
+    end: u64,
+    flags: u16,
 }
 
 impl ZipName {
+    /// A shortcut only for non-encrypted, single-volume, stored ZIP entries.
+    /// Compare both directory records and the native listing before exposing
+    /// a range. Unverified range reads are never used for publication.
+    pub(crate) fn stored_offset(
+        &self,
+        reader: &mut crate::source::InputReader,
+        size: u64,
+        crc: u32,
+    ) -> Option<u64> {
+        let info = self.stored.as_ref()?;
+        if info.size != size || info.crc != crc {
+            return None;
+        }
+        reader.seek(SeekFrom::Start(info.local)).ok()?;
+        let mut header = [0; 30];
+        reader.read_exact(&mut header).ok()?;
+        if !header.starts_with(b"PK\x03\x04")
+            || u16v(&header[6..]) != info.flags
+            || u16v(&header[8..]) != 0
+            || u16v(&header[26..]) as usize != self.raw_name.len()
+        {
+            return None;
+        }
+        if info.flags & 8 == 0
+            && (u32v(&header[14..]) != crc
+                || u32v(&header[18..]) as u64 != size
+                || u32v(&header[22..]) as u64 != size)
+        {
+            return None;
+        }
+        let mut name = vec![0; self.raw_name.len()];
+        reader.read_exact(&mut name).ok()?;
+        let offset = info.local + 30 + name.len() as u64 + u16v(&header[28..]) as u64;
+        (name == self.raw_name && offset.checked_add(size)? <= info.end).then_some(offset)
+    }
+
     /// A Unicode extra field or UTF-8 flag takes precedence over any requested
     /// legacy encoding. ASCII requires no decoding by the engine.
     pub fn native_name(&self) -> Option<&str> {
@@ -22,7 +70,7 @@ impl ZipName {
 
     pub fn decode(&self, encoding: &str) -> Option<std::borrow::Cow<'_, str>> {
         use std::borrow::Cow;
-        if self.utf8 || self.unicode_name.is_some() {
+        if self.native_name().is_some() {
             self.native_name().map(Cow::Borrowed)
         } else {
             smartzip_encoding::decode_name(&self.raw_name, encoding).map(Cow::Owned)
@@ -114,7 +162,23 @@ pub fn read(input: &ArchiveInput) -> Result<Vec<ZipName>> {
                 }
                 rest = &rest[4 + len..];
             }
+            let length = u32v(&header[24..]);
+            let local = u32v(&header[42..]);
+            let stored = (flags & !0x808 == 0
+                && u16v(&header[10..]) == 0
+                && u16v(&header[34..]) == 0
+                && length != u32::MAX
+                && length == u32v(&header[20..])
+                && local != u32::MAX)
+                .then_some(Stored {
+                    local: local.into(),
+                    size: length.into(),
+                    crc: u32v(&header[16..]),
+                    end: cd_offset,
+                    flags,
+                });
             entries.push(ZipName {
+                stored,
                 raw_name,
                 utf8: flags & 0x800 != 0,
                 unicode_name,

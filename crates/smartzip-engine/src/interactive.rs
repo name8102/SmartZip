@@ -66,6 +66,9 @@ pub enum EncodingConfirmationChoice {
 pub struct EncodingConfirmationContext {
     pub detected: smartzip_core::EncodingDetectionResult,
     pub preview_names: Vec<String>,
+    /// The same representative indices under each viable alternate codec.
+    #[serde(default)]
+    pub alternatives: Vec<(String, Vec<String>)>,
     pub suspicious_reasons: Vec<String>,
     #[serde(skip)]
     pub(crate) native_names: bool,
@@ -73,6 +76,10 @@ pub struct EncodingConfirmationContext {
 
 #[async_trait]
 pub trait InteractiveEncodingPrompter: Send + Sync {
+    /// The user explicitly opened the chooser even if detection is confident.
+    fn force_preview(&self) -> bool {
+        false
+    }
     async fn prompt(
         &self,
         archive_path: &Path,

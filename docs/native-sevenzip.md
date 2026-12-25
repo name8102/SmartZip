@@ -41,7 +41,7 @@ lib/
     source.json
 ```
 
-打包脚本只复制现有产物，缺 worker、库、源码包或许可证时直接报错，不自动联网。指定外部库时，其同目录需有上述 `7zip-source.tar.xz` 和 `licenses/7zip/`；Nix 固定库的 `share/` 布局也可直接使用。macOS 应用包把源码包和许可证放在 `Contents/Resources/`，避免签名器把它们当作嵌套代码；将动态库、worker 和应用依次做本地 ad-hoc 签名；发行签名、公证由发布环境负责。
+打包脚本只复制现有产物，缺 worker、库、源码包或许可证时直接报错，不自动联网。指定外部库时，其同目录需有上述 `7zip-source.tar.xz` 和 `licenses/7zip/`；Nix 固定库的 `share/` 布局也可直接使用。macOS 应用包把源码包和许可证放在 `Contents/Resources/`，避免签名器把它们当作嵌套代码；同一包的 `Contents/MacOS/` 中含 `smartzip-gui`、`smartzip`、worker 和 `lib/7z.dylib`。打包时在暂存副本内递归检查 Mach-O 依赖，将外部库（例如 xz、bzip2）放到 `lib/` 下并重写成 `@loader_path` 路径，系统 iconv 使用 macOS 的同 ABI 库。脚本移除构建机 rpath，逐件签名后对整包做 ad-hoc 签名及严格验签。正式发行签名、公证由发布环境负责。
 
 ```sh
 python3 scripts/package_cli_beta.py target/release/smartzip x86_64-unknown-linux-gnu dist

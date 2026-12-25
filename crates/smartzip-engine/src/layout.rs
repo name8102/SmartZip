@@ -1,4 +1,4 @@
-//! Map catalog names to the final layout before making output.
+//! Map validated catalog paths before applying filesystem collision policy.
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -23,76 +23,100 @@ pub enum SingleRootNamePolicy {
 
 pub(crate) struct Layout {
     pub prefix: PathBuf,
-    strip: Option<PathBuf>,
+    strip: PathBuf,
     replacement: Option<PathBuf>,
 }
 
 impl Layout {
+    pub fn direct(prefix: PathBuf) -> Self {
+        Self {
+            prefix,
+            strip: PathBuf::new(),
+            replacement: None,
+        }
+    }
+
     pub fn new<'a>(
         paths: impl Iterator<Item = (&'a Path, bool)>,
         stem: &Path,
         policy: OutputLayoutPolicy,
         naming: SingleRootNamePolicy,
     ) -> Self {
-        let mut top = std::collections::BTreeMap::new();
-        for (path, dir) in paths {
-            let mut components = path.components();
-            if let Some(first) = components.next() {
-                let is_folder = dir || components.next().is_some();
-                top.entry(PathBuf::from(first.as_os_str()))
-                    .and_modify(|previous| *previous |= is_folder)
-                    .or_insert(is_folder);
-            }
+        let mut layout = Self::direct(stem.to_owned());
+        if policy == OutputLayoutPolicy::Raw || naming == SingleRootNamePolicy::PreserveBoth {
+            return layout;
         }
-        let mut layout = Self {
-            prefix: stem.into(),
-            strip: None,
-            replacement: None,
+        let paths: Vec<_> = paths.collect();
+        let mut files = paths.iter().filter(|(_, dir)| !dir).map(|(p, _)| *p);
+        let Some(first) = files.next() else {
+            return layout;
         };
-        if top.len() != 1
-            || policy == OutputLayoutPolicy::Raw
-            || naming == SingleRootNamePolicy::PreserveBoth
-        {
-            return layout;
-        }
-        let (name, directory) = top.into_iter().next().unwrap();
-        if policy == OutputLayoutPolicy::Conservative && !directory {
-            return layout;
-        }
-        if naming == SingleRootNamePolicy::PreferArchiveName
-            || policy == OutputLayoutPolicy::Conservative
-        {
-            layout.strip = Some(name.clone());
-            if !directory {
-                layout.prefix.clear();
-                layout.replacement = Some(with_file_extension(stem, &name));
+        let mut common = first.parent().unwrap_or(Path::new(""));
+        let mut single = true;
+        for file in files {
+            single = false;
+            while !file.starts_with(common) {
+                common = common.parent().unwrap_or(Path::new(""));
             }
-        } else {
+        }
+        // Explicit parent directory records need not prevent collapsing a
+        // chain. An unrelated empty directory is still user content.
+        for (dir, is_dir) in paths {
+            if !is_dir || common.starts_with(dir) {
+                continue;
+            }
+            single = false;
+            while !dir.starts_with(common) {
+                common = common.parent().unwrap_or(Path::new(""));
+            }
+        }
+        if policy == OutputLayoutPolicy::Conservative {
+            if let Some(first) = common.iter().next() {
+                layout.strip = first.into();
+            }
+            return layout;
+        }
+        layout.strip = common.to_owned();
+        if single {
             layout.prefix.clear();
-            if directory {
-                layout.prefix = name;
-                layout.strip = Some(layout.prefix.clone());
+            if naming == SingleRootNamePolicy::PreferArchiveName {
+                layout.replacement = Some(with_file_extension(stem, first));
+            }
+        } else if naming != SingleRootNamePolicy::PreferArchiveName {
+            if let Some(inner) = common.file_name() {
+                let generic = matches!(
+                    inner.to_string_lossy().to_ascii_lowercase().as_str(),
+                    "data" | "files" | "untitled" | "archive" | "新建文件夹" | "文件" | "解压"
+                );
+                if !generic || naming == SingleRootNamePolicy::PreferInnerName {
+                    layout.prefix = PathBuf::from(inner);
+                }
             }
         }
         layout
     }
 
+    pub fn collapsed_parent(&self, path: &Path) -> bool {
+        self.strip != path && self.strip.starts_with(path)
+    }
+
     pub fn map(&self, path: &Path) -> PathBuf {
-        if let Some(remainder) = self.strip.as_ref().and_then(|s| path.strip_prefix(s).ok()) {
-            if let Some(name) = &self.replacement {
-                return self.prefix.join(name);
-            }
-            if remainder.as_os_str().is_empty() {
-                return self.prefix.clone();
-            }
-            return self.prefix.join(remainder);
+        if self.strip.starts_with(path) {
+            return self.prefix.clone();
         }
-        self.prefix.join(path)
+        if let Some(name) = &self.replacement {
+            return self.prefix.join(name);
+        }
+        self.prefix
+            .join(path.strip_prefix(&self.strip).unwrap_or(path))
     }
 }
 
 fn with_file_extension(stem: &Path, inner: &Path) -> PathBuf {
-    inner
-        .extension()
-        .map_or_else(|| stem.into(), |ext| stem.with_extension(ext))
+    let mut value = stem.as_os_str().to_owned();
+    if let Some(extension) = inner.extension() {
+        value.push(".");
+        value.push(extension);
+    }
+    value.into()
 }

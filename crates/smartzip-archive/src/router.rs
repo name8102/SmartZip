@@ -61,6 +61,11 @@ pub struct BackendRouter {
 }
 
 impl BackendRouter {
+    pub(crate) fn native_readers(&self) -> impl Iterator<Item = &SevenZipBackend> {
+        self.adapters
+            .iter()
+            .filter_map(|a| a.adapter.native_reader())
+    }
     /// Read one validated member through the configured 7-Zip adapter.
     pub async fn read_member(
         &self,

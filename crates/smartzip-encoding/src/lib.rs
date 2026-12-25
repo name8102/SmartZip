@@ -1,14 +1,14 @@
-//! Archive entry name encoding detection.
-//!
-//! Feeds raw bytes to `chardetng` and validates/cross-checks with the CJK
-//! encodings that SmartZip specifically targets.
-
+//! Lossless name decoding, mixed-source analysis and explicit repairs. The
+//! detector can operate on ordinary byte strings; no ZIP or filesystem types.
+mod repair;
+pub use repair::{
+    decode_name, encode_name, repair, repairs, supported, Choice, NameRules, NameTransform,
+};
+mod analysis;
+pub use analysis::{Analysis, Decision, NameInput};
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
-use encoding_rs::Encoding;
 use serde::{Deserialize, Serialize};
-use std::str;
 
-/// Built-in encodings that SmartZip will always test.
 pub const CJK_CANDIDATES: &[&str] = &[
     "UTF-8",
     "GB18030",
@@ -18,7 +18,19 @@ pub const CJK_CANDIDATES: &[&str] = &[
     "EUC-JP",
     "EUC-KR",
 ];
-
+pub const CANDIDATES: &[&str] = &[
+    "UTF-8",
+    "GB18030",
+    "GBK",
+    "Big5",
+    "Shift_JIS",
+    "EUC-JP",
+    "EUC-KR",
+    "windows-1252",
+    "CP437",
+    "windows-1251",
+    "latin1",
+];
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EncodingDetectionResult {
     pub selected: String,
@@ -49,163 +61,26 @@ impl ArchiveEncodingDetector {
     pub fn new() -> Self {
         Self::default()
     }
-
-    /// Detect the most likely text encoding for a byte slice, e.g. raw
-    /// archive entry names.
-    pub fn detect(&mut self, bytes: &[u8]) -> EncodingDetectionResult {
-        if bytes.is_empty() {
-            return empty_result();
-        }
-
-        // UTF-8 fast path
-        if let Ok(decoded) = str::from_utf8(bytes) {
-            let (cjk_ratio, _) = classify_text(decoded);
-            let confidence = if cjk_ratio > 0.5 { 0.95 } else { 0.85 };
-            return EncodingDetectionResult {
-                selected: "UTF-8".into(),
-                confidence,
-                candidates: vec![EncodingCandidate {
-                    name: "UTF-8".into(),
-                    confidence,
-                }],
-                decoded_sample: sample(decoded),
-            };
-        }
-
-        // Feed bytes to chardetng
-        self.detector.feed(bytes, false);
-        self.detector.feed(&[], true); // flush
+    fn guess(&mut self, bytes: &[u8]) -> &'static str {
+        self.detector.feed(bytes, true);
         let encoding = self.detector.guess(None, Utf8Detection::Allow);
-
-        let primary = primary_candidate(encoding, 0.7, bytes);
-        let alternatives = cross_check_candidates(bytes, &primary);
-        let best = primary.clone();
-
-        // Reset detector for next call
         self.detector = EncodingDetector::new(Iso2022JpDetection::Allow);
-
+        match encoding.name() {
+            "GBK" => "GB18030",
+            name => name,
+        }
+    }
+    pub fn detect(&mut self, bytes: &[u8]) -> EncodingDetectionResult {
+        let decision = analysis::decide(self, bytes);
+        let decoded = decode_name(bytes, decision.encoding).unwrap_or_default();
+        let alternatives = analysis::alternatives(bytes, decision);
         EncodingDetectionResult {
-            selected: best.name.clone(),
-            confidence: best.confidence,
-            candidates: {
-                let mut all = vec![EncodingCandidate {
-                    name: best.name.clone(),
-                    confidence: best.confidence,
-                }];
-                all.extend(alternatives);
-                all
-            },
-            decoded_sample: sample(&primary.decoded),
+            selected: decision.encoding.into(),
+            confidence: decision.confidence,
+            candidates: alternatives,
+            decoded_sample: sample(&decoded),
         }
     }
-}
-
-fn primary_candidate(encoding: &'static Encoding, confidence: f32, bytes: &[u8]) -> Candidate {
-    let (decoded, _) = encoding.decode_without_bom_handling(bytes);
-    let (cjk_ratio, replacement_ratio) = classify_text(&decoded);
-    let adjusted_confidence =
-        confidence * ((1.0 - replacement_ratio) + 0.3 * cjk_ratio).clamp(0.0, 1.0);
-    Candidate {
-        name: encoding.name().into(),
-        confidence: (adjusted_confidence * 100.0).round() / 100.0,
-        decoded: decoded.into_owned(),
-    }
-}
-
-fn cross_check_candidates(bytes: &[u8], primary: &Candidate) -> Vec<EncodingCandidate> {
-    let mut candidates = Vec::new();
-
-    for label in CJK_CANDIDATES {
-        if *label == primary.name {
-            continue;
-        }
-
-        let Some(encoding) = Encoding::for_label(label.as_bytes()) else {
-            continue;
-        };
-
-        let (decoded, _) = encoding.decode_without_bom_handling(bytes);
-        let (cjk_ratio, replacement_ratio) = classify_text(&decoded);
-
-        // Skip if all replacement chars
-        if replacement_ratio > 0.9 {
-            continue;
-        }
-
-        let confidence = ((1.0 - replacement_ratio) * 0.6 + cjk_ratio * 0.4).min(1.0);
-        candidates.push(EncodingCandidate {
-            name: label.to_string(),
-            confidence: (confidence * 100.0).round() / 100.0,
-        });
-    }
-
-    // Sort by confidence descending
-    candidates.sort_by(|a, b| b.confidence.partial_cmp(&a.confidence).unwrap());
-
-    candidates
-}
-
-#[derive(Debug, Clone)]
-struct Candidate {
-    name: String,
-    confidence: f32,
-    decoded: String,
-}
-
-fn classify_text(decoded: &str) -> (f32, f32) {
-    let total = decoded.chars().count().max(1) as f32;
-    let mut cjk = 0u32;
-    let mut replacement = 0u32;
-
-    for ch in decoded.chars() {
-        if ch == '\u{FFFD}' {
-            replacement += 1;
-        } else if is_cjk_or_kana(ch) {
-            cjk += 1;
-        }
-    }
-
-    (cjk as f32 / total, replacement as f32 / total)
-}
-
-fn is_cjk_or_kana(ch: char) -> bool {
-    matches!(
-        ch,
-        '\u{4E00}'..='\u{9FFF}'   // CJK Unified
-        | '\u{3400}'..='\u{4DBF}' // CJK Extension A
-        | '\u{20000}'..='\u{2A6DF}' // CJK Extension B
-        | '\u{F900}'..='\u{FAFF}' // CJK Compatibility
-        | '\u{3040}'..='\u{309F}' // Hiragana
-        | '\u{30A0}'..='\u{30FF}' // Katakana
-        | '\u{AC00}'..='\u{D7AF}' // Hangul
-        | '\u{1100}'..='\u{11FF}' // Hangul Jamo
-    )
-}
-
-fn empty_result() -> EncodingDetectionResult {
-    EncodingDetectionResult {
-        selected: "UTF-8".into(),
-        confidence: 1.0,
-        candidates: vec![EncodingCandidate {
-            name: "UTF-8".into(),
-            confidence: 1.0,
-        }],
-        decoded_sample: String::new(),
-    }
-}
-
-/// Decode raw bytes using the specified encoding name.
-/// Returns `None` if the encoding is unknown or the bytes can't be decoded.
-pub fn decode_name(raw: &[u8], encoding: &str) -> Option<String> {
-    if raw.is_empty() {
-        return Some(String::new());
-    }
-    let enc = Encoding::for_label(encoding.as_bytes())?;
-    let (decoded, had_replacements) = enc.decode_without_bom_handling(raw);
-    if had_replacements {
-        return None;
-    }
-    Some(decoded.into_owned())
 }
 
 fn sample(text: &str) -> String {

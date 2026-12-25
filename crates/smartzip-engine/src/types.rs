@@ -67,6 +67,8 @@ pub struct ListArchiveResult {
     pub entries: Vec<smartzip_archive::ArchiveEntry>,
     pub encrypted: Option<bool>,
     pub encoding: String,
+    #[serde(default)]
+    pub encoding_mode: EncodingMode,
     pub password_id: Option<i64>,
     pub used_password: bool,
     pub embedded_offset: Option<u64>,
@@ -85,14 +87,27 @@ pub(crate) struct PreparedArchive {
     pub(crate) zip_encoding_assessment: Option<EncodingConfirmationContext>,
 }
 
-#[derive(Debug, Clone)]
+/// The open reader owns any session-only credential. This result never goes
+/// through the serializable CLI/list result or task persistence.
+#[derive(Debug)]
+pub struct OpenedArchive {
+    pub path: PathBuf,
+    pub encoding: String,
+    pub catalog: smartzip_archive::session::OpenCatalog,
+}
+
 pub(crate) struct ArchiveAccessOutcome {
+    pub(crate) header_password: Option<String>,
     pub(crate) encoding_mode: EncodingMode,
     pub(crate) listing: ArchiveListing,
     pub(crate) header_password_id: Option<i64>,
 }
 
 pub struct SmartZipEngine {
+    pub(crate) keep_incomplete: bool,
+    pub(crate) nested_cleanup: Option<smartzip_config::Cleanup>,
+    pub(crate) plan_options: crate::planning::PlanOptions,
+    pub(crate) explicit_volumes: Option<Arc<crate::volumes::ExplicitVolumes>>,
     pub(crate) member_selection: Vec<u32>,
     pub(crate) report_manifest: bool,
     pub(crate) task_manager: Option<Arc<crate::task_manager::TaskManager>>,
@@ -231,6 +246,9 @@ impl ArchiveResult {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MemberFailure {
     pub path: PathBuf,
+    /// Isolated bytes, never a successful output or an incremental candidate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub incomplete_path: Option<PathBuf>,
     pub reason: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub index: Option<u32>,
@@ -243,6 +261,7 @@ impl MemberFailure {
     pub(crate) fn new(path: &Path, reason: &str) -> Self {
         Self {
             path: path.into(),
+            incomplete_path: None,
             reason: reason.into(),
             index: None,
             native_code: None,
@@ -279,6 +298,9 @@ pub struct NameMapping {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DuplicateArchive {
     pub path: PathBuf,
+    /// None is local. A remote output is a display label, never a file locator.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_device: Option<String>,
     pub last_success_at: String,
     pub output: Option<PathBuf>,
     pub basis: String,

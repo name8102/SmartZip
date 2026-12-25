@@ -2,12 +2,11 @@
 use super::{has_volume_ordinal, io_at, password_error, Lane};
 use crate::{
     budget::{ExtractionLimits, TaskBudget, Usage},
-    layout::Layout,
     member_output::{self, Names, PlannedMember},
     storage_admission::{archive_paths, IoPlan},
     task_manager::OutputLock,
     types::{ArchiveResult, MemberFailure, MemberResult, NameMapping},
-    ExtractWorkflowRequest, ExtractionCandidate, OutputCollisionStrategy,
+    ExtractionCandidate, OutputCollisionStrategy,
 };
 use smartzip_archive::{ArchiveListing, EntryKind, ExtractArchiveRequest};
 use smartzip_config as config;
@@ -22,7 +21,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-type Members = BTreeMap<u32, (PlannedMember, bool)>;
+use smartzip_archive::write::Version;
+type Members = BTreeMap<u32, (PlannedMember, Option<Version>)>;
 
 fn candidate_paths<'a>(
     context: &'a TaskExecutionContext,
@@ -176,6 +176,7 @@ impl Lane<'_, '_> {
         let mut tried = HashSet::new();
         let mut verified = BTreeSet::new();
         let mut member_codes = BTreeMap::new();
+        let mut incomplete = HashMap::new();
         let mut latest_error = None;
         let mut successful_passwords = Vec::new();
         let mut retry = false;
@@ -206,7 +207,7 @@ impl Lane<'_, '_> {
                 .filter(|(i, _)| !verified.contains(*i))
                 .map(|(_, (m, _))| m.entry.native.as_ref().unwrap().reference.clone())
                 .collect();
-            let temp = tempfile::Builder::new()
+            let temp = smartzip_archive::safety::private_directory()
                 .prefix(".smartzip-")
                 .tempdir_in(&base)
                 .map_err(|e| io_at(&base, e))?;
@@ -282,6 +283,53 @@ impl Lane<'_, '_> {
                             detail: "backend does not report member results".into(),
                         });
                     };
+                    let mut usage = publisher.usage(&outcome.verified);
+                    if self.batch.engine.keep_incomplete
+                        && !self.control.token.is_cancelled()
+                        && !outcome.retry_password
+                        && outcome
+                            .error
+                            .as_ref()
+                            .is_none_or(|e| e.stream_errors.is_empty())
+                    {
+                        let failed_writes = publisher.failed_writes();
+                        let damaged = outcome
+                            .failures
+                            .iter()
+                            .filter_map(|(&i, &code)| matches!(code, 2 | 3 | 5).then_some(i));
+                        for index in damaged.chain(failed_writes) {
+                            let Some((member, _)) = members.get(&index) else {
+                                continue;
+                            };
+                            if incomplete.contains_key(&index)
+                                || !member.entry.native.as_ref().is_some_and(|n| {
+                                    n.kind == EntryKind::File && n.encrypted == Some(false)
+                                })
+                            {
+                                continue;
+                            }
+                            let previous = incomplete
+                                .values()
+                                .next()
+                                .and_then(|p: &PathBuf| p.parent());
+                            match publisher.keep_partial(
+                                temp.path(),
+                                index,
+                                &member.target,
+                                previous,
+                            ) {
+                                Ok(Some((path, size))) => {
+                                    usage.files = usage.files.saturating_add(1);
+                                    usage.bytes = usage.bytes.saturating_add(size);
+                                    incomplete.insert(index, path);
+                                }
+                                Ok(None) => {}
+                                Err(error) => self.warn(format!(
+                                    "could not retain incomplete member {index}: {error}"
+                                )),
+                            }
+                        }
+                    }
                     retry = outcome.retry_password;
                     latest_error = outcome.error.as_ref().map(|e| e.detail.clone());
                     report.error_category = outcome.error.as_ref().map(|e| e.category.clone());
@@ -319,7 +367,7 @@ impl Lane<'_, '_> {
                         }
                     }
                     let mut reservation = reservation;
-                    reservation.commit(publisher.usage(&outcome.verified));
+                    reservation.commit(usage);
                     if !retry {
                         break;
                     }
@@ -346,6 +394,14 @@ impl Lane<'_, '_> {
                     let target = base.join(&member.target);
                     if recursive && (signature_hits.contains(index) || has_volume_ordinal(&target))
                     {
+                        if let Ok(snapshot) =
+                            crate::source_cleanup::SourceSnapshot::capture(&target)
+                        {
+                            self.batch
+                                .delivered
+                                .borrow_mut()
+                                .insert(target.clone(), snapshot);
+                        }
                         outputs.push(target.clone());
                     }
                     record_member(&mut report, &member.entry, Some(&target), "written");
@@ -416,6 +472,9 @@ impl Lane<'_, '_> {
                 status: failure.category.clone(),
             }));
         }
+        for failure in &mut failures {
+            failure.incomplete_path = failure.index.and_then(|index| incomplete.remove(&index));
+        }
         report.member_failures = failures;
         report.output = Some(output_path.clone());
         for password in successful_passwords {
@@ -454,30 +513,21 @@ impl Lane<'_, '_> {
         listing: &ArchiveListing,
         source_paths: &[PathBuf],
     ) -> Result<Targets> {
+        use crate::planning::{PlanAction, Planner};
         let mut report = ArchiveResult::new(candidate.clone(), "failed");
-        report.selected = !self.batch.engine.member_selection.is_empty();
+        let options = self.batch.engine.options_for(self.batch.request, candidate);
+        report.selected = options.filters_content();
         if self.batch.engine.report_manifest {
             report.manifest = Some(Vec::new());
         }
-        let (plan, mut failures) = plan_members(
-            listing,
-            candidate,
-            self.batch.request,
-            &self.batch.base,
-            &self.batch.engine.member_selection,
-        );
-        for index in &self.batch.engine.member_selection {
-            if !listing.entries.iter().any(|e| {
-                e.native
-                    .as_ref()
-                    .is_some_and(|n| n.reference.index == *index)
-            }) {
-                return Err(SmartZipError::BackendProtocolError {
-                    backend: "member selection".into(),
-                    detail: format!("no catalog member with index {index}"),
-                });
+        report.incremental_basis = Some(
+            match options.incremental.unwrap_or_default() {
+                config::Incremental::Off => "off",
+                config::Incremental::Size => "path_and_size",
+                config::Incremental::Crc => "path_size_and_crc32",
             }
-        }
+            .into(),
+        );
         let base = if candidate.depth == 0 {
             self.batch.base.clone()
         } else {
@@ -485,282 +535,180 @@ impl Lane<'_, '_> {
                 .path
                 .parent()
                 .unwrap_or(&self.batch.base)
-                .to_path_buf()
+                .to_owned()
         };
-        let mut names = Names::new(&base);
-        let (mut layout, entries) = plan;
-        let conflict = self.config().map_or(config::Conflict::Rename, |c| {
-            c.extraction.output.on_conflict
-        });
-        let independent = self
-            .config()
-            .is_some_and(|c| c.extraction.output.independent);
-        if independent && layout.prefix.as_os_str().is_empty() {
-            layout = Layout::new(
-                entries.iter().map(|(p, e)| (p.as_path(), e.is_dir)),
-                &candidate.relative_path,
-                crate::layout::OutputLayoutPolicy::Raw,
-                crate::layout::SingleRootNamePolicy::Auto,
-            );
+        let placement = self
+            .batch
+            .placements
+            .borrow()
+            .get(&candidate.path)
+            .copied()
+            .unwrap_or_default();
+        let planner = Planner::new(
+            listing,
+            &candidate.path,
+            &candidate.relative_path,
+            &base,
+            options,
+            placement,
+        )?;
+        let turns = self.batch.turns.as_ref().filter(|_| candidate.depth == 0);
+        if let Some(turns) = turns {
+            turns.wait(self.order, &self.control).await?;
         }
-        let natural_prefix = names.directory(&layout.prefix);
-        let lock_path = if independent || natural_prefix.as_os_str().is_empty() {
-            base.clone()
-        } else {
-            base.join(&natural_prefix)
-        };
-        let _target = OutputLock::acquire(names.lock_key(&lock_path), &self.control).await?;
-        let output_prefix = if natural_prefix.as_os_str().is_empty() {
-            natural_prefix.clone()
-        } else {
-            choose_directory(&names, &base, &natural_prefix, independent)?
-        };
-        let output_path = base.join(&output_prefix);
-        let _alternate_target = if !independent && output_prefix != natural_prefix {
-            Some(OutputLock::acquire(names.lock_key(&output_path), &self.control).await?)
-        } else {
-            None
-        };
-        let new_prefix = !output_prefix.as_os_str().is_empty()
-            && member_output::inspect(&output_path)
-                .map_err(|e| io_at(&output_path, e))?
-                .is_none();
-        let mapped = |p: &Path| {
-            let path = layout.map(p);
-            if layout.prefix.as_os_str().is_empty() {
-                path
-            } else {
-                output_prefix.join(path.strip_prefix(&layout.prefix).unwrap_or(&path))
-            }
-        };
-        let mut directories = BTreeMap::<PathBuf, usize>::new();
-        let mut members = BTreeMap::new();
-        let mut outputs = Vec::new();
-        let mut metadata_targets = MetadataTargets::default();
-        let has_links = entries.iter().any(|(_, e)| {
-            e.native
-                .as_ref()
-                .is_some_and(|n| matches!(n.kind, EntryKind::HardLink | EntryKind::SymbolicLink))
-        });
-        for (p, entry) in &entries {
-            let path = mapped(p);
-            if entry.is_dir {
-                directories.entry(path).or_default();
-            } else if let Some(parent) = path.parent() {
-                *directories.entry(parent.into()).or_default() += 1;
-            }
-        }
-        let mut checked_parents = HashMap::new();
-        let nfs_inventory =
-            !new_prefix && matches!(self.storage(&base).fs_type(), Some("nfs" | "nfs4"));
-        let mut inventory = member_output::DirectoryInventory::default();
-        for (path, children) in directories {
-            let result = if new_prefix || conflict == config::Conflict::Skip {
-                let target = names.directory(&path);
-                if new_prefix {
-                    Ok(true)
-                } else {
-                    parents_safe(&base, &target)
-                }
-            } else {
-                names
-                    .directory_on_disk(&base, &path)
-                    .map(|()| true)
-                    .map_err(|error| io_at(&base.join(&path), error))
-            };
-            if nfs_inventory && children >= 32 && matches!(result, Ok(true)) {
-                inventory.prefetch(&base.join(names.directory(&path)), children);
-            }
-            checked_parents.insert(path, result);
-        }
+        let key = planner.lock_path();
+        let lock = OutputLock::acquire(key.clone(), &self.control).await?;
         let protected: HashSet<_> = self
             .batch
             .protected
             .iter()
-            .map(|path| names.lock_key(path))
-            .chain(source_paths.iter().map(|path| {
-                let absolute = path.canonicalize().unwrap_or_else(|_| path.clone());
-                names.lock_key(&absolute)
-            }))
+            .cloned()
+            .chain(
+                source_paths
+                    .iter()
+                    .map(|p| p.canonicalize().unwrap_or_else(|_| p.clone())),
+            )
             .collect();
-        let mut pending_conflicts = false;
-        let incremental = self.config().map_or(config::Incremental::Size, |c| {
-            c.extraction.output.incremental
-        });
-        report.incremental_basis = Some(
-            match incremental {
-                config::Incremental::Off => "off",
-                config::Incremental::Size => "path_and_size",
-                config::Incremental::Crc => "path_size_and_crc32",
-            }
-            .into(),
-        );
-        for (path, entry) in entries {
-            let relative = mapped(&path);
-            if entry.is_dir {
-                let target = names.directory(&relative);
-                match checked_parents.get(&relative) {
-                    Some(Err(error)) => failures.push(MemberFailure::from_error(&entry, error)),
-                    Some(Ok(false)) => failures.push(MemberFailure::for_entry(
-                        &entry,
-                        "unsafe_path",
-                        "directory target crosses a link or a regular file",
-                    )),
-                    _ => {
-                        if has_links {
-                            metadata_targets.destination(path, &target, EntryKind::Directory, None);
+        let prefetch = matches!(self.storage(&base).fs_type(), Some("nfs" | "nfs4"));
+        let calculate = |answers: &BTreeMap<u32, config::Conflict>| {
+            planner.calculate(&self.batch.reserved.borrow(), &protected, answers, prefetch)
+        };
+        let mut answers = BTreeMap::new();
+        let mut approved = BTreeMap::new();
+        let mut plan = calculate(&answers)?;
+        if let Some(prompt) = self.batch.interaction.output {
+            for row in plan.paths.iter().filter(|r| r.action == PlanAction::Ask) {
+                let Some(path) = &row.target else {
+                    continue;
+                };
+                self.stage("waiting_user", "output collision");
+                let strategy = tokio::select! {
+                    _=self.control.token.cancelled()=>return Err(SmartZipError::Cancelled),
+                    answer=prompt.prompt(candidate.path.clone(),path.clone())=>answer,
+                };
+                answers.insert(
+                    row.index,
+                    match strategy {
+                        OutputCollisionStrategy::Skip => config::Conflict::Skip,
+                        OutputCollisionStrategy::Rename => config::Conflict::Rename,
+                        OutputCollisionStrategy::Overwrite => {
+                            if let Some(version) = plan.overwrite_versions.get(&row.index) {
+                                approved.insert(row.index, (path.clone(), version.clone()));
+                            }
+                            config::Conflict::Overwrite
                         }
-                        metadata_targets
-                            .directories
-                            .push(PlannedMember { target, entry });
-                    }
-                }
-                continue;
+                    },
+                );
             }
-            let Some(native) = entry.native.as_ref() else {
-                failures.push(MemberFailure::for_entry(
-                    &entry,
-                    "backend_protocol",
-                    "backend did not supply a stable member index",
-                ));
-                continue;
-            };
-            let index = native.reference.index;
-            let kind = native.kind;
-            let mut target = names.file(&relative);
-            let absolute = base.join(&target);
-            match checked_parents.get(relative.parent().unwrap_or(Path::new(""))) {
-                Some(Ok(false)) => {
+            if !answers.is_empty() {
+                plan = calculate(&answers)?;
+            }
+        }
+        let actual_key = Names::new(&base).lock_key(&plan.output);
+        // A base lock already excludes every descendant, including independent output directories.
+        let other = if !actual_key.starts_with(&key) {
+            let lock = OutputLock::acquire(actual_key, &self.control).await?;
+            plan = calculate(&answers)?;
+            Some(lock)
+        } else {
+            None
+        };
+        // A decision is valid for the displayed path and file version only.
+        // Earlier answers may also have shifted later suffix allocations.
+        for row in &mut plan.paths {
+            if row.action == PlanAction::Overwrite
+                && answers.contains_key(&row.index)
+                && !approved.get(&row.index).is_some_and(|(path, version)| {
+                    Some(path) == row.target.as_ref()
+                        && Some(version) == plan.overwrite_versions.get(&row.index)
+                })
+            {
+                row.action = PlanAction::Ask;
+                row.reason = Some("overwrite target changed during prompt".into());
+            }
+        }
+        self.batch.reserved.borrow_mut().record(&plan);
+        if let Some(turns) = turns {
+            turns.finish(self.order);
+        }
+        let output_path = plan.output.clone();
+        let output_prefix = output_path.strip_prefix(&base).unwrap().to_owned();
+        let mut outputs = Vec::new();
+        let mut failures = Vec::new();
+        let mut pending_conflicts = false;
+        let mut members = BTreeMap::new();
+        let mut metadata_targets = MetadataTargets::default();
+        let has_links = listing.entries.iter().any(|e| {
+            e.native
+                .as_ref()
+                .is_some_and(|n| matches!(n.kind, EntryKind::HardLink | EntryKind::SymbolicLink))
+        });
+        for (entry, row) in listing.entries.iter().zip(plan.paths) {
+            match row.action {
+                PlanAction::Skip if row.target.is_none() => {
+                    record_member(&mut report, entry, None, "filtered");
+                    continue;
+                }
+                PlanAction::Ask | PlanAction::Skip => {
+                    pending_conflicts |= row.action == PlanAction::Ask;
                     failures.push(MemberFailure::for_entry(
-                        &entry,
-                        "unsafe_path",
-                        "target parent is not a real directory",
+                        entry,
+                        "output_conflict",
+                        row.reason.as_deref().unwrap_or("existing target skipped"),
                     ));
                     continue;
                 }
-                Some(Err(error)) => {
-                    failures.push(MemberFailure::from_error(&entry, error));
+                PlanAction::Reject => {
+                    failures.push(MemberFailure::for_entry(
+                        entry,
+                        "unsafe_path",
+                        row.reason.as_deref().unwrap_or("unsafe target"),
+                    ));
                     continue;
                 }
                 _ => {}
             }
-            let metadata = if new_prefix {
-                None
-            } else {
-                match inventory.inspect(&absolute) {
-                    Ok(metadata) => metadata,
-                    Err(error) => {
-                        failures.push(MemberFailure::from_error(&entry, &io_at(&absolute, error)));
-                        continue;
-                    }
-                }
-            };
-            let protected = protected.contains(&names.lock_key(&absolute));
-            if !protected
-                && kind == EntryKind::File
-                && incremental != config::Incremental::Off
-                && metadata.as_ref().is_some_and(|metadata| {
-                    member_output::already_present(
-                        &absolute,
-                        metadata,
-                        &entry,
-                        incremental == config::Incremental::Crc,
-                    )
-                    .unwrap_or(false)
-                })
-            {
+            let absolute = row.target.expect("a planned output has a destination");
+            let target = absolute.strip_prefix(&base).unwrap().to_owned();
+            let path = member_output::usable(entry).expect("validated catalog member");
+            let native = entry.native.as_ref().unwrap();
+            let kind = native.kind;
+            let index = row.index;
+            if row.action == PlanAction::Reuse {
                 report.incremental += 1;
-                record_member(&mut report, &entry, Some(&absolute), "incremental");
+                record_member(&mut report, entry, Some(&absolute), "incremental");
                 add_mapping(&mut report, &entry.path, &target, &output_prefix);
                 if has_links {
                     metadata_targets.destination(path, &target, kind, None);
                 }
+
                 outputs.push(absolute);
                 continue;
             }
-            let mut overwrite = false;
-            if protected || metadata.is_some() {
-                let strategy = if protected {
-                    OutputCollisionStrategy::Rename
-                } else {
-                    match conflict {
-                        config::Conflict::Rename => OutputCollisionStrategy::Rename,
-                        config::Conflict::Skip => OutputCollisionStrategy::Skip,
-                        config::Conflict::Overwrite => OutputCollisionStrategy::Overwrite,
-                        config::Conflict::Ask => {
-                            if let Some(prompt) = self.batch.interaction.output {
-                                self.stage("waiting_user", "output collision");
-                                tokio::select! {
-                                    _ = self.control.token.cancelled() => return Err(SmartZipError::Cancelled),
-                                    action = prompt.prompt(candidate.path.clone(), absolute.clone()) => action,
-                                }
-                            } else {
-                                pending_conflicts = true;
-                                OutputCollisionStrategy::Skip
-                            }
-                        }
-                    }
-                };
-                match strategy {
-                    OutputCollisionStrategy::Skip => {
-                        failures.push(MemberFailure::for_entry(
-                            &entry,
-                            "output_conflict",
-                            "existing target skipped",
-                        ));
-                        continue;
-                    }
-                    OutputCollisionStrategy::Overwrite => {
-                        if kind == EntryKind::File && metadata.as_ref().is_some_and(|m| m.is_file())
-                        {
-                            overwrite = true;
-                        } else {
-                            target = choose_file(
-                                &mut names,
-                                &base,
-                                &target,
-                                &entry,
-                                config::Incremental::Off,
-                            )?
-                            .0;
-                        }
-                    }
-                    OutputCollisionStrategy::Rename => {
-                        let (alternate, hit) = choose_file(
-                            &mut names,
-                            &base,
-                            &target,
-                            &entry,
-                            if kind == EntryKind::File {
-                                incremental
-                            } else {
-                                config::Incremental::Off
-                            },
-                        )?;
-                        target = alternate;
-                        if hit {
-                            report.incremental += 1;
-                            record_member(
-                                &mut report,
-                                &entry,
-                                Some(&base.join(&target)),
-                                "incremental",
-                            );
-                            add_mapping(&mut report, &entry.path, &target, &output_prefix);
-                            if has_links {
-                                metadata_targets.destination(path, &target, kind, None);
-                            }
-                            outputs.push(base.join(&target));
-                            continue;
-                        }
-                    }
+            if entry.is_dir {
+                if has_links {
+                    metadata_targets.destination(path, &target, EntryKind::Directory, None);
                 }
+                metadata_targets.directories.push(PlannedMember {
+                    target,
+                    entry: entry.clone(),
+                });
+                continue;
             }
             if kind == EntryKind::File {
                 if has_links {
                     metadata_targets.destination(path, &target, kind, Some(index));
                 }
-                members.insert(index, (PlannedMember { target, entry }, overwrite));
+                members.insert(
+                    index,
+                    (
+                        PlannedMember {
+                            target,
+                            entry: entry.clone(),
+                        },
+                        plan.overwrite_versions.remove(&index),
+                    ),
+                );
             } else {
                 if kind == EntryKind::SymbolicLink && native.link_target.is_none() {
                     if entry
@@ -768,7 +716,7 @@ impl Lane<'_, '_> {
                         .is_some_and(|n| n >= LINK_TARGET_LIMIT as u64)
                     {
                         failures.push(MemberFailure::for_entry(
-                            &entry,
+                            entry,
                             "name_too_long",
                             "symbolic link target exceeds the filesystem path limit",
                         ));
@@ -781,18 +729,21 @@ impl Lane<'_, '_> {
                                 target: target.clone(),
                                 entry: entry.clone(),
                             },
-                            false,
+                            None,
                         ),
                     );
                 }
-                metadata_targets
-                    .links
-                    .push((path, PlannedMember { target, entry }));
+                metadata_targets.links.push((
+                    path,
+                    PlannedMember {
+                        target,
+                        entry: entry.clone(),
+                    },
+                ));
             }
         }
-
         Ok(Targets {
-            _locks: (_target, _alternate_target),
+            _locks: (lock, other),
             base,
             output_prefix,
             output_path,
@@ -818,7 +769,7 @@ pub(super) struct Publisher {
 
 struct PublishTarget {
     path: PathBuf,
-    overwrite: bool,
+    overwrite: Option<Version>,
     size: u64,
     mode: Option<u32>,
     modified: Option<u64>,
@@ -838,7 +789,7 @@ struct Directories {
 impl Publisher {
     fn new(
         base: PathBuf,
-        members: &BTreeMap<u32, (PlannedMember, bool)>,
+        members: &Members,
         budget: Arc<TaskBudget>,
         limits: ExtractionLimits,
     ) -> Self {
@@ -852,7 +803,7 @@ impl Publisher {
                         *index,
                         PublishTarget {
                             path: m.target.clone(),
-                            overwrite: *overwrite,
+                            overwrite: overwrite.clone(),
                             size: m.entry.uncompressed_size.unwrap_or(0),
                             mode: m.entry.native.as_ref().unwrap().unix_mode,
                             modified: m.entry.native.as_ref().unwrap().modified,
@@ -925,7 +876,7 @@ impl Publisher {
                     &self.base,
                     &target.path,
                     staged,
-                    target.overwrite,
+                    target.overwrite.as_ref(),
                     &self.rename,
                     |parent| self.directory(parent),
                 )
@@ -963,6 +914,73 @@ impl Publisher {
             cache.checked.insert(dir.into());
         }
         Ok(())
+    }
+
+    fn failed_writes(&self) -> Vec<u32> {
+        self.state
+            .lock()
+            .unwrap()
+            .results
+            .iter()
+            .filter_map(|(&index, result)| result.is_err().then_some(index))
+            .collect()
+    }
+
+    fn keep_partial(
+        &self,
+        stage: &Path,
+        index: u32,
+        name: &Path,
+        previous: Option<&Path>,
+    ) -> io::Result<Option<(PathBuf, u64)>> {
+        let staged = stage.join(index.to_string());
+        let Some(meta) = member_output::inspect(&staged)? else {
+            return Ok(None);
+        };
+        if !meta.is_file() || meta.len() == 0 {
+            return Ok(None);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            if meta.nlink() != 1 {
+                return Ok(None);
+            }
+            fs::set_permissions(&staged, fs::Permissions::from_mode(0o600))?;
+        }
+        let mut fresh = None;
+        let dir = if let Some(path) = previous {
+            if !fs::symlink_metadata(path)?.is_dir() {
+                return Err(io::Error::other("incomplete directory changed"));
+            }
+            path
+        } else {
+            self.budget.create_link(&self.limits, &self.base, || {
+                fresh = Some(
+                    smartzip_archive::safety::private_directory()
+                        .prefix("SmartZip-Incomplete-")
+                        .tempdir_in(&self.base)?,
+                );
+                Ok(())
+            })?;
+            fresh.as_ref().unwrap().path()
+        };
+        let leaf = name
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("member")
+            .replace(
+                |c: char| {
+                    c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+                },
+                "_",
+            );
+        let output = dir.join(Names::new(dir).name(&format!("{index}-{leaf}.partial"), ""));
+        self.rename.commit(&staged, &output)?;
+        if let Some(directory) = fresh {
+            let _ = directory.keep();
+        }
+        Ok(Some((output, meta.len())))
     }
 
     fn has_output(&self) -> bool {
@@ -1209,93 +1227,28 @@ fn record_member(
     }
 }
 
-fn plan_members(
-    listing: &ArchiveListing,
-    candidate: &ExtractionCandidate,
-    request: &ExtractWorkflowRequest,
+fn publish(
     base: &Path,
-    selection: &[u32],
-) -> (
-    (Layout, Vec<(PathBuf, smartzip_archive::ArchiveEntry)>),
-    Vec<MemberFailure>,
-) {
-    let mut members = Vec::with_capacity(listing.entries.len());
-    let mut failures = Vec::new();
-    for entry in &listing.entries {
-        // TAR writers commonly provide the harmless current-directory entry.
-        if entry.is_dir && entry.path.components().eq([std::path::Component::CurDir]) {
-            continue;
-        }
-        if let Some(path) = member_output::usable(entry) {
-            members.push((path, entry.clone()));
-        } else if selection.is_empty()
-            || entry
-                .native
-                .as_ref()
-                .is_some_and(|n| selection.binary_search(&n.reference.index).is_ok())
-        {
-            failures.push(MemberFailure::new(
-                &entry.path,
-                "unsafe archive path or special member",
+    relative: &Path,
+    staged: &Path,
+    overwrite: Option<&Version>,
+    rename: &member_output::NoReplace,
+    create: impl FnOnce(&Path) -> io::Result<()>,
+) -> io::Result<()> {
+    let parent = relative.parent().unwrap_or(Path::new(""));
+    create(parent)?;
+    let target = base.join(relative);
+    if let Some(version) = overwrite {
+        if &Version::read(&target)? != version {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "overwrite target changed",
             ));
         }
+        fs::rename(staged, target)
+    } else {
+        rename.commit(staged, &target)
     }
-    let stem = Names::new(base).name(&candidate.relative_path.to_string_lossy(), "");
-    let layout = Layout::new(
-        members.iter().map(|(p, e)| (p.as_path(), e.is_dir)),
-        Path::new(&stem),
-        request.layout_policy,
-        request.single_root_name_policy,
-    );
-    if !selection.is_empty() {
-        members.retain(|(_, e)| {
-            e.native
-                .as_ref()
-                .is_some_and(|n| selection.binary_search(&n.reference.index).is_ok())
-        });
-    }
-    ((layout, members), failures)
-}
-
-fn choose_directory(names: &Names, base: &Path, path: &Path, independent: bool) -> Result<PathBuf> {
-    let mut candidate = path.to_path_buf();
-    for n in 2.. {
-        let absolute = base.join(&candidate);
-        match member_output::inspect(&absolute).map_err(|e| io_at(&absolute, e))? {
-            None => return Ok(candidate),
-            Some(m) if !independent && m.is_dir() => return Ok(candidate),
-            Some(_) => candidate = names.alternate(path, n),
-        }
-    }
-    unreachable!()
-}
-
-fn choose_file(
-    names: &mut Names,
-    base: &Path,
-    path: &Path,
-    entry: &smartzip_archive::ArchiveEntry,
-    incremental: config::Incremental,
-) -> Result<(PathBuf, bool)> {
-    for n in 2.. {
-        let candidate = names.alternate(path, n);
-        let absolute = base.join(&candidate);
-        let metadata = member_output::inspect(&absolute).map_err(|e| io_at(&absolute, e))?;
-        let incremental_hit = incremental != config::Incremental::Off
-            && metadata.as_ref().is_some_and(|metadata| {
-                member_output::already_present(
-                    &absolute,
-                    metadata,
-                    entry,
-                    incremental == config::Incremental::Crc,
-                )
-                .unwrap_or(false)
-            });
-        if (metadata.is_none() || incremental_hit) && names.claim(&candidate) {
-            return Ok((candidate, incremental_hit));
-        }
-    }
-    unreachable!()
 }
 
 fn parents_safe(base: &Path, relative: &Path) -> Result<bool> {
@@ -1309,22 +1262,4 @@ fn parents_safe(base: &Path, relative: &Path) -> Result<bool> {
         }
     }
     Ok(true)
-}
-
-fn publish(
-    base: &Path,
-    relative: &Path,
-    staged: &Path,
-    overwrite: bool,
-    rename: &member_output::NoReplace,
-    create: impl FnOnce(&Path) -> io::Result<()>,
-) -> io::Result<()> {
-    let parent = relative.parent().unwrap_or(Path::new(""));
-    create(parent)?;
-    let target = base.join(relative);
-    if overwrite && member_output::inspect(&target)?.is_some_and(|m| m.is_file()) {
-        fs::rename(staged, target)
-    } else {
-        rename.commit(staged, &target)
-    }
 }

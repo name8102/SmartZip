@@ -1,7 +1,7 @@
 use rusqlite::{Connection, TransactionBehavior};
 
 /// The only supported database schema version.
-pub const LATEST_VERSION: u32 = 11;
+pub const LATEST_VERSION: u32 = 13;
 
 const SCHEMA: &str = r#"
 CREATE TABLE passwords (
@@ -99,15 +99,46 @@ pub fn initialize(conn: &mut Connection) -> crate::Result<()> {
             return Err(crate::DbError::UnsupportedSchema(version));
         }
         tx.execute_batch(SCHEMA)?;
-        tx.pragma_update(None, "user_version", LATEST_VERSION)?;
     } else if version == 9 {
         migrate_v9(&tx)?;
-        tx.pragma_update(None, "user_version", LATEST_VERSION)?;
     } else if version == 10 {
         tx.execute_batch(include_str!("migrate_v10.sql"))?;
-        tx.pragma_update(None, "user_version", LATEST_VERSION)?;
-    } else if version != LATEST_VERSION {
+    } else if !(11..=LATEST_VERSION).contains(&version) {
         return Err(crate::DbError::UnsupportedSchema(version));
+    }
+    if version < 12 {
+        let linked = crate::bridge::configured(&tx)?;
+        tx.execute_batch(include_str!("history.sql"))?;
+        tx.execute(
+            if linked {
+                "INSERT INTO history_device SELECT 1,node FROM sz_state"
+            } else {
+                "INSERT INTO history_device VALUES(1,lower(hex(randomblob(16))))"
+            },
+            [],
+        )?;
+        tx.execute_batch(
+            "INSERT INTO operation_history(local_task,device,kind,status,input_path,output_path,sample_hash,file_size,finished_at)
+             SELECT task,device,kind,status,input_path,output_path,sample_hash,file_size,finished_at FROM history_projection;
+             INSERT INTO archive_memory(sample_hash,file_size,device,output_path,finished_at)
+             SELECT sample_hash,size,node,output_path,strftime('%Y-%m-%dT%H:%M:%SZ',last_success_at)
+             FROM known_archives CROSS JOIN history_device
+             WHERE strftime('%Y-%m-%dT%H:%M:%SZ',last_success_at) IS NOT NULL;"
+        )?;
+        if linked {
+            tx.execute_batch(include_str!("bridge_history.sql"))?;
+        }
+    }
+    if version < 13 {
+        // Local restart intent survives adoption of the task by the engine.
+        // Neither a live task nor a retry request participates in sync.
+        tx.execute_batch(
+            "CREATE TABLE desktop_requests(
+                task TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+                profile TEXT NOT NULL, request_json TEXT NOT NULL, position INTEGER NOT NULL
+            );",
+        )?;
+        tx.pragma_update(None, "user_version", LATEST_VERSION)?;
     }
     tx.commit()?;
     Ok(())
@@ -196,7 +227,7 @@ mod tests {
 
     #[test]
     fn rejects_old_and_unknown_databases_without_modification() {
-        for version in [0, 5, 7, 8, 12] {
+        for version in [0, 5, 7, 8, LATEST_VERSION + 1] {
             let mut conn = Connection::open_in_memory().unwrap();
             conn.execute_batch(
                 "CREATE TABLE keep_data(value TEXT); INSERT INTO keep_data VALUES ('preserved');",

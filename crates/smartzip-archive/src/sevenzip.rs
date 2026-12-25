@@ -83,6 +83,8 @@ pub struct SevenZipBackend {
     library: PathBuf,
     info: std::result::Result<RuntimeInfo, String>,
     idle: Arc<Mutex<Vec<NativeWorker>>>,
+    pub(crate) counters: Arc<crate::session::Counters>,
+    pub(crate) quarantine: std::collections::HashSet<u32>,
 }
 impl SevenZipBackend {
     pub fn new(path: PathBuf) -> Self {
@@ -95,6 +97,8 @@ impl SevenZipBackend {
             library,
             info,
             idle: Arc::default(),
+            counters: Arc::default(),
+            quarantine: Default::default(),
         }
     }
     pub fn with_id(mut self, id: impl Into<String>) -> Self {
@@ -117,6 +121,132 @@ impl SevenZipBackend {
     pub fn runtime_info(&self) -> std::result::Result<&RuntimeInfo, &str> {
         self.info.as_ref().map_err(String::as_str)
     }
+    /// Move the matching idle handler, never siblings or an unrelated job,
+    /// into a pool owned by one catalog. The caller may outlive the router.
+    pub(crate) fn isolate(&self, task: Option<(&smartzip_core::TaskId, &str)>) -> Self {
+        let mut isolated = self.clone();
+        let mut pool = self.idle.lock().unwrap();
+        let idle = task.and_then(|(id, source)| {
+            let pos = pool
+                .iter()
+                .position(|w| &w.task == id && w.catalog.as_deref() == Some(source))?;
+            Some(pool.swap_remove(pos))
+        });
+        isolated.idle = Arc::new(Mutex::new(idle.into_iter().collect()));
+        if task.is_none() {
+            isolated.counters = Arc::default();
+        }
+        isolated
+    }
+
+    pub(crate) fn release_idle(&self) {
+        self.idle.lock().unwrap().clear();
+    }
+
+    pub(crate) async fn read_scoped(
+        &self,
+        archive: PathBuf,
+        entry: EntryRef,
+        password: Option<&str>,
+        extent: ReadExtent,
+        context: Arc<TaskExecutionContext>,
+    ) -> Result<MemberReadResult> {
+        let executed = self
+            .execute(
+                &archive,
+                None,
+                password,
+                &EncodingMode::Auto,
+                Operation::Read {
+                    indices: vec![entry.index],
+                },
+                context,
+                Target::Read { entry, extent },
+            )
+            .await?;
+        Ok(MemberReadResult {
+            bytes: executed.bytes,
+            complete: !executed.prefix_satisfied,
+        })
+    }
+
+    pub(crate) async fn read_batch(
+        &self,
+        archive: &Path,
+        entries: Vec<EntryRef>,
+        password: Option<&str>,
+        limit: usize,
+        context: Arc<TaskExecutionContext>,
+    ) -> Result<std::collections::BTreeMap<u32, Vec<u8>>> {
+        let indices = entries.iter().map(|e| e.index).collect();
+        Ok(self
+            .execute(
+                archive,
+                None,
+                password,
+                &EncodingMode::Auto,
+                Operation::Read { indices },
+                context,
+                Target::Batch { entries, limit },
+            )
+            .await?
+            .batch)
+    }
+
+    pub(crate) async fn verify_selection(
+        &self,
+        archive: &Path,
+        indices: Vec<u32>,
+        password: Option<&str>,
+        context: Arc<TaskExecutionContext>,
+    ) -> Result<crate::session::SelectionVerification> {
+        let result = self
+            .execute(
+                archive,
+                None,
+                password,
+                &EncodingMode::Auto,
+                Operation::Verify {
+                    indices: Some(indices),
+                },
+                context,
+                Target::None,
+            )
+            .await?;
+        if let Some(error) = result.open_error {
+            return Err(map_native_error(&self.id, archive, password, error));
+        }
+        let checked = result
+            .verification
+            .ok_or_else(|| self.protocol("missing verification"))?;
+        let report = result
+            .report
+            .ok_or_else(|| self.protocol("missing report"))?;
+        let verdict = check_report(
+            &self.id,
+            archive,
+            password,
+            &report,
+            checked.complete,
+            checked.encrypted,
+            |index| {
+                checked
+                    .failures
+                    .iter()
+                    .find(|e| e.index == index)
+                    .and_then(|e| e.encrypted)
+            },
+        );
+        Ok(crate::session::SelectionVerification {
+            verdict,
+            items: report
+                .items
+                .into_iter()
+                .map(|i| (i.index, i.result))
+                .collect(),
+        })
+    }
+
     fn protocol(&self, detail: impl Into<String>) -> SmartZipError {
         SmartZipError::BackendProtocolError {
             backend: self.id.clone(),
@@ -149,9 +279,10 @@ impl SevenZipBackend {
         let worker = worker_path().ok_or_else(|| SmartZipError::BackendUnavailable {
             backend: "smartzip-archive-worker (build/install smartzip-archive)".into(),
         })?;
-        let verify = matches!(&operation, Operation::Verify);
+        let verify = matches!(&operation, Operation::Verify { .. });
+        let browse = matches!(&operation, Operation::Read { .. });
         let list = matches!(&operation, Operation::List);
-        let decode = matches!(&operation, Operation::Decode { .. });
+        let decode = browse || matches!(&operation, Operation::Decode { .. });
         let indexed = matches!(
             &operation,
             Operation::Decode {
@@ -181,19 +312,7 @@ impl SevenZipBackend {
             header_password: context.header_password().map(str::to_owned),
             paused: context.pause().is_some_and(|p| *p.borrow()),
             input: (&input).into(),
-            name: input
-                .volumes
-                .iter()
-                .find(|(_, p)| *p == &input.path)
-                .map(|(n, _)| n.clone())
-                .unwrap_or_else(|| {
-                    input
-                        .path
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                        .into_owned()
-                }),
+            name: crate::source::logical_name(&input),
             format: format.map(|f| f.as_str().to_owned()),
             password: password.map(str::to_owned),
             operation,
@@ -208,9 +327,9 @@ impl SevenZipBackend {
         };
         let pooled = {
             let mut pool = self.idle.lock().unwrap();
-            // Tokio pipes belong to the operation runtime. Preview jobs can
-            // reuse a router from an earlier, already stopped GUI runtime.
-            pool.retain(|worker| &worker.task == context.task_id());
+            // Tokio pipes are registered with their original I/O driver.
+            let runtime = tokio::runtime::Handle::current().id();
+            pool.retain(|worker| worker.runtime == runtime && &worker.task == context.task_id());
             let index = pool
                 .iter()
                 .position(|worker| worker.catalog.as_deref() == Some(catalog_id.as_str()));
@@ -218,7 +337,10 @@ impl SevenZipBackend {
         };
         let mut active = match pooled {
             Some(worker) => worker,
-            None => NativeWorker::spawn(&worker, context.task_id().clone())?,
+            None => {
+                self.counters.spawned();
+                NativeWorker::spawn(&worker, context.task_id().clone())?
+            }
         };
         let NativeWorker { stdin, stdout, .. } = &mut active;
         let encoded = serde_json::to_vec(&request).map_err(|e| self.protocol(e.to_string()))?;
@@ -255,7 +377,11 @@ impl SevenZipBackend {
                         None => {
                             return Err(self.protocol("worker exited before completing request"))
                         }
-                        Some(Frame::Event(Event::Done)) => break,
+                        Some(Frame::Event(Event::Opened)) => self.counters.opened(),
+                        Some(Frame::Event(Event::Done { read })) => {
+                            self.counters.completed(read, decode, verify);
+                            break;
+                        }
                         Some(Frame::Event(Event::Probe { format, encrypted })) => {
                             result.format = Some(parse_format(&format));
                             result.encrypted = encrypted;
@@ -282,13 +408,11 @@ impl SevenZipBackend {
                                     header_password_requested && password.is_some();
                                 result.entries = entries
                                     .into_iter()
-                                    .map(|e| {
-                                        listing_entry(e, &catalog_id, zip.as_deref(), encoding)
-                                    })
+                                    .map(|e| listing_entry(e, &catalog_id, zip.as_deref()))
                                     .collect::<Result<_>>()?;
                             } else {
                                 output.prepare(&entries, |entry| {
-                                    entry_name(entry, zip.as_deref(), encoding).map(Cow::into_owned)
+                                    entry_name(entry, zip.as_deref()).map(Cow::into_owned)
                                 })?;
                                 native_entries = entries;
                             }
@@ -332,6 +456,7 @@ impl SevenZipBackend {
                             output.close(index)?;
                         }
                         Some(Frame::Data { index, bytes }) => {
+                            self.counters.received(bytes.len());
                             if direct {
                                 if !request.inline_small
                                     || inline.replace((index, bytes.to_vec())).is_some()
@@ -421,6 +546,7 @@ impl SevenZipBackend {
                     return Err(self.protocol("archive source changed during operation"));
                 }
                 result.bytes = std::mem::take(&mut output.memory);
+                result.batch = std::mem::take(&mut output.batch);
                 if result.prefix_satisfied {
                     return Ok(result);
                 }
@@ -498,7 +624,18 @@ impl SevenZipBackend {
                                 .collect(),
                         }
                     } else {
-                        output.finish_members(&member_results)?
+                        let quarantine = (!attempt.retry_password
+                            && !token.is_cancelled()
+                            && attempt
+                                .error
+                                .as_ref()
+                                .is_none_or(|e| e.stream_errors.is_empty()))
+                        .then_some(&self.quarantine);
+                        output.finish_members(
+                            &member_results,
+                            quarantine,
+                            context.publishes_members() && quarantine.is_some(),
+                        )?
                     };
                     attempt.failures = member_results
                         .into_iter()
@@ -576,7 +713,7 @@ impl SevenZipBackend {
             let _ = active.child.start_kill();
             let _ = active.child.wait().await;
         } else if !context.is_cancelled() {
-            active.catalog = if list || indexed {
+            active.catalog = if list || indexed || browse {
                 Some(catalog_id)
             } else {
                 None
@@ -606,6 +743,7 @@ impl SevenZipBackend {
 }
 #[derive(Debug)]
 struct NativeWorker {
+    runtime: tokio::runtime::Id,
     task: smartzip_core::TaskId,
     child: Box<dyn process_wrap::tokio::ChildWrapper>,
     stdin: tokio::process::ChildStdin,
@@ -642,6 +780,7 @@ impl NativeWorker {
         })?;
         let stdout = BufReader::with_capacity(worker::DATA_CHUNK, stdout);
         Ok(Self {
+            runtime: tokio::runtime::Handle::current().id(),
             task,
             child,
             stdin,
@@ -651,7 +790,7 @@ impl NativeWorker {
     }
 }
 
-fn worker_path() -> Option<PathBuf> {
+pub(crate) fn worker_path() -> Option<PathBuf> {
     if let Some(p) = std::env::var_os("SMARTZIP_ARCHIVE_WORKER") {
         return Some(p.into());
     }
@@ -723,6 +862,7 @@ struct Executed {
     manifest: Option<OutputManifest>,
     members: Option<MemberAttempt>,
     bytes: Vec<u8>,
+    batch: std::collections::BTreeMap<u32, Vec<u8>>,
     prefix_satisfied: bool,
 }
 fn zip_names(
@@ -730,46 +870,69 @@ fn zip_names(
     format: &ArchiveFormat,
     encoding: &EncodingMode,
     item_count: u32,
-) -> Result<Option<Vec<crate::zip_names::ZipName>>> {
-    if *format != ArchiveFormat::Zip || !matches!(encoding, EncodingMode::Override(_)) {
+) -> Result<Option<Vec<String>>> {
+    if *format != ArchiveFormat::Zip
+        && matches!(encoding, EncodingMode::PerMember(r) if !r.is_auto())
+    {
+        return Err(SmartZipError::BackendProtocolError {
+            backend: "native-name-view".into(),
+            detail: "per-member encoding rules require a ZIP archive".into(),
+        });
+    }
+    if *format != ArchiveFormat::Zip || *encoding == EncodingMode::Auto {
         return Ok(None);
     }
-    let entries = crate::zip_names::read(input)?;
+    let entries = match crate::zip_names::read(input) {
+        Ok(entries) => entries,
+        // A damaged directory may still be readable by the native handler.
+        // Never silently ignore explicit corrections.
+        Err(_) if matches!(encoding, EncodingMode::PerMember(r) if r.is_auto()) => return Ok(None),
+        Err(e) => return Err(e),
+    };
     if entries.len() != item_count as usize {
         return Err(SmartZipError::BackendProtocolError {
             backend: "native-name-view".into(),
             detail: "ZIP metadata and native index count differ".into(),
         });
     }
-    Ok(Some(entries))
+    let names = match encoding {
+        EncodingMode::Auto => unreachable!(),
+        EncodingMode::Override(codec) => entries
+            .iter()
+            .enumerate()
+            .map(|(i, e)| {
+                e.decode(codec).map(Cow::into_owned).ok_or_else(|| {
+                    SmartZipError::BackendProtocolError {
+                        backend: "native-name-view".into(),
+                        detail: format!("ZIP name at index {i} cannot be decoded as {codec}"),
+                    }
+                })
+            })
+            .collect::<Result<_>>()?,
+        EncodingMode::PerMember(rules) => {
+            crate::zip_names::NameCatalog::from_entries(entries).names(rules)?
+        }
+    };
+    Ok(Some(names))
 }
 
-fn entry_name<'a>(
-    entry: &'a Entry,
-    zip: Option<&'a [crate::zip_names::ZipName]>,
-    encoding: &EncodingMode,
-) -> Result<Cow<'a, str>> {
-    let (Some(zip), EncodingMode::Override(enc)) = (zip, encoding) else {
+fn entry_name<'a>(entry: &'a Entry, zip: Option<&'a [String]>) -> Result<Cow<'a, str>> {
+    let Some(zip) = zip else {
         return Ok(Cow::Borrowed(&entry.name));
     };
-    zip[entry.index as usize]
-        .decode(enc)
+    zip.get(entry.index as usize)
+        .map(|name| Cow::Borrowed(name.as_str()))
         .ok_or_else(|| SmartZipError::BackendProtocolError {
             backend: "native-name-view".into(),
-            detail: format!("ZIP name cannot be decoded as {enc}"),
+            detail: "ZIP member index outside directory".into(),
         })
 }
 
-fn listing_entry(
-    mut entry: Entry,
-    id: &str,
-    zip: Option<&[crate::zip_names::ZipName]>,
-    encoding: &EncodingMode,
-) -> Result<ArchiveEntry> {
+fn listing_entry(mut entry: Entry, id: &str, zip: Option<&[String]>) -> Result<ArchiveEntry> {
     let path = if zip.is_none() {
         std::mem::take(&mut entry.name).into()
     } else {
-        entry_name(&entry, zip, encoding)?.into_owned().into()
+        entry_name(&entry, zip)?.into_owned().into()
     };
     Ok(ArchiveEntry {
         native: Some(NativeEntry {
@@ -932,6 +1095,9 @@ fn check_report(
 }
 #[async_trait]
 impl ArchiveAdapter for SevenZipBackend {
+    fn native_reader(&self) -> Option<&Self> {
+        Some(self)
+    }
     fn id(&self) -> &str {
         &self.id
     }
@@ -950,27 +1116,14 @@ impl ArchiveAdapter for SevenZipBackend {
         if let Some(input) = request.input {
             context = context.with_archive_input(input);
         }
-        let executed = self
-            .execute(
-                &request.archive,
-                None,
-                request.password.as_deref(),
-                &EncodingMode::Auto,
-                Operation::Decode {
-                    indices: Some(vec![request.entry.index]),
-                    report_members: false,
-                },
-                Arc::new(context),
-                Target::Read {
-                    entry: request.entry,
-                    extent: request.extent,
-                },
-            )
-            .await?;
-        Ok(MemberReadResult {
-            bytes: executed.bytes,
-            complete: !executed.prefix_satisfied,
-        })
+        self.read_scoped(
+            request.archive,
+            request.entry,
+            request.password.as_deref(),
+            request.extent,
+            Arc::new(context),
+        )
+        .await
     }
     async fn probe_with_context(
         &self,
@@ -1050,7 +1203,7 @@ impl ArchiveAdapter for SevenZipBackend {
                 r.format.as_ref(),
                 r.password.as_deref(),
                 &r.encoding,
-                Operation::Verify,
+                Operation::Verify { indices: None },
                 c.clone(),
                 Target::None,
             )
@@ -1144,9 +1297,7 @@ impl ArchiveAdapter for SevenZipBackend {
             ),
             Err(_) => Some(TestFailure::Corruption),
         };
-        let zip = if !verification.failures.is_empty()
-            && matches!(r.encoding, EncodingMode::Override(_))
-        {
+        let zip = if !verification.failures.is_empty() && r.encoding != EncodingMode::Auto {
             let input = crate::source::resolve_input(&r.archive, c.archive_input())
                 .map_err(|e| SmartZipError::io(Some(r.archive.clone()), e))?;
             zip_names(
@@ -1164,7 +1315,7 @@ impl ArchiveAdapter for SevenZipBackend {
             .failures
             .iter()
             .map(|entry| {
-                entry_name(entry, zip.as_deref(), &r.encoding)
+                entry_name(entry, zip.as_deref())
                     .unwrap_or(Cow::Borrowed(&entry.name))
                     .into_owned()
             })

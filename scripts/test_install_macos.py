@@ -10,6 +10,7 @@ spec.loader.exec_module(module)
 
 class InstallTests(unittest.TestCase):
     def fixture(self, root):
+        (root / "smartzip").write_bytes(b"cli")
         binary = root / "binary"
         binary.write_bytes(b"old app")
         from test_package_native_runtime import fixture_runtime

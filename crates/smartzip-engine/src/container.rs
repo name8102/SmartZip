@@ -8,12 +8,14 @@ use zip::ZipArchive;
 /// Only inspects entry paths — does not extract or decompress.
 pub fn classify_zip_listing(
     entry_paths: &[String],
-    has_archive_entries: bool,
+    _has_archive_entries: bool,
 ) -> Option<BusinessContainerKind> {
-    let has = |name: &str| -> bool {
+    // Document manifests belong at the root. A backup containing parts
+    // of unrelated documents in separate directories is not a document.
+    let has = |name: &str| {
         entry_paths
             .iter()
-            .any(|e| e == name || e.ends_with(&format!("/{name}")))
+            .any(|e| e.trim_start_matches("./") == name)
     };
 
     if has("[Content_Types].xml") {
@@ -28,6 +30,14 @@ pub fn classify_zip_listing(
         }
     }
 
+    if has("mimetype") && has("content.xml") && has("META-INF/manifest.xml") {
+        return Some(BusinessContainerKind::OpenDocument);
+    }
+
+    if has("AppxManifest.xml") && has("AppxBlockMap.xml") {
+        return Some(BusinessContainerKind::WindowsPackage);
+    }
+
     if has("mimetype") && has("META-INF/container.xml") {
         return Some(BusinessContainerKind::Epub);
     }
@@ -36,7 +46,7 @@ pub fn classify_zip_listing(
         return Some(BusinessContainerKind::Apk);
     }
 
-    if has("META-INF/MANIFEST.MF") && has_archive_entries {
+    if has("META-INF/MANIFEST.MF") {
         let has_class = entry_paths.iter().any(|e| e.ends_with(".class"));
         if has_class {
             return Some(BusinessContainerKind::Jar);
@@ -50,27 +60,39 @@ pub fn classify_zip_path(path: &Path) -> Option<BusinessContainerKind> {
     let file = File::open(path).ok()?;
     let mut archive = ZipArchive::new(file).ok()?;
     let mut entry_paths = Vec::new();
-    let mut has_archive_entries = false;
-
     for index in 0..archive.len() {
         let entry = archive.by_index(index).ok()?;
-        let name = entry.name().ok()?.into_owned();
-        let lower = name.to_ascii_lowercase();
-        has_archive_entries |= matches!(
-            Path::new(&lower)
-                .extension()
-                .and_then(|extension| extension.to_str()),
-            Some("zip" | "7z" | "rar" | "tar" | "gz" | "bz2" | "xz")
-        );
-        entry_paths.push(name);
+        entry_paths.push(entry.name().ok()?.into_owned());
     }
-
-    classify_zip_listing(&entry_paths, has_archive_entries)
+    classify_zip_listing(&entry_paths, false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn root_manifests_are_required_and_jar_does_not_require_a_nested_zip() {
+        let cases: &[(&[&str], Option<BusinessContainerKind>)] = &[
+            (&["a/[Content_Types].xml", "b/word/document.xml"], None),
+            (
+                &["mimetype", "content.xml", "META-INF/manifest.xml"],
+                Some(BusinessContainerKind::OpenDocument),
+            ),
+            (
+                &["AppxManifest.xml", "AppxBlockMap.xml"],
+                Some(BusinessContainerKind::WindowsPackage),
+            ),
+            (
+                &["META-INF/MANIFEST.MF", "pkg/Test.class"],
+                Some(BusinessContainerKind::Jar),
+            ),
+        ];
+        for (names, expected) in cases {
+            let entries: Vec<_> = names.iter().map(|n| n.to_string()).collect();
+            assert_eq!(&classify_zip_listing(&entries, false), expected);
+        }
+    }
 
     #[test]
     fn detects_docx() {

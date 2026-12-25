@@ -1,342 +1,439 @@
-//! Passive member viewing; never writes or executes archive contents.
-use gpui::component::{
-    button::{Button, ButtonVariants},
-    input::{Input, InputState},
-    progress::Progress,
-    ActiveTheme, Sizable,
-};
-use gpui::{
-    div, img, prelude::*, px, AppContext, Context, Entity, Image, ImageFormat, IntoElement,
-    ObjectFit, Render, Window,
-};
+//! Passive, bounded member viewing. No shell, network, or local document
+//! resources are invoked just because the selection changed.
+use gpui::RenderImage;
+use smartzip_archive::session::{AccessCost, ArchiveSession};
+use smartzip_core::SmartZipError;
+use smartzip_files::PreviewKind;
 use std::{
-    io::Cursor,
-    path::PathBuf,
-    sync::{mpsc, Arc},
-    time::Duration,
+    collections::VecDeque,
+    io::{Cursor, Read},
+    sync::{Arc, LazyLock},
 };
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
+const IMAGE_LIMIT: usize = 64 * 1024 * 1024;
+const TEXT_LIMIT: usize = 512 * 1024;
+const PIXELS: u64 = 64 * 1024 * 1024;
+const RENDER_BUDGET: usize = 96 * 1024 * 1024;
+static DECODERS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(2));
+
 #[derive(Clone)]
-pub struct MemberSource {
-    pub archive: Arc<crate::archive_browser::ArchiveView>,
-    pub member: PathBuf,
-    pub entry: Option<smartzip_archive::EntryRef>,
-    pub allow_password: bool,
+pub(crate) enum Content {
+    Picture {
+        image: Arc<RenderImage>,
+        thumb: Arc<RenderImage>,
+        width: u32,
+        height: u32,
+    },
+    Text {
+        kind: PreviewKind,
+        text: gpui::SharedString,
+        clipped: bool,
+        encoding: String,
+    },
+    Media(AccessCost),
+    Container,
+    External,
+}
+impl Content {
+    fn weight(&self) -> usize {
+        match self {
+            Self::Picture { image, thumb, .. } => [image, thumb]
+                .into_iter()
+                .map(|i| i.as_bytes(0).map_or(0, <[u8]>::len))
+                .sum(),
+            Self::Text { text, .. } => text.len(),
+            _ => 0,
+        }
+    }
+    fn release(self, cx: &mut gpui::App) {
+        if let Content::Picture { image, thumb, .. } = self {
+            cx.drop_image(image, None);
+            cx.drop_image(thumb, None);
+        }
+    }
 }
 
-enum Content {
-    Text(String),
-    Image(Arc<Image>),
+#[derive(Debug)]
+pub(crate) enum Issue {
+    Password,
+    Cancelled,
+    Message(String),
 }
-pub struct MemberPreview {
-    source: Option<MemberSource>,
-    content: Option<Content>,
-    message: String,
-    password: Entity<InputState>,
-    cancel: CancellationToken,
-    generation: u64,
-    busy: bool,
-    tx: mpsc::Sender<(u64, Result<Content, String>)>,
-    rx: mpsc::Receiver<(u64, Result<Content, String>)>,
-}
-impl Drop for MemberPreview {
-    fn drop(&mut self) {
-        self.cancel.cancel();
-    }
-}
-impl MemberPreview {
-    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (tx, rx) = mpsc::channel();
-        cx.spawn(async move |entity, cx| loop {
-            cx.background_executor()
-                .timer(Duration::from_millis(100))
-                .await;
-            if entity
-                .update(cx, |this, cx| {
-                    while let Ok((generation, result)) = this.rx.try_recv() {
-                        if generation != this.generation {
-                            continue;
-                        }
-                        this.busy = false;
-                        match result {
-                            Ok(content) => {
-                                this.content = Some(content);
-                                this.message.clear();
-                            }
-                            Err(error) => this.message = error,
-                        }
-                        cx.notify();
-                    }
-                })
-                .is_err()
-            {
-                break;
+impl From<SmartZipError> for Issue {
+    fn from(value: SmartZipError) -> Self {
+        match value {
+            SmartZipError::Cancelled => Self::Cancelled,
+            SmartZipError::PasswordRequired { .. }
+            | SmartZipError::PasswordIndeterminate { .. }
+            | SmartZipError::WrongPassword { .. } => Self::Password,
+            SmartZipError::ResourceLimit { .. } => {
+                Self::Message("文件超过预览限额，可选择提取后打开".into())
             }
-        })
-        .detach();
-        Self {
-            source: None,
-            content: None,
-            message: "选择归档内文件查看内容".into(),
-            password: cx.new(|cx| {
-                InputState::new(window, cx)
-                    .masked(true)
-                    .placeholder("加密文件的密码")
-            }),
-            cancel: CancellationToken::new(),
-            generation: 0,
-            busy: false,
-            tx,
-            rx,
+            e => Self::Message(e.to_string()),
         }
-    }
-    pub fn clear(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.cancel.cancel();
-        self.generation += 1;
-        self.source = None;
-        self.content = None;
-        self.busy = false;
-        self.message = "选择归档内文件查看内容".into();
-        self.password
-            .update(cx, |input, cx| input.set_value("", window, cx));
-        cx.notify();
-    }
-    pub fn open(&mut self, source: MemberSource, window: &mut Window, cx: &mut Context<Self>) {
-        self.clear(window, cx);
-        self.source = Some(source);
-        self.read(None, cx);
-    }
-    fn read(&mut self, password: Option<String>, cx: &mut Context<Self>) {
-        self.cancel.cancel();
-        self.generation += 1;
-        self.content = None;
-        let Some(source) = self.source.clone() else {
-            return;
-        };
-        if password.is_some() && !source.allow_password {
-            self.message = "当前配置已关闭密码功能".into();
-            cx.notify();
-            return;
-        }
-        let Some(entry) = source.entry.clone() else {
-            self.message = "此条目缺少归档目录索引，无法预览".into();
-            cx.notify();
-            return;
-        };
-        self.cancel = CancellationToken::new();
-        let token = self.cancel.clone();
-        let generation = self.generation;
-        let tx = self.tx.clone();
-        self.busy = true;
-        self.message = "正在读取所选文件…".into();
-        std::thread::spawn(move || {
-            let result = (|| {
-                let runtime = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .map_err(|e| e.to_string())?;
-                let bytes = runtime
-                    .block_on(source.archive.router.read_member(
-                        &source.archive.adapter,
-                        smartzip_archive::MemberReadRequest {
-                            archive: source.archive.path.clone(),
-                            entry,
-                            input: Some(source.archive.input.clone()),
-                            password,
-                            extent: smartzip_archive::ReadExtent::Complete { max_bytes: 0 },
-                        },
-                        token.clone(),
-                    ))
-                    .map_err(|e| e.to_string())?;
-                if token.is_cancelled() {
-                    return Err("已停止预览".into());
-                }
-                decode(&bytes.bytes)
-            })();
-            let _ = tx.send((generation, result));
-        });
-        cx.notify();
     }
 }
-fn decode(bytes: &[u8]) -> Result<Content, String> {
-    if let Ok(format) = image::guess_format(bytes) {
-        if !matches!(format, image::ImageFormat::Png | image::ImageFormat::Jpeg) {
-            return Err("此图片格式暂不支持内置预览，可解压后查看".into());
-        }
-        let (width, height) = image::ImageReader::with_format(Cursor::new(bytes), format)
-            .into_dimensions()
-            .map_err(|_| "图片头损坏")?;
-        if width == 0 || height == 0 {
-            return Err("图片尺寸无效".into());
-        }
-        let mut reader = image::ImageReader::with_format(Cursor::new(bytes), format);
-        reader.no_limits();
-        let decoded = reader
-            .decode()
-            .map_err(|_| "图片解码失败")?
-            .thumbnail(2048, 2048);
-        let mut png = Cursor::new(Vec::new());
-        decoded
-            .write_to(&mut png, image::ImageFormat::Png)
-            .map_err(|_| "图片转换失败")?;
-        return Ok(Content::Image(Arc::new(Image::from_bytes(
-            ImageFormat::Png,
-            png.into_inner(),
-        ))));
+impl From<String> for Issue {
+    fn from(value: String) -> Self {
+        Self::Message(value)
     }
-    let text =
-        std::str::from_utf8(bytes).map_err(|_| "暂不支持此文件类型或文本编码，可解压后查看")?;
+}
+
+#[derive(Default)]
+pub(crate) struct Cache {
+    items: VecDeque<(u64, Content)>,
+    size: usize,
+    focused: Option<u64>,
+    thumbs: VecDeque<(u64, Option<Arc<RenderImage>>)>,
+}
+impl Cache {
+    pub fn pin(&mut self, index: Option<u64>) {
+        self.focused = index;
+    }
+    pub fn thumbnail(&self, index: u64) -> Option<Arc<RenderImage>> {
+        if let Some(Content::Picture { thumb, .. }) = self.get(index) {
+            return Some(thumb.clone());
+        }
+        self.thumbs
+            .iter()
+            .find(|v| v.0 == index)
+            .and_then(|v| v.1.clone())
+    }
+    pub fn attempted(&self, index: u64) -> bool {
+        self.get(index).is_some() || self.thumbs.iter().any(|v| v.0 == index)
+    }
+    pub fn store_thumb(&mut self, index: u64, item: Option<Arc<RenderImage>>, cx: &mut gpui::App) {
+        if self.thumbs.iter().any(|v| v.0 == index) {
+            return;
+        }
+        self.thumbs.push_front((index, item));
+        while self.thumbs.len() > 160 {
+            if let Some((_, Some(image))) = self.thumbs.pop_back() {
+                cx.drop_image(image, None)
+            }
+        }
+    }
+    pub fn get(&self, index: u64) -> Option<&Content> {
+        self.items.iter().find(|v| v.0 == index).map(|v| &v.1)
+    }
+    pub fn touch(&mut self, index: u64) -> bool {
+        if let Some(pos) = self.items.iter().position(|v| v.0 == index) {
+            let item = self.items.remove(pos).unwrap();
+            self.items.push_front(item);
+            true
+        } else {
+            false
+        }
+    }
+    pub fn push(&mut self, index: u64, item: Content, cx: &mut gpui::App) {
+        if self.touch(index) {
+            return;
+        }
+        self.size += item.weight();
+        self.items.push_front((index, item));
+        while self.items.len() > 1 && (self.items.len() > 64 || self.size > RENDER_BUDGET) {
+            let Some(pos) = self
+                .items
+                .iter()
+                .rposition(|(key, _)| Some(*key) != self.focused)
+            else {
+                break;
+            };
+            let (key, old) = self.items.remove(pos).expect("position in cache");
+            self.size -= old.weight();
+            if let Content::Picture { image, thumb, .. } = old {
+                cx.drop_image(image, None);
+                if self.thumbs.iter().any(|(k, _)| *k == key) {
+                    cx.drop_image(thumb, None)
+                } else {
+                    self.store_thumb(key, Some(thumb), cx)
+                }
+            } else {
+                old.release(cx)
+            }
+        }
+    }
+    pub fn clear(&mut self, cx: &mut gpui::App) {
+        for (_, item) in self.items.drain(..) {
+            item.release(cx)
+        }
+        for (_, image) in self.thumbs.drain(..) {
+            if let Some(img) = image {
+                cx.drop_image(img, None)
+            }
+        }
+        self.size = 0;
+        self.focused = None;
+    }
+}
+
+pub(crate) async fn load(
+    session: &ArchiveSession,
+    index: u32,
+    name: &str,
+    cancel: CancellationToken,
+) -> Result<Content, Issue> {
+    let kind = PreviewKind::for_name(name);
+    let size = session.file(index)?.uncompressed_size;
+    if kind == PreviewKind::Media {
+        return Ok(Content::Media(session.access_cost(index).await?));
+    }
+    if kind == PreviewKind::Archive {
+        return Ok(Content::Container);
+    }
+    if matches!(kind, PreviewKind::Document | PreviewKind::Image)
+        && size.is_some_and(|n| n > IMAGE_LIMIT as u64)
+    {
+        return Ok(Content::External);
+    }
+    // A faulty neighbor must not prevent reading the selected member.
+    if let Err(SmartZipError::Cancelled) = session.prefetch_preview(index, cancel.clone()).await {
+        return Err(Issue::Cancelled);
+    }
+    let (bytes, clipped) = if matches!(kind, PreviewKind::Image | PreviewKind::Document)
+        || size.is_some_and(|n| n <= TEXT_LIMIT as u64)
+    {
+        (
+            session
+                .read_complete(index, IMAGE_LIMIT, cancel.clone())
+                .await?,
+            false,
+        )
+    } else {
+        let prefix = session.prefix(index, TEXT_LIMIT, cancel.clone()).await?;
+        (prefix.bytes, !prefix.eof)
+    };
+    render(bytes, name.to_owned(), kind, clipped, cancel).await
+}
+pub(crate) async fn load_local(
+    path: std::path::PathBuf,
+    version: smartzip_archive::write::Version,
+    name: String,
+    cancel: CancellationToken,
+) -> Result<Content, Issue> {
+    let kind = PreviewKind::for_name(&name);
+    if matches!(kind, PreviewKind::Media | PreviewKind::Archive) {
+        return Ok(Content::External);
+    }
+    let limit = if matches!(kind, PreviewKind::Image | PreviewKind::Document) {
+        IMAGE_LIMIT
+    } else {
+        TEXT_LIMIT
+    };
+    if version.bytes > limit as u64 && limit == IMAGE_LIMIT {
+        return Ok(Content::External);
+    }
+    let (bytes, clipped) = tokio::task::spawn_blocking(move || -> Result<_, String> {
+        use std::io::Read;
+        if smartzip_archive::write::Version::read(&path).map_err(|e| e.to_string())? != version {
+            return Err("外部文件已更改，请重新添加".into());
+        }
+        let mut options = std::fs::OpenOptions::new();
+        options.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.custom_flags(libc::O_NOFOLLOW);
+        }
+        let file = options.open(path).map_err(|e| e.to_string())?;
+        let mut bytes = Vec::new();
+        file.take(limit as u64)
+            .read_to_end(&mut bytes)
+            .map_err(|e| e.to_string())?;
+        Ok((bytes, version.bytes > limit as u64))
+    })
+    .await
+    .map_err(|e| Issue::Message(e.to_string()))??;
+    render(bytes, name, kind, clipped, cancel).await
+}
+async fn render(
+    bytes: Vec<u8>,
+    name: String,
+    kind: PreviewKind,
+    clipped: bool,
+    cancel: CancellationToken,
+) -> Result<Content, Issue> {
+    let permit = tokio::select! {
+        _=cancel.cancelled()=>return Err(Issue::Cancelled),
+        p=DECODERS.acquire()=>p.map_err(|_|Issue::Cancelled)?,
+    };
+    tokio::task::spawn_blocking(move || {
+        let _permit = permit;
+        if cancel.is_cancelled() {
+            return Err(Issue::Cancelled);
+        }
+        let result = decode(&bytes, &name, kind, clipped);
+        if cancel.is_cancelled() {
+            Err(Issue::Cancelled)
+        } else {
+            result.map_err(Into::into)
+        }
+    })
+    .await
+    .map_err(|e| Issue::Message(e.to_string()))?
+}
+
+fn render_image(mut pixels: image::RgbaImage) -> Arc<RenderImage> {
+    for pixel in pixels.pixels_mut() {
+        pixel.0.swap(0, 2)
+    }
+    Arc::new(RenderImage::new(vec![image::Frame::new(pixels)]))
+}
+
+fn decode(bytes: &[u8], name: &str, kind: PreviewKind, clipped: bool) -> Result<Content, String> {
+    use image::ImageDecoder;
+    if let Ok(format) = image::guess_format(bytes) {
+        let reader = image::ImageReader::with_format(Cursor::new(bytes), format);
+        let mut decoder = reader
+            .into_decoder()
+            .map_err(|_| "无法读取图片，此格式可用外部程序打开")?;
+        let (width, height) = decoder.dimensions();
+        if width == 0
+            || height == 0
+            || u64::from(width) * u64::from(height) > PIXELS
+            || decoder.total_bytes() > PIXELS * 4
+        {
+            return Err("图片尺寸超出安全预览范围".into());
+        }
+        let orientation = decoder.orientation().ok();
+        let mut image =
+            image::DynamicImage::from_decoder(decoder).map_err(|_| "图片已损坏或不受支持")?;
+        if let Some(orientation) = orientation {
+            image.apply_orientation(orientation)
+        }
+        if width.max(height) > 2800 {
+            image = image.thumbnail(2800, 2800);
+        }
+        let thumb = render_image(image.thumbnail(210, 150).into_rgba8());
+        return Ok(Content::Picture {
+            image: render_image(image.into_rgba8()),
+            thumb,
+            width,
+            height,
+        });
+    }
+    if kind == PreviewKind::Document {
+        if let Some(body) = office_text(bytes, name)? {
+            return Ok(Content::Text {
+                kind: PreviewKind::Plain,
+                text: body.into(),
+                clipped: false,
+                encoding: "文档文字".into(),
+            });
+        }
+        return Ok(Content::External);
+    }
+    if bytes.starts_with(b"PK\x03\x04")
+        || bytes.starts_with(b"7z\xbc\xaf\x27\x1c")
+        || bytes.starts_with(b"Rar!")
+    {
+        return Ok(Content::Container);
+    }
+    if kind == PreviewKind::Image {
+        return Ok(Content::External);
+    }
+    let (text, encoding) = if let Some((enc, skip)) = encoding_rs::Encoding::for_bom(bytes) {
+        (
+            enc.decode(&bytes[skip..]).0.into_owned(),
+            enc.name().to_owned(),
+        )
+    } else if let Ok(text) = std::str::from_utf8(bytes) {
+        (text.to_owned(), "UTF-8".into())
+    } else if clipped && std::str::from_utf8(&bytes[..bytes.len().saturating_sub(3)]).is_ok() {
+        (String::from_utf8_lossy(bytes).into_owned(), "UTF-8".into())
+    } else {
+        let detected = smartzip_encoding::ArchiveEncodingDetector::new().detect(bytes);
+        let Some(text) = smartzip_encoding::decode_name(bytes, &detected.selected) else {
+            return Ok(Content::External);
+        };
+        (text, detected.selected)
+    };
     if text
         .chars()
-        .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t'))
+        .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t' | '\u{c}'))
     {
-        return Err("二进制文件不支持文本预览，可解压后查看".into());
+        return Ok(Content::External);
     }
-    Ok(Content::Text(text.to_owned()))
+    Ok(Content::Text {
+        kind,
+        text: text.into(),
+        clipped,
+        encoding,
+    })
 }
-impl Render for MemberPreview {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let title = self
-            .source
-            .as_ref()
-            .map(|source| source.member.display().to_string())
-            .unwrap_or_else(|| "内容预览".into());
-        let password_retry = self
-            .source
-            .as_ref()
-            .is_some_and(|source| source.entry.is_some() && source.allow_password)
-            && !self.busy
-            && self.content.is_none();
-        let body = div()
-            .id("member-preview-body")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .p_3()
-            .when(!self.message.is_empty(), |el| {
-                el.child(
-                    div()
-                        .text_base()
-                        .text_color(if self.source.is_some() && !self.busy {
-                            cx.theme().danger
-                        } else {
-                            cx.theme().muted_foreground
-                        })
-                        .child(self.message.clone()),
-                )
-            })
-            .when_some(self.content.as_ref(), |el, content| match content {
-                Content::Text(text) => el.child(div().text_base().child(text.clone())),
-                Content::Image(image) => el.child(
-                    img(image.clone())
-                        .size_full()
-                        .object_fit(ObjectFit::Contain),
-                ),
-            });
-        div()
-            .id("member-content")
-            .size_full()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .border_b_1()
-                    .border_color(cx.theme().border)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_base()
-                            .text_ellipsis()
-                            .child(title),
-                    )
-                    .when(self.busy, |el| {
-                        el.child(
-                            Button::new("member-stop")
-                                .large()
-                                .ghost()
-                                .label("停止")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.cancel.cancel();
-                                    this.generation += 1;
-                                    this.busy = false;
-                                    this.message = "已停止预览".into();
-                                    cx.notify();
-                                })),
-                        )
-                    }),
-            )
-            .when(self.busy, |el| {
-                el.child(Progress::new("member-read-progress").loading(true))
-            })
-            .child(body)
-            .when(password_retry, |el| {
-                el.child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap_2()
-                        .p_3()
-                        .border_t_1()
-                        .border_color(cx.theme().border)
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w(px(140.))
-                                .child(Input::new(&self.password).large()),
-                        )
-                        .child(
-                            Button::new("member-retry")
-                                .large()
-                                .ghost()
-                                .label("使用密码重试")
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    let password = this.password.read(cx).value().to_string();
-                                    this.password
-                                        .update(cx, |input, cx| input.set_value("", window, cx));
-                                    this.read(
-                                        if password.is_empty() {
-                                            None
-                                        } else {
-                                            Some(password)
-                                        },
-                                        cx,
-                                    );
-                                })),
-                        ),
-                )
-            })
+
+/// A bounded text view of XML office packages; never follow relationships,
+/// render macros, or resolve an entity against an external document.
+fn office_text(data: &[u8], name: &str) -> Result<Option<String>, String> {
+    let path = match name
+        .rsplit('.')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "docx" => "word/document.xml",
+        "odt" | "ods" | "odp" => "content.xml",
+        "xlsx" => "xl/sharedStrings.xml",
+        "pptx" => "ppt/slides/slide1.xml",
+        _ => return Ok(None),
+    };
+    let mut zip = zip::ZipArchive::new(Cursor::new(data)).map_err(|_| "文档容器不可读")?;
+    let Ok(file) = zip.by_name(path) else {
+        return Ok(None);
+    };
+    let mut xml = String::new();
+    file.take((TEXT_LIMIT * 4) as u64)
+        .read_to_string(&mut xml)
+        .map_err(|_| "文档编码不可读")?;
+    let mut text = String::new();
+    for part in xml.split('<').skip(1) {
+        let Some((tag, body)) = part.split_once('>') else {
+            continue;
+        };
+        if matches!(
+            tag,
+            "/w:p" | "/text:p" | "/text:h" | "/si" | "/a:p" | "/table:table-row"
+        ) {
+            text.push('\n');
+        }
+        if matches!(tag, "w:tab/" | "/w:tc" | "/table:table-cell") {
+            text.push('\t')
+        }
+        text.push_str(body.trim_end_matches(['\n', '\r']));
+        if text.len() > TEXT_LIMIT {
+            break;
+        }
     }
+    let clean = text
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&");
+    Ok((!clean.trim().is_empty()).then_some(clean))
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
     #[test]
-    fn passive_text_preserves_markup_and_large_inputs_and_rejects_binary() {
+    fn text_preview_and_binary_boundaries() {
         assert!(matches!(
-            decode(b"<script>hello</script>"),
-            Ok(Content::Text(_))
+            decode(b"# title\n- item", "a.md", PreviewKind::Markdown, false),
+            Ok(Content::Text {
+                kind: PreviewKind::Markdown,
+                ..
+            })
         ));
-        assert!(decode(b"MZ\0binary").is_err());
         assert!(matches!(
-            decode(&vec![b'a'; 1024 * 1024 + 1]),
-            Ok(Content::Text(_))
+            decode(b"abc\0", "data", PreviewKind::Unknown, false),
+            Ok(Content::External)
         ));
-    }
-    #[test]
-    fn small_png_decodes_to_bounded_still_image() {
-        let mut data = Cursor::new(Vec::new());
-        image::DynamicImage::new_rgb8(2, 2)
-            .write_to(&mut data, image::ImageFormat::Png)
-            .unwrap();
-        assert!(matches!(decode(data.get_ref()), Ok(Content::Image(_))));
+        assert!(
+            matches!(decode(b"\xff\xfe\x2d\x4e","a.txt",PreviewKind::Plain,false),Ok(Content::Text{text,..}) if text.as_ref()=="中")
+        );
     }
 }

@@ -62,13 +62,18 @@ impl CompiledRunPolicy {
             config::SingleRootName::Inner => SingleRootNamePolicy::PreferInnerName,
             config::SingleRootName::PreserveBoth => SingleRootNamePolicy::PreserveBoth,
         };
-        request.encoding_mode = if ["auto", "backend"]
-            .contains(&c.extraction.encoding.mode.to_ascii_lowercase().as_str())
-        {
-            smartzip_core::EncodingMode::Auto
-        } else {
-            smartzip_core::EncodingMode::Override(c.extraction.encoding.mode.clone())
-        };
+        if !matches!(
+            request.encoding_mode,
+            smartzip_core::EncodingMode::PerMember(_)
+        ) {
+            request.encoding_mode = if ["auto", "backend"]
+                .contains(&c.extraction.encoding.mode.to_ascii_lowercase().as_str())
+            {
+                smartzip_core::EncodingMode::Auto
+            } else {
+                smartzip_core::EncodingMode::Override(c.extraction.encoding.mode.clone())
+            };
+        }
         request.limits = c.limits.clone();
         if let Some(directory) = &c.extraction.output.directory {
             if c.extraction.output.destination == config::Destination::Directory {
@@ -221,12 +226,19 @@ pub(crate) struct PolicyEncodingPrompter<'a> {
 }
 #[async_trait::async_trait]
 impl crate::InteractiveEncodingPrompter for PolicyEncodingPrompter<'_> {
+    fn force_preview(&self) -> bool {
+        self.policy.values().interaction.mode != config::InteractionMode::Never
+            && self.delegate.is_some_and(|d| d.force_preview())
+    }
     async fn prompt(
         &self,
         path: &std::path::Path,
         context: &crate::EncodingConfirmationContext,
     ) -> crate::EncodingConfirmationChoice {
         use crate::EncodingConfirmationChoice as Choice;
+        if let Some(delegate) = self.delegate.filter(|_| self.force_preview()) {
+            return delegate.prompt(path, context).await;
+        }
         match self.policy.values().extraction.encoding.on_suspicious {
             config::SuspiciousEncoding::Accept => Choice::AcceptDetected,
             config::SuspiciousEncoding::Skip => Choice::SkipArchive,
