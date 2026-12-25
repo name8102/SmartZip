@@ -8,6 +8,7 @@ let
       bzip2
       zlib
       zstd
+      sqlite
     ]
     ++ lib.optionals stdenv.hostPlatform.isLinux [
       fontconfig
