@@ -1,56 +1,12 @@
 //! A single, bounded stdin request. Use the same policy compiler and execution
 //! path as the CLI, without argv secrets or caller-controlled backend discovery.
 use super::*;
-use serde::Deserialize;
+use smartzip_sdk::{Group, Operation, Request, MAX_REQUEST};
 use std::io::Read;
 
-const MAX_REQUEST: u64 = 4 * 1024 * 1024;
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-#[derive(Deserialize, PartialEq, Eq, Clone, Copy)]
-#[serde(rename_all = "snake_case")]
-enum Operation {
-    List,
-    Detect,
-    Test,
-    Extract,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Request {
-    op: Operation,
-    inputs: Vec<PathBuf>,
-    output: Option<PathBuf>,
-    password: Option<String>,
-    #[serde(default)]
-    temporary: bool,
-    members: Option<Vec<u32>>,
-    #[serde(default)]
-    rules: Rules,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-struct Rules {
-    recursive: bool,
-    max_depth: Option<usize>,
-    keep_extensions: Vec<String>,
-    layout: Option<smartzip_config::Layout>,
-    scan_embedded: Option<bool>,
-    encoding: Option<String>,
-    max_files: Option<u64>,
-    max_output_bytes: Option<u64>,
-    min_free_bytes: Option<u64>,
-    max_nested_candidates: Option<usize>,
-    keep_nested: Option<bool>,
-    reject_links: Option<bool>,
-}
-
-pub(super) fn resolve(cli: Cli) -> Result<(Cli, Option<clap::ArgMatches>)> {
-    if !matches!(cli.command, Command::Service) {
-        return Ok((cli, None));
-    }
+pub(super) fn read() -> Result<Request> {
     let mut data = Vec::new();
     std::io::stdin()
         .take(MAX_REQUEST + 1)
@@ -60,13 +16,66 @@ pub(super) fn resolve(cli: Cli) -> Result<(Cli, Option<clap::ArgMatches>)> {
     }
     // A serde error may include a supplied value. Never echo the request.
     let request: Request = serde_json::from_slice(&data).map_err(|_| "invalid service request")?;
-    prepare(cli, request)
+    Ok(request)
 }
 
-fn prepare(original: Cli, request: Request) -> Result<(Cli, Option<clap::ArgMatches>)> {
+pub(super) fn groups(request: Request) -> Result<()> {
+    if request.inputs.is_empty()
+        || request.output.is_some()
+        || request.password.is_some()
+        || request.members.is_some()
+    {
+        return Err("expected a file selection".into());
+    }
+    let selected = smartzip_engine::root_inputs::group_selected_inputs(&request.inputs)?;
+    let groups: Vec<Group> = selected
+        .into_iter()
+        .map(|mut group| {
+            let (inputs, category) = match group.candidates.len() {
+                0 => {
+                    let category =
+                        smartzip_archive::session::OpenOptions::authorized(group.members.clone())
+                            .err()
+                            .map(|error| error.category().to_owned());
+                    (group.members, category)
+                }
+                1 if group.candidates[0].len() == group.members.len() => {
+                    (group.candidates.pop().unwrap(), None)
+                }
+                _ => (group.members, Some("ambiguous_volumes".into())),
+            };
+            Group { inputs, category }
+        })
+        .collect();
+    println!(
+        "{}",
+        serde_json::json!({"status":"completed","groups":groups})
+    );
+    Ok(())
+}
+
+pub(super) fn configure(config: &mut smartzip_config::BackendConfig) -> Result<()> {
+    // In particular never hand a password to an external CLI found on PATH.
+    let library = smartzip_archive::SevenZipLocator::default()
+        .locate()
+        .ok_or("SmartZip native library unavailable")?;
+    config.auto_discover = false;
+    config.installations = vec![smartzip_config::BackendInstallation {
+        id: "smartzip-native".into(),
+        family: smartzip_config::AdapterFamily::SevenZipLibrary,
+        enabled: true,
+        priority: 0,
+        path: library,
+        declared_version: None,
+    }];
+    Ok(())
+}
+
+pub(super) fn prepare(original: Cli, request: Request) -> Result<(Cli, Option<clap::ArgMatches>)> {
     let Request {
         op,
-        inputs,
+        mut inputs,
+        selected_only,
         output,
         members,
         password,
@@ -75,7 +84,9 @@ fn prepare(original: Cli, request: Request) -> Result<(Cli, Option<clap::ArgMatc
     } = request;
     if inputs.is_empty()
         || inputs.iter().any(|p| !p.is_absolute())
-        || (matches!(op, Operation::List | Operation::Detect) && inputs.len() != 1)
+        || (!selected_only
+            && matches!(op, Operation::List | Operation::Detect)
+            && inputs.len() != 1)
         || output.is_some() != (op == Operation::Extract)
         || output.as_ref().is_some_and(|p| !p.is_absolute())
         || members
@@ -121,11 +132,7 @@ fn prepare(original: Cli, request: Request) -> Result<(Cli, Option<clap::ArgMatc
                 args.push("--embedded=ignore".into());
             }
             if let Some(layout) = rules.layout {
-                let layout = serde_json::to_value(layout)?;
-                args.push(format!(
-                    "--layout={}",
-                    layout.as_str().ok_or("invalid layout")?
-                ));
+                args.push(format!("--layout={layout}"));
             }
             if let Some(n) = rules.max_depth {
                 args.push(format!("--recursion-limit={n}"));
@@ -145,7 +152,8 @@ fn prepare(original: Cli, request: Request) -> Result<(Cli, Option<clap::ArgMatc
         }
         Operation::List => args.push("list".into()),
         Operation::Test => args.push("test".into()),
-        Operation::Detect => args.push("detect".into()),
+        Operation::Detect => args.extend(["detect".into(), "--deep".into()]),
+        Operation::Groups => return Err("expected a task operation".into()),
     }
     // clap propagates a global repeatable option from only one command
     // level. Keep all --set patches together below the subcommand.
@@ -157,6 +165,13 @@ fn prepare(original: Cli, request: Request) -> Result<(Cli, Option<clap::ArgMatc
     }
     if let Some(encoding) = rules.encoding {
         args.push(format!("--encoding={encoding}"));
+    }
+    if selected_only {
+        // Validate the explicit set before binding it. Do not infer adjacent parts.
+        smartzip_archive::session::OpenOptions::authorized(inputs.clone())?;
+        for part in inputs.drain(1..) {
+            args.push(format!("--volume={}", part.display()));
+        }
     }
     args.push("--json".into());
     args.extend(inputs.into_iter().map(|p| p.display().to_string()));

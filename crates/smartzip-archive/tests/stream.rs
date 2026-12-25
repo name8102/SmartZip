@@ -76,3 +76,37 @@ fn refuses_native_posix_symlink() {
         .success());
     assert!(!read(&archive, b"").status.success());
 }
+
+#[test]
+#[ignore = "real native runtime; requires 7zz to create wrapper fixtures"]
+fn compressed_tar_is_bounded_even_when_outer_size_is_unknown() {
+    let root = tempfile::tempdir().unwrap();
+    fs::write(root.path().join("page"), vec![b'm'; 6000]).unwrap();
+    let build = |archive: &str, source: &str| {
+        assert!(Command::new("7zz")
+            .current_dir(root.path())
+            .args(["a", archive, source])
+            .output()
+            .unwrap()
+            .status
+            .success());
+    };
+    build("pages.tar", "page");
+    let run = |name: &str, limit: &str| {
+        Command::new(env!("CARGO_BIN_EXE_smartzip-stream"))
+            .arg(root.path().join(name))
+            .args(["--tar-limit", limit])
+            .output()
+            .unwrap()
+    };
+    for ext in ["gz", "xz", "bz2"] {
+        let name = format!("pages.tar.{ext}");
+        build(&name, "pages.tar");
+        let output = run(&name, "65536");
+        assert!(output.status.success(), "{output:?}");
+        let catalog: Vec<smartzip_sevenzip::Entry> =
+            serde_json::from_slice(&output.stdout[4..]).unwrap();
+        assert_eq!(catalog[0].name, "page");
+        assert!(!run(&name, "128").status.success());
+    }
+}

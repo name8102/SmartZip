@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/smartzip-core",
+    "crates/smartzip-sdk",
     "crates/smartzip-sevenzip",
     "crates/smartzip-archive",
     "crates/smartzip-cli",
@@ -43,6 +44,7 @@ smartzip-sevenzip = { path = "crates/smartzip-sevenzip" }
 smartzip-files = { path = "crates/smartzip-files" }
 smartzip-archive = { path = "crates/smartzip-archive" }
 smartzip-config = { path = "crates/smartzip-config" }
+smartzip-sdk = { path = "crates/smartzip-sdk" }
 smartzip-core = { path = "crates/smartzip-core" }
 smartzip-db = { path = "crates/smartzip-db" }
 smartzip-encoding = { path = "crates/smartzip-encoding" }

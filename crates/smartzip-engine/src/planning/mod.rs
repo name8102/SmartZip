@@ -289,7 +289,7 @@ impl SmartZipEngine {
             let discover = self
                 .run_policy
                 .as_ref()
-                .is_none_or(|policy| policy.values().extraction.volumes.auto_discover);
+                .is_none_or(|policy| policy.discover_roots());
             let mut seen = HashSet::new();
             let inputs = request
                 .inputs

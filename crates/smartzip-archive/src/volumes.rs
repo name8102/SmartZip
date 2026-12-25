@@ -254,6 +254,25 @@ pub(crate) fn zip_last_disk_hint(path: &Path) -> Option<u32> {
 
 impl VolumeSet {
     pub fn collect(input: &Path) -> io::Result<Self> {
+        Self::collect_from(input, None)
+    }
+
+    /// Discover standard names only among the caller's authorized files.
+    pub fn selected<'a>(input: &Path, paths: impl Iterator<Item = &'a Path>) -> io::Result<Self> {
+        let paths: Vec<_> = paths.collect();
+        if !paths.contains(&input) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "input outside volume selection",
+            ));
+        }
+        Self::collect_from(input, Some(&mut paths.into_iter().map(Path::to_path_buf)))
+    }
+
+    fn collect_from(
+        input: &Path,
+        selection: Option<&mut dyn Iterator<Item = PathBuf>>,
+    ) -> io::Result<Self> {
         let input = absolute_name(input)?;
         let parent = input
             .parent()
@@ -266,26 +285,42 @@ impl VolumeSet {
         let mut issues = Vec::new();
         let mut ambiguous = false;
         if let Some(pattern) = &naming {
-            for entry in fs::read_dir(parent)? {
-                let entry = entry?;
-                let Some(other) = entry.file_name().to_str().and_then(parse_name) else {
-                    continue;
+            let mut consider = |path: PathBuf| -> io::Result<()> {
+                let Some(other) = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(parse_name)
+                else {
+                    return Ok(());
                 };
-                if other.family == pattern.family && other.stem == pattern.stem {
-                    if !entry.file_type()?.is_file() {
-                        issues.push(format!(
-                            "not a regular archive part: {}",
-                            entry.path().display()
-                        ));
+                if path.parent() == Some(parent)
+                    && other.family == pattern.family
+                    && other.stem == pattern.stem
+                {
+                    if !fs::symlink_metadata(&path)?.is_file() {
+                        issues.push(format!("not a regular archive part: {}", path.display()));
                         ambiguous = true;
-                        continue;
+                    } else {
+                        found.push((other.number, path));
                     }
-                    found.push((other.number, entry.path()));
+                }
+                Ok(())
+            };
+            if let Some(paths) = selection {
+                for path in paths {
+                    consider(path)?;
+                }
+            } else {
+                for entry in fs::read_dir(parent)? {
+                    consider(entry?.path())?;
                 }
             }
             // A plain ZIP/RAR with no sibling volumes is still a single file.
             let zip_disks = if pattern.family == VolumeFamily::ZipSplit {
-                zip_last_disk_hint(&parent.join(pattern.member_name(u32::MAX)))
+                found
+                    .iter()
+                    .find(|(n, _)| *n == u32::MAX)
+                    .and_then(|(_, p)| zip_last_disk_hint(p))
             } else {
                 None
             };
@@ -328,7 +363,8 @@ impl VolumeSet {
         }) {
             entrypoint = actual.clone();
         }
-        let mut format = signature_format(&entrypoint);
+        let present = naming.is_none() || found.iter().any(|(_, path)| path == &entrypoint);
+        let mut format = present.then(|| signature_format(&entrypoint)).flatten();
         // Unknown *.001 data is not promoted based on its suffix alone. Known
         // archive extensions retain a corrupt/missing-header diagnostic path.
         if family == VolumeFamily::ByteSplit && format.is_none() {
@@ -377,7 +413,7 @@ impl VolumeSet {
                 .filter(|n| *n != u32::MAX)
                 .max()
                 .unwrap_or(pattern.start());
-            if family == VolumeFamily::ZipSplit {
+            if family == VolumeFamily::ZipSplit && present {
                 if let Some(disk) = zip_last_disk_hint(&entrypoint) {
                     max = max.max(disk);
                 }

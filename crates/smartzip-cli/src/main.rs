@@ -574,7 +574,17 @@ async fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<(), Box<dyn std
     if matches!(cli.command, Command::Session) {
         return Ok(session::run().await?);
     }
-    let (mut cli, service_matches) = service::resolve(cli)?;
+    let mut selected_only = false;
+    let (mut cli, service_matches) = if matches!(cli.command, Command::Service) {
+        let request = service::read()?;
+        if request.op == smartzip_sdk::Operation::Groups {
+            return service::groups(request);
+        }
+        selected_only = request.selected_only;
+        service::prepare(cli, request)?
+    } else {
+        (cli, None)
+    };
     let matches = service_matches.as_ref().unwrap_or(matches);
     let (selected, default_path) = config_selection(&cli)?;
     if let Command::Config(command) = &cli.command {
@@ -599,7 +609,13 @@ async fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<(), Box<dyn std
     }
     apply_cli_overrides(&cli, matches, &mut resolved)?;
     pipes::configure(&cli, &mut resolved)?;
-    let policy = smartzip_engine::CompiledRunPolicy::compile(resolved)?;
+    if service_matches.is_some() {
+        service::configure(&mut resolved.values.backends)?;
+    }
+    let mut policy = smartzip_engine::CompiledRunPolicy::compile(resolved)?;
+    if selected_only {
+        policy = policy.without_root_discovery();
+    }
     let c = policy.values();
     if cli.explain {
         println!(

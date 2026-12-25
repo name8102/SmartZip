@@ -86,7 +86,10 @@ pub(crate) async fn run(
         .run_policy
         .as_deref()
         .map(crate::CompiledRunPolicy::values);
-    let discover_volumes = settings.is_none_or(|c| c.extraction.volumes.auto_discover);
+    let discover_volumes = engine
+        .run_policy
+        .as_deref()
+        .is_none_or(crate::CompiledRunPolicy::discover_roots);
     let mut seen_inputs = HashSet::new();
     let mut duplicate_inputs = Vec::new();
     let inputs: Vec<_> = request
@@ -651,10 +654,18 @@ impl Lane<'_, '_> {
         let mut variants = Vec::new();
         let mut ambiguous = false;
         let mut last_error = None;
-        if self
-            .config()
-            .is_none_or(|c| c.extraction.volumes.auto_discover)
-            && (root || has_volume_ordinal(&candidate.path))
+        if (root
+            && self
+                .batch
+                .engine
+                .run_policy
+                .as_deref()
+                .is_none_or(crate::CompiledRunPolicy::discover_roots))
+            || (!root
+                && self
+                    .config()
+                    .is_none_or(|c| c.extraction.volumes.auto_discover)
+                && has_volume_ordinal(&candidate.path))
         {
             let mut resolver = self.batch.volumes.borrow_mut();
             match resolver.prepare(candidate.clone()) {

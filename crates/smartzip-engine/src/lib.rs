@@ -89,7 +89,7 @@ impl SmartZipEngine {
         history: Option<&dyn history::TaskHistoryRecorder>,
     ) -> smartzip_core::Result<TestWorkflowResult> {
         test_workflow::run(
-            self.explicit_volumes.as_deref(),
+            self,
             backend,
             passwords,
             request,

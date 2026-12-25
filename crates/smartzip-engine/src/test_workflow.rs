@@ -49,7 +49,7 @@ pub struct TestWorkflowResult {
 }
 
 pub(crate) async fn run(
-    explicit: Option<&crate::volumes::ExplicitVolumes>,
+    engine: &crate::SmartZipEngine,
     backend: &dyn ArchiveExecutor,
     passwords: &PasswordService<'_>,
     request: TestWorkflowRequest,
@@ -57,6 +57,11 @@ pub(crate) async fn run(
     listener: Option<TaskEventListener>,
     history: Option<&dyn TaskHistoryRecorder>,
 ) -> Result<TestWorkflowResult> {
+    let explicit = engine.explicit_volumes.as_deref();
+    let discover = engine
+        .run_policy
+        .as_deref()
+        .is_none_or(crate::CompiledRunPolicy::discover_roots);
     let prompter = prompter.filter(|_| passwords.allows_prompt());
     if request.paths.is_empty() {
         return Err(SmartZipError::io(
@@ -128,7 +133,8 @@ pub(crate) async fn run(
     for path in &request.paths {
         let observed = match explicit {
             Some(group) => group.volume_set(),
-            None => VolumeSet::collect(path),
+            None if discover => VolumeSet::collect(path),
+            None => VolumeSet::selected(path, std::iter::once(path.as_path())),
         };
         let set = match observed {
             Ok(mut set) => {

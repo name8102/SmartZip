@@ -79,7 +79,7 @@ impl UnrarBackend {
             archive.to_string_lossy().into_owned(),
         ];
         let output = self.run_with_token(&args, token).await?;
-        if output.status != Some(0) {
+        if output.status != Some(0) || not_rar(&output, archive) {
             return Err(
                 crate::test_output::password_error(&output, password.as_deref(), archive)
                     .unwrap_or_else(|| self.map_failure(&output, archive)),
@@ -134,7 +134,7 @@ impl UnrarBackend {
                 path: path.to_path_buf(),
                 codec: None,
             }
-        } else if lower.contains("unsupported") || lower.contains("not rar archive") {
+        } else if lower.contains("unsupported") || not_rar(output, path) {
             SmartZipError::UnsupportedContainer {
                 backend: self.id.clone(),
                 path: path.to_path_buf(),
@@ -153,6 +153,17 @@ impl UnrarBackend {
             }
         }
     }
+}
+
+// UNRAR 7.30 can return success from "lt" for a non-RAR. Match the
+// diagnostic for the input, never an arbitrary member in a valid catalog.
+fn not_rar(output: &BackendCommandOutput, path: &Path) -> bool {
+    let message = format!("{} is not RAR archive", path.display());
+    output
+        .stdout
+        .lines()
+        .chain(output.stderr.lines())
+        .any(|line| line.trim() == message)
 }
 
 #[async_trait]
@@ -185,7 +196,7 @@ impl ArchiveAdapter for UnrarBackend {
         let output = self
             .run_with_token(&args, &context.cancellation_token())
             .await?;
-        let result = if output.status == Some(0) {
+        let result = if output.status == Some(0) && !not_rar(&output, path) {
             Ok(output.stdout.lines().any(|line| {
                 line.trim_start()
                     .strip_prefix("Flags:")
@@ -398,6 +409,26 @@ fn validate_extraction_listing(stdout: &str) -> Result<()> {
 mod tests {
     use super::*;
     use std::sync::Arc;
+    #[tokio::test]
+    async fn successful_non_rar_diagnostic_is_not_positive_evidence() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let executable = root.path().join("unrar");
+        std::fs::write(
+            &executable,
+            "#!/bin/sh\necho 'notes is not RAR archive' >&2\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let probe = UnrarBackend::new(executable)
+            .probe_with_context(
+                Path::new("notes"),
+                Arc::new(TaskExecutionContext::detached()),
+            )
+            .await
+            .unwrap();
+        assert!(!probe.supported);
+    }
     #[tokio::test]
     async fn probe_reads_metadata_without_testing_payload() {
         use std::os::unix::fs::PermissionsExt;

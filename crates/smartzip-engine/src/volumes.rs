@@ -152,6 +152,7 @@ impl VolumePreparation {
 /// Directory enumeration is cached within a task via DirectoryIndexCache.
 pub struct VolumeResolver {
     cache: DirectoryIndexCache,
+    selected: Option<HashMap<PathBuf, DirectoryVolumeIndex>>,
     directory_evidence: std::collections::HashMap<PathBuf, (std::time::SystemTime, bool)>,
 }
 
@@ -165,7 +166,28 @@ impl VolumeResolver {
     pub fn new() -> Self {
         Self {
             cache: DirectoryIndexCache::default(),
+            selected: None,
             directory_evidence: Default::default(),
+        }
+    }
+
+    pub(crate) fn for_selection(paths: &[PathBuf]) -> Self {
+        let mut dirs = HashMap::<PathBuf, Vec<PathBuf>>::new();
+        for path in paths {
+            if let Some(dir) = path.parent() {
+                dirs.entry(dir.into()).or_default().push(path.clone());
+            }
+        }
+        let indexes = dirs
+            .into_iter()
+            .map(|(dir, files)| {
+                let index = DirectoryVolumeIndex::from_paths(&dir, files);
+                (dir, index)
+            })
+            .collect();
+        Self {
+            selected: Some(indexes),
+            ..Self::new()
         }
     }
 
@@ -214,7 +236,8 @@ impl VolumeResolver {
             }
         }
 
-        if let Some(resolution) = standard_stream_parts(path) {
+        let selection = self.selected.as_ref().and_then(|dirs| dirs.get(parent));
+        if let Some(resolution) = standard_stream_parts(path, selection) {
             return resolution;
         }
         // Plain unnumbered files cannot belong to any ordinal hypothesis.
@@ -249,9 +272,12 @@ impl VolumeResolver {
         // Need directory index only when sibling discovery required.
         // For NotApplicable but possibly raw continuation (7z chunk without header), we still need hypothesis if ordinal exists.
         // So attempt to load directory index and generate hypotheses.
-        let index = match self.cache.get_or_index(parent) {
-            Ok(idx) => idx,
-            Err(_) => return VolumeResolution::Single,
+        let index = match &self.selected {
+            Some(dirs) => &dirs[parent],
+            None => match self.cache.get_or_index(parent) {
+                Ok(idx) => idx,
+                Err(_) => return VolumeResolution::Single,
+            },
         };
 
         // If probe was Standalone we already returned. For NotApplicable without sequence evidence, return Single.
@@ -391,6 +417,17 @@ impl VolumeResolver {
                 return *evidence;
             }
         }
+        if let Some(dirs) = &self.selected {
+            let evidence = dirs[directory].files.iter().any(|file| {
+                matches!(
+                    probe_volume_structure(&file.path),
+                    VolumeProbeResult::MultiVolume(_) | VolumeProbeResult::PossiblyMultiVolume(_)
+                )
+            });
+            self.directory_evidence
+                .insert(directory.into(), (modified, evidence));
+            return evidence;
+        }
         let Ok(entries) = std::fs::read_dir(directory) else {
             return true;
         };
@@ -468,7 +505,10 @@ fn orphan_resolution(path: &Path) -> VolumeResolution {
 /// Raw compressed streams do not contain a volume table. Require both a
 /// conventional numeric suffix and a matching first-part signature. Never
 /// mix these weaker naming observations with the 7z/ZIP/RAR hypotheses.
-fn standard_stream_parts(path: &Path) -> Option<VolumeResolution> {
+fn standard_stream_parts(
+    path: &Path,
+    selection: Option<&DirectoryVolumeIndex>,
+) -> Option<VolumeResolution> {
     use smartzip_archive::volumes::{VolumeFamily, VolumeSet as Observed};
     split_suffix(path)?;
     let format = crate::nested::format_from_extension(path.file_stem()?)?;
@@ -478,7 +518,11 @@ fn standard_stream_parts(path: &Path) -> Option<VolumeResolution> {
     ) {
         return None;
     }
-    let observed = Observed::collect(path).ok()?;
+    let observed = match selection {
+        None => Observed::collect(path),
+        Some(index) => Observed::selected(path, index.files.iter().map(|f| f.path.as_path())),
+    }
+    .ok()?;
     if observed.family != VolumeFamily::ByteSplit || observed.format.as_ref() != Some(&format) {
         return None;
     }

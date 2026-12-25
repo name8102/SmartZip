@@ -7089,6 +7089,7 @@ dependencies = [
  "smartzip-passwords",
  "smartzip-platform",
  "smartzip-scanner",
+ "smartzip-sdk",
  "tempfile",
  "tokio",
  "tokio-util",
@@ -7265,6 +7266,14 @@ dependencies = [
  "tempfile",
  "xz2",
  "zip",
+]
+
+[[package]]
+name = "smartzip-sdk"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

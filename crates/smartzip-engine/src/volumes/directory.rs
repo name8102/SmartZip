@@ -20,13 +20,19 @@ pub struct DirectoryVolumeIndex {
 
 impl DirectoryVolumeIndex {
     pub fn from_directory(dir: &Path) -> std::io::Result<Self> {
-        let mut files = Vec::new();
+        let mut paths = Vec::new();
         for entry in std::fs::read_dir(dir)? {
             let entry = entry?;
-            if !entry.file_type()?.is_file() {
-                continue;
+            if entry.file_type()?.is_file() {
+                paths.push(entry.path());
             }
-            let path = entry.path();
+        }
+        Ok(Self::from_paths(dir, paths))
+    }
+
+    pub(super) fn from_paths(dir: &Path, paths: Vec<PathBuf>) -> Self {
+        let mut files = Vec::with_capacity(paths.len());
+        for path in paths {
             let file_name = path
                 .file_name()
                 .and_then(|n| n.to_str())
@@ -41,10 +47,10 @@ impl DirectoryVolumeIndex {
         }
         // Deterministic order for tests
         files.sort_by(|a, b| a.path.cmp(&b.path));
-        Ok(Self {
+        Self {
             directory: dir.to_path_buf(),
             files,
-        })
+        }
     }
 
     pub fn find_file(&self, path: &Path) -> Option<&DirectoryFile> {

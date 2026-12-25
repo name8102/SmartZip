@@ -19,6 +19,30 @@ pub fn group_root_inputs(inputs: &[PathBuf], discover: bool) -> Vec<VolumeGroupD
     group_with_resolver(inputs, discover, &mut crate::volumes::VolumeResolver::new())
 }
 
+/// Group only explicitly authorized files. Unlike desktop discovery this never
+/// enumerates siblings. Bind a single ordered candidate with ExplicitVolumes;
+/// disable automatic volume discovery for ungrouped roots.
+pub fn group_selected_inputs(inputs: &[PathBuf]) -> std::io::Result<Vec<VolumeGroupDetails>> {
+    let mut seen = HashSet::new();
+    for path in inputs {
+        if !path.is_absolute()
+            || !seen.insert(path)
+            || !path.symlink_metadata()?.is_file()
+            || path.canonicalize()? != *path
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "expected distinct canonical regular files",
+            ));
+        }
+    }
+    Ok(group_with_resolver(
+        inputs,
+        true,
+        &mut crate::volumes::VolumeResolver::for_selection(inputs),
+    ))
+}
+
 pub(crate) fn group_with_resolver(
     inputs: &[PathBuf],
     discover: bool,

@@ -8,11 +8,26 @@ use smartzip_config as config;
 #[derive(Debug, Clone)]
 pub struct CompiledRunPolicy {
     resolved: config::ResolvedConfig,
+    explicit_roots: bool,
 }
 impl CompiledRunPolicy {
     pub fn compile(resolved: config::ResolvedConfig) -> std::io::Result<Self> {
         resolved.values.validate()?;
-        Ok(Self { resolved })
+        Ok(Self {
+            resolved,
+            explicit_roots: false,
+        })
+    }
+
+    /// Untrusted selections may not discover sibling files. Discovery inside
+    /// the task's own output tree is unaffected.
+    pub fn without_root_discovery(mut self) -> Self {
+        self.explicit_roots = true;
+        self
+    }
+
+    pub(crate) fn discover_roots(&self) -> bool {
+        !self.explicit_roots && self.values().extraction.volumes.auto_discover
     }
     pub fn resolved(&self) -> &config::ResolvedConfig {
         &self.resolved

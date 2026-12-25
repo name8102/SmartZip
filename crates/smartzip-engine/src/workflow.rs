@@ -165,7 +165,19 @@ pub(crate) async fn inspect_file_with_listener(
                 ),
             )
             .await
-            .map_err(|error| map_detect_error(error, &request.path))?;
+            .or_else(|error| match error {
+                // The router exhausts its fallback list with UnsupportedContainer.
+                // A negative probe is a valid result, distinct from a broken worker.
+                smartzip_core::SmartZipError::UnsupportedContainer { .. } => {
+                    Ok(smartzip_archive::ArchiveProbe {
+                        path: request.path.clone(),
+                        format: None,
+                        encrypted: None,
+                        supported: false,
+                    })
+                }
+                other => Err(map_detect_error(other, &request.path)),
+            })?;
         encrypted = probe.encrypted;
         detected_format = candidate.detected_format.clone().or(probe.format);
         if encrypted == Some(true) {
@@ -447,7 +459,7 @@ async fn discover_root(
     }
     // A stored member (e.g. a complete ZIP inside a split 7z) must never
     // replace a structurally established outer volume group.
-    let preparation = if run_policy.is_some_and(|p| !p.values().extraction.volumes.auto_discover) {
+    let preparation = if run_policy.is_some_and(|p| !p.discover_roots()) {
         VolumePreparation::Single(root)
     } else {
         crate::volumes::VolumeResolver::new().prepare(root)
