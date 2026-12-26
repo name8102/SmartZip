@@ -498,8 +498,8 @@ async fn main() -> std::process::ExitCode {
     let cli = Cli::from_arg_matches(&matches).expect("clap validated arguments");
     let library = matches!(cli.command, Command::Library);
     let json = cli.command.json_output() && !pipes::binary(&cli.command);
-    let events = stream::Events::for_command(&cli.command);
-    if let Err(error) = run(cli, &matches).await {
+    let mut events = stream::Events::for_command(&cli.command);
+    if let Err(error) = run(cli, &matches, &mut events).await {
         if let Some(exit) = error.downcast_ref::<CommandExit>() {
             return std::process::ExitCode::from(exit.0 as u8);
         }
@@ -528,7 +528,11 @@ async fn main() -> std::process::ExitCode {
     std::process::ExitCode::SUCCESS
 }
 
-async fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<(), Box<dyn std::error::Error>> {
+async fn run(
+    mut cli: Cli,
+    matches: &clap::ArgMatches,
+    events: &mut Option<stream::Events>,
+) -> Result<(), Box<dyn std::error::Error>> {
     if matches!(cli.command, Command::Backup(_) | Command::Migrate { .. }) {
         return database::run(&cli);
     }
@@ -577,6 +581,14 @@ async fn run(mut cli: Cli, matches: &clap::ArgMatches) -> Result<(), Box<dyn std
     let mut selected_only = false;
     let (mut cli, service_matches) = if matches!(cli.command, Command::Service) {
         let request = service::read()?;
+        // Volume validation can fail before an engine task is even created.
+        // Use the requested framing for *every* exit, including setup errors.
+        if request.events {
+            *events = Some(stream::Events {
+                command: "extract",
+                binary: false,
+            });
+        }
         if request.op == smartzip_sdk::Operation::Groups {
             return service::groups(request);
         }

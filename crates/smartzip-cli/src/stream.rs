@@ -58,7 +58,11 @@ impl Events {
                     .map(smartzip_core::io_category)
             })
             .unwrap_or("request_failed");
-        let _=self.emit(json!({"event":"result","exit_code":code,"status":status(code),"category":category,"error":error.to_string()}));
+        let _ = self.emit(json!({
+            "event":"result", "exit_code":code, "status":status(code),
+            "category":category, "error":error.to_string(),
+            "result":{"status":status(code),"exit_code":code,"category":category},
+        }));
     }
     fn task(&self, task: &TaskEvent) -> io::Result<()> {
         // No credential identifiers, worker diagnostics or free-form messages.

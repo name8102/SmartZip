@@ -246,8 +246,10 @@ fn service_groups_and_opens_only_selected_parts() {
                     e["phase"].as_str().unwrap()
                 })
                 .collect();
-            assert!(phases.starts_with(&["detecting", "reading_catalog"]));
-            assert!(phases.ends_with(&["extracting", "finalizing"]));
+            if success {
+                assert!(phases.starts_with(&["detecting", "reading_catalog"]));
+                assert!(phases.ends_with(&["extracting", "finalizing"]));
+            }
             serde_json::from_value(result["result"].clone()).unwrap()
         } else {
             serde_json::from_slice::<Report>(&output.stdout).unwrap()
@@ -282,6 +284,11 @@ fn service_groups_and_opens_only_selected_parts() {
         false,
     );
     assert!(failed.categories().any(|c| c == "incomplete_volumes"));
+    let mut missing = Request::selected(Operation::Extract, vec![first.clone()]);
+    missing.events = true;
+    missing.output = Some(dir.join("partial"));
+    let early = run(missing, false);
+    assert!(early.categories().any(|c| c == "incomplete_volumes"));
     let mut groups = run(
         Request::selected(Operation::Groups, vec![last.clone(), first.clone()]),
         true,
