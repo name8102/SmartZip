@@ -9,3 +9,11 @@ rust-version = "1.85"
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+anyhow = { version = "1", optional = true }
+tempfile = { workspace = true, optional = true }
+tokio = { version = "1.45", optional = true, features = ["rt", "process", "io-util"] }
+libc = { workspace = true, optional = true }
+
+[features]
+client = ["dep:anyhow", "dep:tempfile", "dep:tokio"]
+stream = ["dep:anyhow", "dep:libc"]

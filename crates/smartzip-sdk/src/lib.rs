@@ -1,6 +1,10 @@
-//! Typed client for the installed SmartZip service. The host owns process
-//! supervision; linking a database, decoder or task runtime is not required.
+//! Installed SmartZip service: wire types by default, supervised clients
+//! with the client and stream features. No decoder or database is linked.
 //! Never log the request. A report is not a commit without a successful exit.
+#[cfg(all(feature = "client", unix))]
+pub mod client;
+#[cfg(all(feature = "stream", unix))]
+pub mod stream;
 use serde::{Deserialize, Serialize};
 use std::{io, path::PathBuf};
 

@@ -14,7 +14,13 @@
 }
 ```
 
-Rust 服务用 [smartzip-sdk](../crates/smartzip-sdk/src/lib.rs) 的 `Request::selected` 和 `Report`，与安装包锁在同一版本。它只依赖序列化库，进程和取消由调用方管理，不把解码器和 SQLite 链接进宿主。直接嵌入时用 `smartzip_engine::root_inputs::group_selected_inputs`、`ExplicitVolumes` 和 `CompiledRunPolicy::without_root_discovery`。
+Rust 服务优先用与安装包同版本的 [smartzip-sdk](../crates/smartzip-sdk/src/lib.rs)，无需链接解码器、数据库或引擎。Unix 下按需求启用特性：
+
+- `client`：[Client](../crates/smartzip-sdk/src/client.rs) 使用 Tokio 监督进程，`Client::new(私有状态目录)` 对应目录内的 `history.sqlite`。先把获准的规范文件路径传给 `groups`，对每组用 `detect` 或 `extract`；`Mode::Recursive` 将保留的业务容器视为成品。每次尝试都有独立暂存目录，退出状态、清单及实际文件全部匹配才返回 `Delivery`。登记完成调用 `keep()` 接管目录，否则随对象释放。不要把路径单独传给后台任务后丢弃对象。
+- 只需去掉产品外包装、不能拆开内部资源包时用 `unpack_wrappers`。只递进单个逻辑归档，遇到一组普通成品便停止。返回 `false` 表示保留来源；错误不视为普通文件。调用方可以传入遇到密码挑战才读取的凭据。
+- `stream`：[Decoder](../crates/smartzip-sdk/src/stream.rs) 通过原生成员流将指定成员交给调用方。写入暂存，`finish()` 成功后再发布。可通过 `SMARTZIP`、`SMARTZIP_STREAM` 固定两个可执行文件；默认在 PATH 查找。
+
+默认特性只有序列化契约，供自行监督进程的调用者使用 `Request::selected` 和 `Report`。直接嵌入时用 `smartzip_engine::root_inputs::group_selected_inputs`、`ExplicitVolumes` 和 `CompiledRunPolicy::without_root_discovery`。
 
 - **只授权部分文件**时，用 `{"op":"groups","inputs":[...]}` 按实际分卷顺序划分选择。输入是互不重复的绝对规范文件路径，不扫描相邻目录。检查每个组的 `category`，将同组的 `inputs` **按返回顺序一起**传给 `detect` 或 `extract`，带 `"selected_only":true`。即使只选了单个文件也要带此标志，才能禁止通过文件名补读其他卷。输出内部的分卷仍按策略自动整理。没有这个选项时沿用本地目录的自动发现。
 - `detect` 和 `list` 接收单个归档。探测的 `not_found` 表示没有归档证据；损坏、缺卷、后端故障不能当普通文件。列表内的 `entries[].native.reference.index` 是归档原始成员编号，不是显示行号。用 `test` 校验，读取各文件的报告。
@@ -23,6 +29,5 @@ Rust 服务用 [smartzip-sdk](../crates/smartzip-sdk/src/lib.rs) 的 `Request::s
 - `list`、`test`、`extract` 的可选 `password` 是非空单行字符串，空格原样保留。默认先作为候选保存，验证成功再建立归档关联；`temporary: true` 不保存新密码。无需持久状态时用 `--stateless` 代替 `--db`。
 
 只需要按索引把成员交给自有 writer 时，不必引入上面的任务模型。可在隔离进程里直接使用 `smartzip-sevenzip`，或使用同一包的 [smartzip-stream](../crates/smartzip-archive/src/bin/smartzip-stream.rs) 协议。两者共用一份原生库，不需要解析 7z 文本输出。
-
 
 `smartzip-stream PATH --zip` 只接受 ZIP。`smartzip-stream PATH --tar-limit BYTES` 将 gzip、xz、bzip2、zstd 包装的 tar 作为一个目录读取；外层写入有实际字节上限的匿名临时文件，验证通过后才打开内层 tar。其他容器直接读取。临时文件位置由调用方的 `TMPDIR` 决定。
