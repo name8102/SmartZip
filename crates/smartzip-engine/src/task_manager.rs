@@ -197,6 +197,11 @@ impl TaskManager {
 
     pub(crate) fn event(&self, root: &NodeId, event: &TaskEvent) {
         self.update(root, |_, node| match &event.kind {
+            TaskEventKind::ExtractPhase { phase, .. } => {
+                node.state = "running".into();
+                node.stage.clone_from(phase);
+                node.progress = None;
+            }
             TaskEventKind::Progress(p) => {
                 node.progress = p.percent;
                 node.stage.clone_from(&p.message);

@@ -94,6 +94,10 @@ pub enum TaskEventKind {
         source: String,
         detail: Option<String>,
     },
+    ExtractPhase {
+        phase: String,
+        depth: usize,
+    },
     TestPhase {
         path: PathBuf,
         pass_id: u32,

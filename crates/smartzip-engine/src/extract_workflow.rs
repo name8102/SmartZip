@@ -423,6 +423,16 @@ impl Lane<'_, '_> {
         self.batch.manager.stage(&self.root, state, stage);
     }
 
+    fn running(&self, candidate: &ExtractionCandidate, phase: &str) {
+        self.events.push(TaskEvent {
+            task_id: self.batch.task.clone(),
+            kind: TaskEventKind::ExtractPhase {
+                phase: phase.into(),
+                depth: candidate.depth,
+            },
+        });
+    }
+
     fn storage(&self, path: &Path) -> StorageInfo {
         self.batch.storage.borrow_mut().probe(path)
     }
@@ -621,7 +631,7 @@ impl Lane<'_, '_> {
     }
 
     async fn process(&self, original: &ExtractionCandidate) -> Result<Vec<CandidateOutcome>> {
-        self.stage("running", "discovering archive");
+        self.running(original, "detecting");
         self.control.ready().await?;
         let mut candidate = original.clone();
         let metadata = fs::metadata(&candidate.path).map_err(|e| io_at(&candidate.path, e))?;
@@ -1400,7 +1410,7 @@ impl Lane<'_, '_> {
             if !tried.insert(password.map(|p| p.value.as_str())) {
                 continue;
             }
-            self.stage("running", "verifying volume hypothesis");
+            self.running(&prepared.candidate, "checking_volumes");
             let result = storage
                 .decode(&self.control, None, |pause| {
                     self.batch.backend.test_with_context(
@@ -1496,7 +1506,14 @@ impl Lane<'_, '_> {
             "list",
         );
         loop {
-            self.stage("running", "opening archive catalog");
+            self.running(
+                &prepared.candidate,
+                if current.is_some() {
+                    "checking_password"
+                } else {
+                    "reading_catalog"
+                },
+            );
             let request = ListRequest {
                 archive: prepared.archive_path.clone(),
                 format: format.clone(),

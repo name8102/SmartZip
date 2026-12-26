@@ -230,7 +230,28 @@ fn service_groups_and_opens_only_selected_parts() {
             "{}",
             String::from_utf8_lossy(&output.stdout)
         );
-        serde_json::from_slice::<Report>(&output.stdout).unwrap()
+        if request.events {
+            let mut events: Vec<serde_json::Value> = String::from_utf8(output.stdout)
+                .unwrap()
+                .lines()
+                .map(|line| serde_json::from_str(line).unwrap())
+                .collect();
+            let result = events.pop().unwrap();
+            assert_eq!(result["event"], "result");
+            let phases: Vec<_> = events
+                .iter()
+                .filter(|e| e["event"] == "phase")
+                .map(|e| {
+                    assert_eq!(e["depth"], 0);
+                    e["phase"].as_str().unwrap()
+                })
+                .collect();
+            assert!(phases.starts_with(&["detecting", "reading_catalog"]));
+            assert!(phases.ends_with(&["extracting", "finalizing"]));
+            serde_json::from_value(result["result"].clone()).unwrap()
+        } else {
+            serde_json::from_slice::<Report>(&output.stdout).unwrap()
+        }
     };
     fs::write(dir.join("data"), vec![0x5a; 76000]).unwrap();
     ok(
@@ -273,6 +294,7 @@ fn service_groups_and_opens_only_selected_parts() {
     assert_eq!(detected.status, "detected");
     let mut task = Request::selected(Operation::Extract, parts);
     task.output = Some(dir.join("out"));
+    task.events = true;
     let result = run(task, true);
     let member = &result.archive_results[0].manifest.as_ref().unwrap()[0];
     assert_eq!(

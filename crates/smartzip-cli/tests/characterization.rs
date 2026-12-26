@@ -61,7 +61,12 @@ fn extract_keeps_progress_encoding_password_output_and_completion_order() {
                     .clone()
             })
         })
-        .filter(|kind| !matches!(kind.as_str(), "Route" | "Decision" | "Progress"))
+        .filter(|kind| {
+            !matches!(
+                kind.as_str(),
+                "Route" | "Decision" | "Progress" | "ExtractPhase"
+            )
+        })
         .collect();
     assert_eq!(
         events,

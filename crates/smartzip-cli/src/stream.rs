@@ -71,6 +71,9 @@ impl Events {
                 policy_key,
                 ..
             } => json!({"event":"decision","stage":stage,"action":action,"key":policy_key}),
+            TaskEventKind::ExtractPhase { phase, depth } => {
+                json!({"event":"phase","phase":phase,"depth":depth})
+            }
             TaskEventKind::TestPhase {
                 path,
                 phase,

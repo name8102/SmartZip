@@ -35,6 +35,9 @@ pub struct Request {
     /// One ordered root group. No discovery outside the selected paths.
     #[serde(default)]
     pub selected_only: bool,
+    /// Stream extraction events followed by a single result record.
+    #[serde(default)]
+    pub events: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -60,6 +63,7 @@ impl Request {
             op,
             inputs,
             selected_only: true,
+            events: false,
             output: None,
             password: None,
             temporary: false,

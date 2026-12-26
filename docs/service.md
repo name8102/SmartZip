@@ -17,6 +17,7 @@
 Rust 服务优先用与安装包同版本的 [smartzip-sdk](../crates/smartzip-sdk/src/lib.rs)，无需链接解码器、数据库或引擎。Unix 下按需求启用特性：
 
 - `client`：[Client](../crates/smartzip-sdk/src/client.rs) 使用 Tokio 监督进程，`Client::new(私有状态目录)` 对应目录内的 `history.sqlite`。先把获准的规范文件路径传给 `groups`，对每组用 `detect` 或 `extract`；`Mode::Recursive` 将保留的业务容器视为成品。每次尝试都有独立暂存目录，退出状态、清单及实际文件全部匹配才返回 `Delivery`。登记完成调用 `keep()` 接管目录，否则随对象释放。不要把路径单独传给后台任务后丢弃对象。
+- 需要进度时给 `Client` 注册 `on_progress`。回调只含当前阶段、从 0 开始的嵌套深度和可选的阶段百分比；切换阶段或归档时重新计量，不能当作整批完成度。直接调用 `service` 时，解压请求设 `"events": true` 复用 CLI 的 JSON Lines 流，最终 `result` 记录内的同名字段才是报告，仍需核对进程退出状态。
 - 只需去掉产品外包装、不能拆开内部资源包时用 `unpack_wrappers`。只递进单个逻辑归档，遇到一组普通成品便停止。返回 `false` 表示保留来源；错误不视为普通文件。调用方可以传入遇到密码挑战才读取的凭据。
 - `stream`：[Decoder](../crates/smartzip-sdk/src/stream.rs) 通过原生成员流将指定成员交给调用方。写入暂存，`finish()` 成功后再发布。可通过 `SMARTZIP`、`SMARTZIP_STREAM` 固定两个可执行文件；默认在 PATH 查找。
 

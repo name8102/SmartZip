@@ -10,9 +10,10 @@ use std::{
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Stdio,
+    sync::Arc,
 };
 use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
+    io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::Command,
 };
 
@@ -107,8 +108,41 @@ impl Delivery {
     }
 }
 
+/// Percent belongs to the current operation on one layer, not the whole job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Progress {
+    pub phase: Phase,
+    /// Zero for the outer archive.
+    pub depth: usize,
+    pub percent: Option<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Phase {
+    Grouping,
+    Detecting,
+    ReadingCatalog,
+    CheckingVolumes,
+    CheckingPassword,
+    Extracting,
+    Finalizing,
+    Verifying,
+}
+
+#[derive(serde::Deserialize)]
+struct Event {
+    event: String,
+    phase: Option<Phase>,
+    depth: Option<usize>,
+    percent: Option<f32>,
+    result: Option<Report>,
+}
+
 #[derive(Clone)]
 pub struct Client {
+    observer: Option<Arc<dyn Fn(Progress) + Send + Sync>>,
+    depth: usize,
     state: PathBuf,
     min_free_bytes: u64,
 }
@@ -119,6 +153,8 @@ impl Client {
     pub fn new(state: impl Into<PathBuf>) -> Self {
         Self {
             state: state.into(),
+            observer: None,
+            depth: 0,
             min_free_bytes: 1 << 30,
         }
     }
@@ -126,6 +162,22 @@ impl Client {
     pub fn min_free_bytes(mut self, bytes: u64) -> Self {
         self.min_free_bytes = bytes;
         self
+    }
+
+    /// The callback runs inline. It receives no paths, messages or credentials.
+    pub fn on_progress(mut self, observer: impl Fn(Progress) + Send + Sync + 'static) -> Self {
+        self.observer = Some(Arc::new(observer));
+        self
+    }
+
+    fn phase(&self, phase: Phase) {
+        if let Some(observer) = &self.observer {
+            observer(Progress {
+                phase,
+                depth: self.depth,
+                percent: None,
+            });
+        }
     }
 
     fn command(&self) -> Result<Command> {
@@ -172,20 +224,77 @@ impl Client {
             .spawn()
             .context("无法启动 SmartZip")?;
         child.stdin.take().unwrap().write_all(&bytes).await?;
-        let mut response = Vec::new();
-        child
-            .stdout
-            .take()
-            .unwrap()
-            .take(MAX_REPORT + 1)
-            .read_to_end(&mut response)
-            .await?;
-        ensure!(response.len() as u64 <= MAX_REPORT, "SmartZip 成员清单过大");
-        let success = child.wait().await?.success();
-        let report = tokio::task::spawn_blocking(move || serde_json::from_slice(&response))
-            .await?
-            .context("SmartZip 没有返回有效报告")?;
-        Ok((success, report))
+        let stdout = child.stdout.take().unwrap();
+        let report = if request.events {
+            self.events(stdout).await?
+        } else {
+            let mut response = Vec::new();
+            stdout
+                .take(MAX_REPORT + 1)
+                .read_to_end(&mut response)
+                .await?;
+            ensure!(response.len() as u64 <= MAX_REPORT, "SmartZip 成员清单过大");
+            tokio::task::spawn_blocking(move || serde_json::from_slice(&response))
+                .await?
+                .context("SmartZip 没有返回有效报告")?
+        };
+        Ok((child.wait().await?.success(), report))
+    }
+
+    async fn events(&self, stdout: impl tokio::io::AsyncRead + Unpin) -> Result<Report> {
+        let mut reader = BufReader::new(stdout);
+        let mut line = Vec::new();
+        let mut current = Progress {
+            phase: Phase::Detecting,
+            depth: self.depth,
+            percent: None,
+        };
+        let mut result = None;
+        loop {
+            line.clear();
+            let len = (&mut reader)
+                .take(MAX_REPORT + 1)
+                .read_until(b'\n', &mut line)
+                .await?;
+            if len == 0 {
+                break;
+            }
+            ensure!(
+                len as u64 <= MAX_REPORT && result.is_none(),
+                "SmartZip 事件流无效"
+            );
+            let e: Event = if len > 65536 {
+                let bytes = std::mem::take(&mut line);
+                tokio::task::spawn_blocking(move || serde_json::from_slice(&bytes)).await?
+            } else {
+                serde_json::from_slice(&line)
+            }
+            .context("SmartZip 事件无效")?;
+            let next = match e.event.as_str() {
+                "result" => {
+                    result = Some(e.result.context("SmartZip 没有返回有效报告")?);
+                    continue;
+                }
+                "phase" => Progress {
+                    phase: e.phase.context("SmartZip 缺少阶段")?,
+                    depth: self.depth
+                        + e.depth.filter(|n| *n <= 16).context("SmartZip 层数无效")?,
+                    percent: None,
+                },
+                "progress" => Progress {
+                    percent: e.percent.map(|p| p.clamp(0., 100.) as u8),
+                    ..current
+                },
+                _ => continue,
+            };
+            if next != current {
+                current = next;
+                if let Some(observer) = &self.observer {
+                    observer(next);
+                }
+            }
+        }
+        result.context("SmartZip 没有返回有效报告")
     }
 
     pub async fn groups(&self, paths: &[PathBuf]) -> Result<Vec<Group>> {
@@ -196,6 +305,7 @@ impl Client {
                 category: None,
             }]);
         }
+        self.phase(Phase::Grouping);
         let (success, report) = self
             .call(Request::selected(Operation::Groups, paths.to_vec()))
             .await?;
@@ -215,6 +325,7 @@ impl Client {
 
     /// A negative probe alone permits automatic callers to keep a loose file.
     pub async fn detect(&self, group: &Group) -> Result<bool> {
+        self.phase(Phase::Detecting);
         let (success, report) = self.call(group.request(Operation::Detect)?).await?;
         if success && report.status == "not_found" {
             return Ok(false);
@@ -251,12 +362,14 @@ impl Client {
         let parent = out.parent().context("缺少解压暂存目录")?;
         fs::create_dir_all(parent)?;
         ensure!(!out.try_exists()?, "预览解压目录已存在");
+        let mut layer = self.clone();
         for depth in 0..=16 {
+            layer.depth = depth;
             if paths.is_empty() || paths.iter().any(|p| p.parent() != paths[0].parent()) {
                 ensure!(!force || depth != 0, "请选择一个完整归档或同一组分卷");
                 break;
             }
-            let groups = self.groups(&paths).await?;
+            let groups = layer.groups(&paths).await?;
             let [group] = groups.as_slice() else {
                 ensure!(!force || depth != 0, "请选择一个完整归档或同一组分卷");
                 if let Some(issue) = groups.iter().find_map(|g| g.category.as_deref()) {
@@ -264,12 +377,12 @@ impl Client {
                 }
                 break;
             };
-            if !(force && depth == 0) && !self.detect(group).await? {
+            if !(force && depth == 0) && !layer.detect(group).await? {
                 break;
             }
             ensure!(depth < 16, "归档包装层数过多");
             let delivery = loop {
-                match self
+                match layer
                     .extract(group, parent, secret.as_deref(), Mode::Layer)
                     .await
                 {
@@ -278,6 +391,7 @@ impl Client {
                         let Some(fetch) = fallback.take() else {
                             return Err(error);
                         };
+                        layer.phase(Phase::CheckingPassword);
                         let Some(value) = fetch.await? else {
                             return Err(error);
                         };
@@ -348,8 +462,11 @@ impl Client {
             }
         }
         request.rules = rules;
+        request.events = self.observer.is_some();
+        self.phase(Phase::Detecting);
         let (success, report) = self.call(request).await?;
         check(&report, success, "completed")?;
+        self.phase(Phase::Verifying);
         let raw = matches!(mode, Mode::Layer);
         tokio::task::spawn_blocking(move || manifest(stage, report, raw)).await?
     }
@@ -467,6 +584,36 @@ fn manifest(stage: tempfile::TempDir, report: Report, raw: bool) -> Result<Deliv
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn progress_is_layer_local_and_never_substitutes_for_a_report() -> Result<()> {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let events = seen.clone();
+        let mut client = Client::new(".").on_progress(move |p| events.lock().unwrap().push(p));
+        client.depth = 1;
+        let frames = br#"{"event":"phase","phase":"extracting","depth":1}
+{"event":"progress","percent":32.6}
+{"event":"progress","percent":32.8}
+{"event":"phase","phase":"finalizing","depth":1}
+"#;
+        let rt = tokio::runtime::Builder::new_current_thread().build()?;
+        assert!(rt.block_on(client.events(&frames[..])).is_err());
+        let actual = seen.lock().unwrap();
+        assert_eq!(actual.len(), 3);
+        assert_eq!(
+            actual[1],
+            Progress {
+                phase: Phase::Extracting,
+                percent: Some(32),
+                depth: 2
+            }
+        );
+        assert_eq!(actual[2].percent, None);
+        drop(actual);
+        let result = br#"{"event":"result","result":{"status":"completed"}}"#;
+        assert_eq!(rt.block_on(client.events(&result[..]))?.status, "completed");
+        Ok(())
+    }
 
     fn report(stage: &Path) -> Report {
         serde_json::from_value(serde_json::json!({

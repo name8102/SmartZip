@@ -227,7 +227,7 @@ impl Lane<'_, '_> {
                     attempt_context.with_signature_patterns(self.batch.patterns.clone());
             }
             let facts = &ArchiveFacts::default();
-            self.stage("running", "extracting members");
+            self.running(candidate, "extracting");
             self.events.push(TaskEvent {
                 task_id: self.batch.task.clone(),
                 kind: TaskEventKind::PasswordTried {
@@ -386,6 +386,7 @@ impl Lane<'_, '_> {
                 Err(error) => return Err(error),
             }
         }
+        self.running(candidate, "finalizing");
         let published = publisher.take_results();
         for (index, (member, _)) in &members {
             match published.get(index) {

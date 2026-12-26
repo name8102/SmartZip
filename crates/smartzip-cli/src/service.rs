@@ -21,6 +21,7 @@ pub(super) fn read() -> Result<Request> {
 
 pub(super) fn groups(request: Request) -> Result<()> {
     if request.inputs.is_empty()
+        || request.events
         || request.output.is_some()
         || request.password.is_some()
         || request.members.is_some()
@@ -76,13 +77,15 @@ pub(super) fn prepare(original: Cli, request: Request) -> Result<(Cli, Option<cl
         op,
         mut inputs,
         selected_only,
+        events,
         output,
         members,
         password,
         temporary,
         rules,
     } = request;
-    if inputs.is_empty()
+    if (events && op != Operation::Extract)
+        || inputs.is_empty()
         || inputs.iter().any(|p| !p.is_absolute())
         || (!selected_only
             && matches!(op, Operation::List | Operation::Detect)
@@ -173,7 +176,7 @@ pub(super) fn prepare(original: Cli, request: Request) -> Result<(Cli, Option<cl
             args.push(format!("--volume={}", part.display()));
         }
     }
-    args.push("--json".into());
+    args.push(if events { "--events" } else { "--json" }.into());
     args.extend(inputs.into_iter().map(|p| p.display().to_string()));
     let matches = Cli::command().try_get_matches_from(args)?;
     let mut cli = Cli::from_arg_matches(&matches)?;
