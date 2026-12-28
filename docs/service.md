@@ -38,3 +38,15 @@ Rust 服务优先用与安装包同版本的 [smartzip-sdk](../crates/smartzip-s
 只需要按索引把成员交给自有 writer 时，不必引入上面的任务模型。可在隔离进程里直接使用 `smartzip-sevenzip`，或使用同一包的 [smartzip-stream](../crates/smartzip-archive/src/bin/smartzip-stream.rs) 协议。两者共用一份原生库，不需要解析 7z 文本输出。
 
 `smartzip-stream PATH --zip` 只接受 ZIP。`smartzip-stream PATH --tar-limit BYTES` 将 gzip、xz、bzip2、zstd 包装的 tar 作为一个目录读取；外层写入有实际字节上限的匿名临时文件，验证通过后才打开内层 tar。其他容器直接读取。临时文件位置由调用方的 `TMPDIR` 决定。
+
+## 私有目录会话中的解压控制
+
+`smartzip session` 在同一进程保留调用方显式授权的卷和目录。先用 `open` 打开目录，密码只随该请求传入，不读写历史库。普通 `read`、`extract` 和 `extract_partial` 不发控制事件。要在本次解压期间接收命令，将请求换为例如：
+
+```json
+{"op":"extract_partial_controlled","members":[0,1],"output":"/tmp/work"}
+```
+
+`extract_controlled` 要求整组选项都验证成功；`extract_partial_controlled` 只发布验证成功的文件，仍须逐项检查 `failed`。两者都要求绝对路径且目标不存在。每个请求和命令各占一行，保持标准输入打开。依次发送 `p` 暂停、`r` 继续或 `c` 取消。与单次 `service --controlled` 不同，这里命令也必须换行。
+
+每次提取独立计数。例如 `{"event":"control","sequence":1,"state":"paused"}` 表示本次第一条指令已在解码器实际停下后确认；继续确认是 `running`。收到 `cancelling` 仍须等待清理。以最终一行 `{"ok":true,"files":[...],"failed":[]}` 或 `{"ok":false,"error":"cancelled"}` 等结果为准。若先完成发布，可能直接收到终态而不再有控制事件。旧指令在两次请求之间被丢弃；调用方须停止发送旧指令后再启动下一次提取。取消不关闭目录，可继续读成员或重新提取，不从上次解码偏移续跑。

@@ -2,7 +2,7 @@
 //! one authorization, independent of GUI windows, databases and network clients.
 mod ranges;
 mod staging;
-pub use staging::{MemberIssue, MemberProblem, StagedMember, VerifiedBatch};
+pub use staging::{MemberIssue, MemberProblem, StageControl, StagedMember, VerifiedBatch};
 
 use crate::{
     ArchiveAdapter, ArchiveEntry, ArchiveListing, EntryKind, EntryRef, ListRequest,

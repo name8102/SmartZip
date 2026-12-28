@@ -3,7 +3,7 @@
 use serde::Deserialize;
 use serde_json::{json, Value};
 use smartzip_archive::{
-    session::{ArchiveSession, OpenOptions},
+    session::{ArchiveSession, OpenOptions, StageControl},
     EntryKind,
 };
 use smartzip_core::{EncodingMode, SmartZipError};
@@ -36,6 +36,14 @@ enum Request {
     Prefix {
         index: u32,
         length: usize,
+    },
+    ExtractPartialControlled {
+        members: Vec<u32>,
+        output: PathBuf,
+    },
+    ExtractControlled {
+        members: Vec<u32>,
+        output: PathBuf,
     },
     ExtractPartial {
         members: Vec<u32>,
@@ -142,8 +150,12 @@ impl Reply {
     }
 }
 
-async fn handle(state: &mut Option<ArchiveSession>, request: Request) -> WireResult<Reply> {
-    let cancel = CancellationToken::new();
+async fn handle(
+    state: &mut Option<ArchiveSession>,
+    request: Request,
+    cancel: CancellationToken,
+    control: Option<&StageControl>,
+) -> WireResult<Reply> {
     if let Request::Open {
         inputs,
         password,
@@ -179,7 +191,10 @@ async fn handle(state: &mut Option<ArchiveSession>, request: Request) -> WireRes
         return Ok(response);
     }
     let session = state.as_ref().ok_or("invalid_request")?;
-    let partial = matches!(request, Request::ExtractPartial { .. });
+    let partial = matches!(
+        request,
+        Request::ExtractPartial { .. } | Request::ExtractPartialControlled { .. }
+    );
     match request {
         Request::Read { .. } | Request::Prefix { .. } => {
             let chunk = match request {
@@ -198,7 +213,10 @@ async fn handle(state: &mut Option<ArchiveSession>, request: Request) -> WireRes
             reply.body = chunk.bytes;
             Ok(reply)
         }
-        Request::ExtractPartial { members, output } | Request::Extract { members, output } => {
+        Request::ExtractPartialControlled { members, output }
+        | Request::ExtractControlled { members, output }
+        | Request::ExtractPartial { members, output }
+        | Request::Extract { members, output } => {
             if members.is_empty()
                 || members.len() > MAX_MEMBERS
                 || !output.is_absolute()
@@ -210,7 +228,11 @@ async fn handle(state: &mut Option<ArchiveSession>, request: Request) -> WireRes
             if output.try_exists().map_err(|_| "io")? {
                 return Err("conflict");
             }
-            let batch = if partial {
+            let batch = if let Some(control) = control {
+                session
+                    .stage_controlled(&members, parent, partial, cancel.clone(), control)
+                    .await
+            } else if partial {
                 session
                     .stage_partial(&members, Some(parent), cancel.clone())
                     .await
@@ -263,26 +285,144 @@ async fn handle(state: &mut Option<ArchiveSession>, request: Request) -> WireRes
     }
 }
 
+// A single bounded reader owns stdin throughout the catalog lifetime. A
+// cancelled async read must never eat the first bytes of the next request.
+type Lines = tokio::sync::mpsc::Receiver<io::Result<Vec<u8>>>;
+fn lines() -> Lines {
+    let (send, receive) = tokio::sync::mpsc::channel(2);
+    std::thread::spawn(move || {
+        let mut input = io::stdin().lock();
+        loop {
+            let mut line = vec![];
+            match input
+                .by_ref()
+                .take(MAX_CONTROL + 1)
+                .read_until(b'\n', &mut line)
+            {
+                Ok(0) => break,
+                Ok(n) => {
+                    if send.blocking_send(Ok(line)).is_err() || n as u64 > MAX_CONTROL {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    let _ = send.blocking_send(Err(e));
+                    break;
+                }
+            }
+        }
+    });
+    receive
+}
+
+fn command(line: &[u8]) -> Option<u8> {
+    match line {
+        b"p\n" | b"r\n" | b"c\n" | b"p\r\n" | b"r\r\n" | b"c\r\n" => Some(line[0]),
+        _ => None,
+    }
+}
+
+async fn controlled(
+    session: &mut Option<ArchiveSession>,
+    request: Request,
+    input: &mut Lines,
+    pending: &mut Option<io::Result<Vec<u8>>>,
+    output: &mut impl Write,
+) -> io::Result<WireResult<Reply>> {
+    let control = StageControl::default();
+    let cancel = CancellationToken::new();
+    let operation = handle(session, request, cancel.clone(), Some(&control));
+    tokio::pin!(operation);
+    let mut sequence = 0u64;
+    let mut waiting = None;
+    // Serialize opposing transitions so a prior park cannot acknowledge a
+    // later pause. Cancellation and disconnect can interrupt either wait.
+    let mut deferred = None;
+    loop {
+        let state = tokio::select! {
+            result = &mut operation => return Ok(result),
+            line = async {
+                match deferred.take() {
+                    Some(line) => Some(line),
+                    None => input.recv().await,
+                }
+            }, if pending.is_none() && !cancel.is_cancelled() && (waiting.is_none() || deferred.is_none()) => {
+                let Some(line) = line else {
+                    waiting = None;
+                    cancel.cancel();
+                    continue;
+                };
+                let Some(byte) = line.as_ref().ok().and_then(|l| command(l)) else {
+                    *pending = Some(line);
+                    if waiting == Some(true) || control.parked() { cancel.cancel(); waiting = None; }
+                    continue;
+                };
+                if waiting.is_some() && byte != b'c' {
+                    deferred = Some(line);
+                    continue;
+                }
+                sequence += 1;
+                match byte {
+                    b'c' => { waiting = None; cancel.cancel(); "cancelling" }
+                    _ => {
+                        let pause = byte == b'p';
+                        control.pause(pause);
+                        if control.parked() != pause {
+                            waiting = Some(pause);
+                            continue;
+                        }
+                        if pause { "paused" } else { "running" }
+                    }
+                }
+            }
+            _ = tokio::time::sleep(std::time::Duration::from_millis(10)), if waiting.is_some() => {
+                let parked = control.parked();
+                if waiting != Some(parked) { continue; }
+                waiting = None;
+                if parked { "paused" } else { "running" }
+            }
+        };
+        if let Err(e) = writeln!(
+            output,
+            "{}",
+            json!({"event":"control","sequence":sequence,"state":state})
+        )
+        .and_then(|_| output.flush())
+        {
+            cancel.cancel();
+            let _ = operation.await;
+            return Err(e);
+        }
+    }
+}
+
 pub(super) async fn run() -> io::Result<()> {
     let mut state = None;
-    let mut stdin = io::stdin().lock();
+    let mut stdin = lines();
+    let mut pending: Option<io::Result<Vec<u8>>> = None;
     let mut stdout = io::BufWriter::new(io::stdout().lock());
-    let mut line = vec![];
     loop {
-        line.clear();
-        let n = stdin
-            .by_ref()
-            .take(MAX_CONTROL + 1)
-            .read_until(b'\n', &mut line)?;
-        if n == 0 {
-            break;
+        let line = match pending.take() {
+            Some(line) => line?,
+            None => match stdin.recv().await {
+                Some(line) => line?,
+                None => break,
+            },
+        };
+        // A command can cross the terminal reply in the other pipe.
+        if command(&line).is_some() {
+            continue;
         }
-        let too_large = n as u64 > MAX_CONTROL;
+        let too_large = line.len() as u64 > MAX_CONTROL;
         let response = if too_large {
             Err("limit")
         } else {
             match serde_json::from_slice(&line) {
-                Ok(request) => handle(&mut state, request).await,
+                Ok(
+                    request @ (Request::ExtractControlled { .. }
+                    | Request::ExtractPartialControlled { .. }),
+                ) => controlled(&mut state, request, &mut stdin, &mut pending, &mut stdout).await?,
+                Ok(request) => handle(&mut state, request, CancellationToken::new(), None).await,
                 Err(_) => Err("invalid_request"),
             }
         }

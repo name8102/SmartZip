@@ -345,3 +345,67 @@ fn service_uses_the_password_in_its_one_request() {
     let report: smartzip_sdk::Report = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report.status, "completed");
 }
+
+#[test]
+#[ignore = "native 7-Zip and archive worker"]
+fn session_park_cancel_resume_and_reuse_catalog() {
+    use serde_json::json;
+    use std::io::{BufRead, BufReader, Read};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let path = dir.join("data.zip");
+    let size = 64 << 20;
+    fs::write(&path, archive(&dir, &vec![42; size])).unwrap();
+    let mut child = process(&dir, &["session"]).spawn().unwrap();
+    let mut send = child.stdin.take().unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    fn next(input: &mut impl BufRead) -> Value {
+        let mut line = String::new();
+        input.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    }
+    writeln!(send, "{}", json!({"op":"open","inputs":[path]})).unwrap();
+    assert_eq!(next(&mut reader)["ok"], true);
+    for (op, action) in [
+        ("extract_controlled", "c"),
+        ("extract_partial_controlled", "r"),
+    ] {
+        let out = dir.join(op);
+        writeln!(send, "{}\np", json!({"op":op,"members":[0],"output":out})).unwrap();
+        assert_eq!(
+            next(&mut reader),
+            json!({"event":"control","state":"paused","sequence":1})
+        );
+        assert!(!out.exists());
+        writeln!(send, "{action}").unwrap();
+        let event = next(&mut reader);
+        assert_eq!(event["sequence"], 2);
+        let result = next(&mut reader);
+        if action == "c" {
+            assert_eq!(event["state"], "cancelling");
+            assert_eq!(result, json!({"ok":false,"error":"cancelled"}));
+            assert!(!out.exists());
+        } else {
+            assert_eq!(event["state"], "running");
+            assert_eq!(result["ok"], true);
+            assert_eq!(result["files"][0]["size"], size);
+            assert_eq!(result["failed"], json!([]));
+            assert_eq!(
+                fs::metadata(out.join("data.bin")).unwrap().len(),
+                size as u64
+            );
+        }
+        writeln!(
+            send,
+            "p\nr\nc\n{}",
+            json!({"op":"read","index":0,"offset":5,"length":3})
+        )
+        .unwrap();
+        assert_eq!(next(&mut reader)["length"], 3);
+        let mut body = [0; 3];
+        reader.read_exact(&mut body).unwrap();
+        assert_eq!(body, [42; 3]);
+    }
+    drop(send);
+    assert!(child.wait().unwrap().success());
+}

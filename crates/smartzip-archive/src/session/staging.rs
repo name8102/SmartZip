@@ -200,7 +200,53 @@ fn matches_crc(path: &Path, entry: &ArchiveEntry, cancel: &CancellationToken) ->
     Ok(hash.finalize() == expected)
 }
 
+/// One selection only. A pause request is not an acknowledgement: the native
+/// decoder must reach its gate and outstanding output must drain first.
+pub struct StageControl {
+    pause: tokio::sync::watch::Sender<bool>,
+    parked: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Default for StageControl {
+    fn default() -> Self {
+        Self {
+            pause: tokio::sync::watch::channel(false).0,
+            parked: Arc::default(),
+        }
+    }
+}
+
+impl StageControl {
+    pub fn pause(&self, value: bool) {
+        self.pause.send_replace(value);
+    }
+
+    pub fn parked(&self) -> bool {
+        self.parked.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
 impl ArchiveSession {
+    /// Controlled equivalent of stage() or stage_partial(). Use a fresh control
+    /// per operation; no gate survives into later reads on the same catalog.
+    pub async fn stage_controlled(
+        &self,
+        indices: &[u32],
+        parent: &Path,
+        partial: bool,
+        cancel: CancellationToken,
+        control: &StageControl,
+    ) -> Result<VerifiedBatch> {
+        let _guard = self.begin(&cancel).await?;
+        let mode = if partial {
+            Mode::Partial
+        } else {
+            Mode::Complete
+        };
+        self.decode_selection(indices, Some(parent), &cancel, mode, Some(control))
+            .await
+    }
+
     /// Decode selected regular files, never following archive links. Use a
     /// host-owned staging parent on the target filesystem for publication.
     pub async fn stage(
@@ -223,7 +269,7 @@ impl ArchiveSession {
         cancel: CancellationToken,
     ) -> Result<VerifiedBatch> {
         let _guard = self.begin(&cancel).await?;
-        self.decode_selection(indices, parent, &cancel, Mode::Partial)
+        self.decode_selection(indices, parent, &cancel, Mode::Partial, None)
             .await
     }
 
@@ -242,6 +288,7 @@ impl ArchiveSession {
             Some(parent),
             &cancel,
             Mode::Recovery { quarantine },
+            None,
         )
         .await
     }
@@ -252,7 +299,7 @@ impl ArchiveSession {
         parent: Option<&Path>,
         cancel: &CancellationToken,
     ) -> Result<VerifiedBatch> {
-        self.decode_selection(indices, parent, cancel, Mode::Complete)
+        self.decode_selection(indices, parent, cancel, Mode::Complete, None)
             .await
     }
 
@@ -262,6 +309,7 @@ impl ArchiveSession {
         parent: Option<&Path>,
         cancel: &CancellationToken,
         mode: Mode,
+        control: Option<&StageControl>,
     ) -> Result<VerifiedBatch> {
         let partial = mode != Mode::Complete;
         let quarantine = matches!(mode, Mode::Recovery { quarantine: true });
@@ -336,6 +384,12 @@ impl ArchiveSession {
             .with_output_budget(Arc::new(ByteBudget(AtomicU64::new(
                 self.options.byte_limit,
             ))));
+        let ctx = if let Some(control) = control {
+            ctx.with_pause(control.pause.subscribe())
+                .with_park_signal(control.parked.clone())
+        } else {
+            ctx
+        };
         let mut backend = self.backend.clone();
         if quarantine {
             backend.quarantine = selection
