@@ -174,6 +174,9 @@ impl IoPlan {
         T: Future,
     {
         let mut permit = admission.acquire(self, control, true).await?;
+        control
+            .parked
+            .store(false, std::sync::atomic::Ordering::Release);
         let mut requested = control.pause.subscribe();
         let (pause, receiver) = watch::channel(*requested.borrow());
         let operation = operation(receiver);
@@ -204,6 +207,7 @@ impl IoPlan {
                     // The producer remains paused until it holds all I/O seats
                     // again, and cancellation can still finish its own drain.
                     drop(drained);
+                    let _drain_guard = crate::task_manager::Flag::set(&control.drained);
                     tokio::select! {
                         value = &mut operation => return Ok(value),
                         next = admission.acquire(self, control, true) => {
@@ -334,6 +338,9 @@ impl Admission {
         loop {
             if control.token.is_cancelled() {
                 return Err(SmartZipError::Cancelled);
+            }
+            if !control.drained.load(std::sync::atomic::Ordering::Acquire) && *pause.borrow() {
+                control.ready().await?;
             }
             {
                 let mut queue = self.queue.lock().unwrap();

@@ -321,6 +321,7 @@ pub(super) async fn extract(
     verbose_routing: bool,
     policy: &smartzip_engine::CompiledRunPolicy,
     cancellation: tokio_util::sync::CancellationToken,
+    controlled: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let ExtractCommand {
         io,
@@ -437,6 +438,13 @@ pub(super) async fn extract(
     let duplicate_prompter = StdinDuplicatePrompter {
         lock: stdin_lock.clone(),
     };
+    let manager = controlled
+        .then(|| std::sync::Arc::new(smartzip_engine::task_manager::TaskManager::default()));
+    let engine = if let Some(manager) = &manager {
+        engine.with_task_manager(manager.clone())
+    } else {
+        engine
+    };
     let current_work = prepared.run(
         engine,
         backend,
@@ -459,7 +467,14 @@ pub(super) async fn extract(
             history: None,
         },
     );
-    let result = current_work.await?;
+    let result = if let Some(manager) = manager {
+        tokio::select! {
+            result = current_work => result?,
+            () = service::control(manager, cancellation) => unreachable!(),
+        }
+    } else {
+        current_work.await?
+    };
     let exit_code = result.status.exit_code() as i32;
     print_extract_result(
         &result,

@@ -11,7 +11,7 @@ serde.workspace = true
 serde_json.workspace = true
 anyhow = { version = "1", optional = true }
 tempfile = { workspace = true, optional = true }
-tokio = { version = "1.45", optional = true, features = ["rt", "process", "io-util"] }
+tokio = { version = "1.45", optional = true, features = ["rt", "process", "io-util", "macros", "sync"] }
 libc = { workspace = true, optional = true }
 
 [features]

@@ -3,7 +3,7 @@ use smartzip_core::{NodeId, Result, SmartZipError, TaskEvent, TaskEventKind};
 use std::{
     path::PathBuf,
     sync::{
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc, Mutex,
     },
 };
@@ -36,6 +36,9 @@ pub(crate) struct RootControl {
     pub token: CancellationToken,
     pub pause: watch::Sender<bool>,
     priority: Arc<AtomicU64>,
+    checkpoint: Arc<AtomicBool>,
+    pub parked: Arc<AtomicBool>,
+    pub drained: Arc<AtomicBool>,
 }
 
 impl RootControl {
@@ -44,6 +47,9 @@ impl RootControl {
             token,
             pause: watch::channel(false).0,
             priority: Arc::default(),
+            checkpoint: Arc::default(),
+            parked: Arc::default(),
+            drained: Arc::default(),
         }
     }
 
@@ -53,11 +59,28 @@ impl RootControl {
 
     pub async fn ready(&self) -> Result<()> {
         let mut pause = self.pause.subscribe();
+        if !*pause.borrow() && !self.token.is_cancelled() {
+            return Ok(());
+        }
+        let _guard = Flag::set(&self.checkpoint);
         tokio::select! {
             biased;
             _ = self.token.cancelled() => Err(SmartZipError::Cancelled),
             _ = pause.wait_for(|paused| !paused) => Ok(()),
         }
+    }
+}
+
+pub(crate) struct Flag<'a>(&'a AtomicBool);
+impl<'a> Flag<'a> {
+    pub fn set(value: &'a AtomicBool) -> Self {
+        value.store(true, Ordering::Release);
+        Self(value)
+    }
+}
+impl Drop for Flag<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
     }
 }
 
@@ -124,6 +147,29 @@ impl TaskManager {
         ));
         self.changed();
         (node_id, control)
+    }
+
+    /// Apply a service-wide intent also to roots registered since the last poll.
+    /// An idle decoder may acknowledge only after pending writes have drained.
+    pub fn pause_batch(&self, paused: bool) -> bool {
+        let mut roots = self.roots.lock().unwrap();
+        let mut live = false;
+        let mut stopped = true;
+        for (control, node) in roots.iter_mut() {
+            if node.root_outcome.is_some() || control.token.is_cancelled() {
+                continue;
+            }
+            live = true;
+            if node.pause_requested != paused {
+                control.pause.send_replace(paused);
+                node.pause_requested = paused;
+                self.changed();
+            }
+            stopped &= control.checkpoint.load(Ordering::Acquire)
+                || (control.drained.load(Ordering::Acquire)
+                    && control.parked.load(Ordering::Acquire));
+        }
+        live && paused && stopped
     }
 
     pub fn set_paused(&self, root: &NodeId, paused: bool) -> bool {

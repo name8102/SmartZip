@@ -144,6 +144,7 @@ pub(crate) enum Event {
         encrypted_indices: Vec<u32>,
         outputs: Vec<IndexedOutput>,
     },
+    Parked(bool),
     Progress {
         completed: u64,
         total: Option<u64>,
@@ -232,10 +233,17 @@ impl Control for Pipe {
         }
         let (state, wake) = &*self.control;
         // The control reader runs independently from the native decoder.
-        *wake
-            .wait_while(state.lock().unwrap(), |state| *state == b'p')
-            .unwrap()
-            == b'c'
+        let mut state = state.lock().unwrap();
+        if *state == b'p' {
+            if self.event(&Event::Parked(true)).is_err() {
+                return true;
+            }
+            state = wake.wait_while(state, |state| *state == b'p').unwrap();
+            if self.event(&Event::Parked(false)).is_err() {
+                return true;
+            }
+        }
+        *state == b'c'
     }
     fn item_result(&self, index: u32, result: i32) {
         if self.report_members {

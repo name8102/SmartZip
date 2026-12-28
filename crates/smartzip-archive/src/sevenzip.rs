@@ -441,6 +441,7 @@ impl SevenZipBackend {
                                 output.prepare_indexed(outputs);
                             }
                         }
+                        Some(Frame::Event(Event::Parked(value))) => context.worker_parked(value),
                         Some(Frame::Event(Event::Progress { completed, total })) => {
                             let progress = if let Some(total) = total.filter(|n| *n != 0) {
                                 smartzip_core::TaskProgress::percent(

@@ -240,6 +240,7 @@ impl Lane<'_, '_> {
                 .decode(&self.control, drain, |pause| async {
                     attempt_context = attempt_context
                         .with_pause(pause)
+                        .with_park_signal(self.control.parked.clone())
                         .with_output_sync(write_policy.sync);
                     let pool = if let Some(slots) = &slots {
                         let pool = super::network_writer::Writers::start(&publisher, writers)

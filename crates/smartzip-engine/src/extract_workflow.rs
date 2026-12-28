@@ -1420,7 +1420,12 @@ impl Lane<'_, '_> {
                             encoding: encoding.clone(),
                             password: password.map(|p| p.value.clone()),
                         },
-                        Arc::new(context.clone().with_pause(pause)),
+                        Arc::new(
+                            context
+                                .clone()
+                                .with_pause(pause)
+                                .with_park_signal(self.control.parked.clone()),
+                        ),
                     )
                 })
                 .await??;

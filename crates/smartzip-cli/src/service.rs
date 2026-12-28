@@ -2,15 +2,21 @@
 //! path as the CLI, without argv secrets or caller-controlled backend discovery.
 use super::*;
 use smartzip_sdk::{Group, Operation, Request, MAX_REQUEST};
-use std::io::Read;
+use std::io::{BufRead, Read};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-pub(super) fn read() -> Result<Request> {
+pub(super) fn read(controlled: bool) -> Result<Request> {
     let mut data = Vec::new();
-    std::io::stdin()
-        .take(MAX_REQUEST + 1)
-        .read_to_end(&mut data)?;
+    let mut input = std::io::stdin().lock().take(MAX_REQUEST + 1);
+    if controlled {
+        input.read_until(b'\n', &mut data)?;
+        if data.pop() != Some(b'\n') {
+            return Err("expected one bounded request line".into());
+        }
+    } else {
+        input.read_to_end(&mut data)?;
+    }
     if data.len() as u64 > MAX_REQUEST {
         return Err("service request too large".into());
     }
@@ -208,6 +214,59 @@ pub(super) fn prepare(original: Cli, request: Request) -> Result<(Cli, Option<cl
         candidates.push(value);
     }
     Ok((cli, Some(matches)))
+}
+
+// This future is dropped before emitting the result; no control frame may follow it.
+// Don't use tokio::io::stdin: runtime teardown waits for a blocking stdin read.
+pub(super) async fn control(
+    manager: std::sync::Arc<smartzip_engine::task_manager::TaskManager>,
+    cancellation: tokio_util::sync::CancellationToken,
+) {
+    let (send, mut receive) = tokio::sync::mpsc::channel(16);
+    std::thread::spawn(move || {
+        let mut input = std::io::stdin().lock();
+        let mut byte = [0];
+        while input.read_exact(&mut byte).is_ok() && send.blocking_send(byte[0]).is_ok() {}
+    });
+    let events = stream::Events {
+        command: "extract",
+        binary: false,
+    };
+    let mut sequence = 0u64;
+    let mut waiting = false;
+    loop {
+        let state = tokio::select! {
+            command = receive.recv() => {
+                sequence += 1;
+                match command {
+                    Some(b'p') => {
+                        waiting = !manager.pause_batch(true);
+                        if waiting {"pausing"} else {"paused"}
+                    }
+                    Some(b'r') => {
+                        manager.pause_batch(false);
+                        waiting=false;
+                        "running"
+                    }
+                    _ => { cancellation.cancel(); "cancelling" }
+                }
+            }
+            _ = tokio::time::sleep(std::time::Duration::from_millis(20)), if waiting => {
+                if !manager.pause_batch(true) {continue;}
+                waiting = false;
+                "paused"
+            }
+        };
+        if events
+            .emit(serde_json::json!({"event":"control","sequence":sequence,"state":state}))
+            .is_err()
+        {
+            cancellation.cancel();
+        }
+        if cancellation.is_cancelled() {
+            std::future::pending::<()>().await;
+        }
+    }
 }
 
 #[cfg(test)]

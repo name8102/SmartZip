@@ -355,7 +355,13 @@ async fn pause_stops_a_running_member_and_cancel_keeps_verified_output() {
             .expect("native worker must begin the large member");
             let root = manager.snapshot()[0].root_id.clone();
             manager.set_paused(&root, true);
-            tokio::time::sleep(Duration::from_millis(80)).await;
+            tokio::time::timeout(Duration::from_secs(8), async {
+                while !manager.pause_batch(true) {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .expect("the worker must park and pending writes drain");
             let paused = staged_size().unwrap();
             assert!(
                 paused < 256 * 1024 * 1024,

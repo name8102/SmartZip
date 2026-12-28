@@ -228,7 +228,11 @@ enum Command {
     /// Open a scoped archive session on stdin (NDJSON and framed binary output).
     Session,
     /// Non-interactive archive request on stdin.
-    Service,
+    Service {
+        /// A single JSON line followed by p (pause), r (resume) or c (cancel).
+        #[arg(long)]
+        controlled: bool,
+    },
     /// Manage passwords and archive memory using one JSON request on stdin.
     Library,
     /// Exchange incremental archive memory with a local FileFlux adapter.
@@ -263,7 +267,7 @@ enum Command {
 impl Command {
     fn json_output(&self) -> bool {
         match self {
-            Self::Session | Self::Service => true,
+            Self::Session | Self::Service { .. } => true,
             Self::Backup(out) | Self::Migrate { output: out, .. } => out.json,
             Self::Integrity(request) => request.json,
             Self::Write(_)
@@ -579,8 +583,9 @@ async fn run(
         return Ok(session::run().await?);
     }
     let mut selected_only = false;
-    let (mut cli, service_matches) = if matches!(cli.command, Command::Service) {
-        let request = service::read()?;
+    let controlled = matches!(cli.command, Command::Service { controlled: true });
+    let (mut cli, service_matches) = if matches!(cli.command, Command::Service { .. }) {
+        let request = service::read(controlled)?;
         // Volume validation can fail before an engine task is even created.
         // Use the requested framing for *every* exit, including setup errors.
         if request.events {
@@ -588,6 +593,9 @@ async fn run(
                 command: "extract",
                 binary: false,
             });
+        }
+        if controlled && (!request.events || request.op != smartzip_sdk::Operation::Extract) {
+            return Err("controlled service requires extraction with events".into());
         }
         if request.op == smartzip_sdk::Operation::Groups {
             return service::groups(request);
@@ -807,6 +815,7 @@ async fn run(
                 verbose_routing,
                 &policy,
                 cancellation.clone(),
+                controlled,
             )
             .await
         }
@@ -838,7 +847,7 @@ async fn run(
         | Command::Cat(_)
         | Command::Integrity(_)
         | Command::Session
-        | Command::Service
+        | Command::Service { .. }
         | Command::SyncBridge { .. }
         | Command::Library
         | Command::Backup(_)

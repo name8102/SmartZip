@@ -1,8 +1,10 @@
 //! A supervised, selection-scoped SmartZip workflow. Every attempt owns
 //! its staging directory until a verified delivery is explicitly retained.
 //! Dropping the future kills the worker; dropping a delivery rolls it back.
+mod control;
 use crate::{Group, Operation, Report, Request, Rules};
 use anyhow::{bail, ensure, Context, Result};
+pub use control::{Control, State};
 use std::{
     collections::HashSet,
     fs,
@@ -133,6 +135,8 @@ pub enum Phase {
 #[derive(serde::Deserialize)]
 struct Event {
     event: String,
+    sequence: Option<u64>,
+    state: Option<String>,
     phase: Option<Phase>,
     depth: Option<usize>,
     percent: Option<f32>,
@@ -141,6 +145,7 @@ struct Event {
 
 #[derive(Clone)]
 pub struct Client {
+    control: Option<Control>,
     observer: Option<Arc<dyn Fn(Progress) + Send + Sync>>,
     depth: usize,
     state: PathBuf,
@@ -154,9 +159,22 @@ impl Client {
         Self {
             state: state.into(),
             observer: None,
+            control: None,
             depth: 0,
             min_free_bytes: 1 << 30,
         }
+    }
+
+    pub fn with_control(mut self, control: Control) -> Self {
+        self.control = Some(control);
+        self
+    }
+
+    async fn checkpoint(&self) -> Result<()> {
+        if let Some(control) = &self.control {
+            control.checkpoint().await?;
+        }
+        Ok(())
     }
 
     pub fn min_free_bytes(mut self, bytes: u64) -> Self {
@@ -213,21 +231,36 @@ impl Client {
     }
 
     async fn call(&self, request: Request) -> Result<(bool, Report)> {
-        let bytes = request.encode()?;
+        self.checkpoint().await?;
+        let mut bytes = request.encode()?;
         let mut cmd = self.command()?;
         if let Some(out) = request.output {
             cmd.env("TMPDIR", out);
         }
+        cmd.arg("service");
+        let control = self.control.as_ref().filter(|_| request.events);
+        if control.is_some() {
+            cmd.arg("--controlled");
+            bytes.push(b'\n');
+        }
         let mut child = cmd
-            .arg("service")
             .stdout(Stdio::piped())
             .spawn()
             .context("无法启动 SmartZip")?;
-        child.stdin.take().unwrap().write_all(&bytes).await?;
+        let mut input = child.stdin.take().unwrap();
+        input.write_all(&bytes).await?;
         let stdout = child.stdout.take().unwrap();
-        let report = if request.events {
-            self.events(stdout).await?
+        let session = control::Session::default();
+        let report = if let Some(control) = control {
+            tokio::select! {
+                report=self.events(stdout,&session)=>report?,
+                ()=session.drive(control,input)=>unreachable!(),
+            }
+        } else if request.events {
+            drop(input);
+            self.events(stdout, &session).await?
         } else {
+            drop(input);
             let mut response = Vec::new();
             stdout
                 .take(MAX_REPORT + 1)
@@ -238,10 +271,16 @@ impl Client {
                 .await?
                 .context("SmartZip 没有返回有效报告")?
         };
-        Ok((child.wait().await?.success(), report))
+        let status = child.wait().await?;
+        self.checkpoint().await?;
+        Ok((status.success(), report))
     }
 
-    async fn events(&self, stdout: impl tokio::io::AsyncRead + Unpin) -> Result<Report> {
+    async fn events(
+        &self,
+        stdout: impl tokio::io::AsyncRead + Unpin,
+        session: &control::Session,
+    ) -> Result<Report> {
         let mut reader = BufReader::new(stdout);
         let mut line = Vec::new();
         let mut current = Progress {
@@ -271,6 +310,14 @@ impl Client {
             }
             .context("SmartZip 事件无效")?;
             let next = match e.event.as_str() {
+                "control" => {
+                    if let (Some(control), Some("paused"), Some(seq)) =
+                        (&self.control, e.state.as_deref(), e.sequence)
+                    {
+                        session.acknowledge(control, seq);
+                    }
+                    continue;
+                }
                 "result" => {
                     result = Some(e.result.context("SmartZip 没有返回有效报告")?);
                     continue;
@@ -411,6 +458,7 @@ impl Client {
             ensure!(!paths.is_empty(), "压缩包内没有可用文件");
             previous = Some((delivery.stage, delivery.root));
         }
+        self.checkpoint().await?;
         if let Some((_stage, root)) = previous {
             fs::rename(root, out)?;
             Ok(true)
@@ -462,13 +510,15 @@ impl Client {
             }
         }
         request.rules = rules;
-        request.events = self.observer.is_some();
+        request.events = self.observer.is_some() || self.control.is_some();
         self.phase(Phase::Detecting);
         let (success, report) = self.call(request).await?;
         check(&report, success, "completed")?;
         self.phase(Phase::Verifying);
         let raw = matches!(mode, Mode::Layer);
-        tokio::task::spawn_blocking(move || manifest(stage, report, raw)).await?
+        let delivery = tokio::task::spawn_blocking(move || manifest(stage, report, raw)).await??;
+        self.checkpoint().await?;
+        Ok(delivery)
     }
 }
 
@@ -597,7 +647,9 @@ mod tests {
 {"event":"phase","phase":"finalizing","depth":1}
 "#;
         let rt = tokio::runtime::Builder::new_current_thread().build()?;
-        assert!(rt.block_on(client.events(&frames[..])).is_err());
+        assert!(rt
+            .block_on(client.events(&frames[..], &control::Session::default()))
+            .is_err());
         let actual = seen.lock().unwrap();
         assert_eq!(actual.len(), 3);
         assert_eq!(
@@ -611,7 +663,11 @@ mod tests {
         assert_eq!(actual[2].percent, None);
         drop(actual);
         let result = br#"{"event":"result","result":{"status":"completed"}}"#;
-        assert_eq!(rt.block_on(client.events(&result[..]))?.status, "completed");
+        assert_eq!(
+            rt.block_on(client.events(&result[..], &control::Session::default()))?
+                .status,
+            "completed"
+        );
         Ok(())
     }
 

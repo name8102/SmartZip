@@ -29,6 +29,12 @@ Rust 服务优先用与安装包同版本的 [smartzip-sdk](../crates/smartzip-s
 - 单归档可指定非空的 `members: [0, 3]`，不再递归。默认只解一层；递归时除 `keep_extensions` 外还默认保留展开后的内部归档，显式设置 `keep_nested: false` 才删除本次完整交付的内部归档，用 `max_nested_candidates` 限制候选数。默认拒绝链接和特殊成员；确有需要可显式设 `reject_links: false`。可指定 `scan_embedded`、`encoding`、`layout`，规则名和取值见[配置](configuration.md)与 [Rules 定义](../crates/smartzip-sdk/src/lib.rs)。服务配置不包含特定业务的扩展名或发布策略。
 - `list`、`test`、`extract` 的可选 `password` 是非空单行字符串，空格原样保留。默认先作为候选保存，验证成功再建立归档关联；`temporary: true` 不保存新密码。无需持久状态时用 `--stateless` 代替 `--db`。
 
+## 控制正在执行的解压
+
+为一次顺序工作流创建一个 `smartzip_sdk::client::Control::default()`，将克隆交给 `Client::with_control`。使用另一份句柄调用 `pause()`、`resume()`、`cancel()` 并检查 `state()`。不要跨并发任务复用。正在识别、分组、验证交付的工作会在下个安全边界停下；解压时保留原解码会话和输出锁，等待原生 worker 停止、写入排空、释放调度名额后，才从 `Pausing` 变为 `Paused`。恢复会重新竞争资源。取消不可逆，仍需等待工作流返回，由调用方决定已经交付的内容如何处理。重启后不能从原解码位置继续。
+
+直接监督子进程时用 `service --controlled`，只支持 `op=extract` 且 `events=true`。将请求写成单行 JSON 加换行，保持标准输入打开，随后每条指令写一个字节（无换行）：`p` 暂停、`r` 继续、`c` 取消；断开或无效指令也会请求取消。持续读取标准输出，避免阻塞进度、控制和报告。新增的 `control` 事件中 `sequence` 是本进程内从 1 开始的指令序号，`state` 为 `pausing`、`paused`、`running`（解除暂停）或 `cancelling`。只认最新指令的确认。已完成的工作可能先于控制请求返回；最终以唯一的 `result` 和退出码为准，130 表示取消。原始协议调用者自管暂存，不以取消代替回收。
+
 只需要按索引把成员交给自有 writer 时，不必引入上面的任务模型。可在隔离进程里直接使用 `smartzip-sevenzip`，或使用同一包的 [smartzip-stream](../crates/smartzip-archive/src/bin/smartzip-stream.rs) 协议。两者共用一份原生库，不需要解析 7z 文本输出。
 
 `smartzip-stream PATH --zip` 只接受 ZIP。`smartzip-stream PATH --tar-limit BYTES` 将 gzip、xz、bzip2、zstd 包装的 tar 作为一个目录读取；外层写入有实际字节上限的匿名临时文件，验证通过后才打开内层 tar。其他容器直接读取。临时文件位置由调用方的 `TMPDIR` 决定。

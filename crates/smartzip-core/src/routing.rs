@@ -131,6 +131,7 @@ pub struct TaskExecutionContext {
     verified_bytes: Option<Arc<VerifiedBytesSink>>,
     header_password: Option<Arc<str>>,
     signature_patterns: Option<Arc<Vec<Vec<u8>>>>,
+    parked: Option<Arc<std::sync::atomic::AtomicBool>>,
     pause: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
@@ -165,6 +166,7 @@ impl TaskExecutionContext {
             verified_bytes: None,
             header_password: None,
             signature_patterns: None,
+            parked: None,
             pause: None,
         }
     }
@@ -211,6 +213,17 @@ impl TaskExecutionContext {
     pub fn with_pause(mut self, pause: tokio::sync::watch::Receiver<bool>) -> Self {
         self.pause = Some(pause);
         self
+    }
+
+    pub fn with_park_signal(mut self, signal: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.parked = Some(signal);
+        self
+    }
+
+    pub fn worker_parked(&self, parked: bool) {
+        if let Some(signal) = &self.parked {
+            signal.store(parked, std::sync::atomic::Ordering::Release);
+        }
     }
 
     pub fn pause(&self) -> Option<tokio::sync::watch::Receiver<bool>> {
@@ -290,6 +303,7 @@ impl TaskExecutionContext {
             verified_bytes: self.verified_bytes.clone(),
             header_password: self.header_password.clone(),
             signature_patterns: self.signature_patterns.clone(),
+            parked: self.parked.clone(),
             pause: self.pause.clone(),
         }
     }

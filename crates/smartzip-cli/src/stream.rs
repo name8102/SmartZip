@@ -144,6 +144,9 @@ pub(super) fn report(
     obj.entry("command").or_insert(json!(command));
     obj.entry("status").or_insert(json!(status(exit_code)));
     obj.entry("exit_code").or_insert(json!(exit_code));
+    if exit_code == 130 {
+        obj.insert("category".into(), json!("cancelled"));
+    }
     if events {
         obj.remove("events");
         Events{command,binary:false}.emit(json!({"event":"result","exit_code":exit_code,"status":status(exit_code),"category":value.get("category"),"result":value}))?;
