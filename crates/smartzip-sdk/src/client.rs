@@ -557,8 +557,9 @@ fn manifest(stage: tempfile::TempDir, report: Report, raw: bool) -> Result<Deliv
             "解压根目录无效"
         );
     }
-    // Consumed nested inputs remain in their parent's manifest. Only the
-    // verified leaves of this invocation are eligible for publication.
+    // Extracting a nested input does not imply removing it. In particular
+    // an embedded payload leaves its carrier intact. Verify it like any
+    // other written member, but publish only the leaves.
     let consumed: HashSet<_> = report
         .archive_results
         .iter()
@@ -588,9 +589,6 @@ fn manifest(stage: tempfile::TempDir, report: Report, raw: bool) -> Result<Deliv
             ensure!(m.status == "written", "有未确认写入的解压成员");
             written += 1;
             let path = m.output.context("解压成员缺少实际位置")?;
-            if consumed.contains(&path) {
-                continue;
-            }
             ensure!(
                 path.starts_with(&root)
                     && path
@@ -601,7 +599,9 @@ fn manifest(stage: tempfile::TempDir, report: Report, raw: bool) -> Result<Deliv
                     && expected.insert(path.clone()),
                 "路径超出解压目录、重复或布局已变化"
             );
-            files.push((path, m.index));
+            if !consumed.contains(&path) {
+                files.push((path, m.index));
+            }
         }
         ensure!(written == archive.written, "SmartZip 成员清单不完整");
     }
@@ -615,13 +615,27 @@ fn manifest(stage: tempfile::TempDir, report: Report, raw: bool) -> Result<Deliv
             if meta.is_dir() {
                 stack.push(path);
             } else {
+                let relative = path.strip_prefix(target)?;
                 ensure!(
-                    meta.is_file() && meta.nlink() == 1 && expected.remove(&path),
-                    "解压结果含链接、特殊文件或未报告的成员"
+                    meta.is_file(),
+                    "解压结果含链接或特殊文件：{}",
+                    relative.display()
+                );
+                ensure!(
+                    meta.nlink() == 1,
+                    "解压结果含硬链接：{}",
+                    relative.display()
+                );
+                ensure!(
+                    expected.remove(&path),
+                    "解压清单未报告成员：{}",
+                    relative.display()
                 );
             }
         }
     }
+    // The engine may reclaim whole inner archives after decoding.
+    expected.retain(|path| !consumed.contains(path));
     ensure!(expected.is_empty(), "解压结果缺少清单成员");
     Ok(Delivery {
         stage,
@@ -684,6 +698,39 @@ mod tests {
             }]
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn nested_carriers_are_verified_but_not_published() -> Result<()> {
+        for mode in ["retained", "removed", "link", "extra", "missing"] {
+            let stage = tempfile::tempdir()?;
+            let root = stage.path();
+            let input = root.join("entry");
+            let leaf = root.join("page");
+            let mut data = report(root);
+            data.archive_results
+                .push(serde_json::from_value(serde_json::json!({
+                    "candidate":{"path":input, "depth":1},
+                    "output":root, "status":"extracted", "written":1,
+                    "manifest":[{"original":"page","output":leaf,"status":"written"}]
+                }))?);
+            if mode != "missing" {
+                fs::write(&leaf, b"page")?;
+            }
+            match mode {
+                "removed" => (),
+                "link" => std::os::unix::fs::symlink(&leaf, &input)?,
+                "extra" => fs::write(root.join("unlisted"), b"extra")?,
+                _ => fs::write(input, b"carrier")?,
+            }
+            let result = manifest(stage, data, false);
+            if matches!(mode, "retained" | "removed") {
+                assert_eq!(result?.files, [(leaf, None)]);
+            } else {
+                assert!(result.is_err(), "{mode}");
+            }
+        }
+        Ok(())
     }
 
     #[test]
