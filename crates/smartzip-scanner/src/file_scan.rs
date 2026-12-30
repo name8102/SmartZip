@@ -308,6 +308,7 @@ fn parse(
             let mut reader = Stream::new(input, offset);
             let mut output = [0; 64 * 1024];
             let mut complete = false;
+            let mut padding_only = format == Lzma;
             loop {
                 use io::BufRead;
                 let bytes = reader.fill_buf().ok()?;
@@ -322,7 +323,14 @@ fn parse(
                         xz2::stream::Action::Run
                     },
                 );
-                reader.consume((decoder.total_in() - before_in) as usize);
+                let used = (decoder.total_in() - before_in) as usize;
+                if padding_only {
+                    // Count only the coded bytes actually consumed, excluding
+                    // the 13-byte LZMA_Alone header and any following payload.
+                    let skip = 13u64.saturating_sub(before_in) as usize;
+                    padding_only = bytes[skip.min(used)..used].iter().all(|&b| b == 0);
+                }
+                reader.consume(used);
                 match status {
                     Ok(xz2::stream::Status::StreamEnd) => {
                         complete = true;
@@ -347,6 +355,7 @@ fn parse(
                     Confidence::from_binwalk(crate::lzma::confidence(
                         decoder.total_in(),
                         decoder.total_out(),
+                        padding_only,
                     ))
                 } else if complete {
                     Confidence::High

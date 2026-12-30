@@ -191,3 +191,34 @@ fn mp4_metadata_that_decodes_as_empty_lzma_is_not_a_default_finding() {
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].confidence, Confidence::Low);
 }
+
+#[test]
+fn section_padding_is_not_a_payload_beside_real_archives() {
+    // Last 2 bytes of a section header field followed by PE section flags
+    // 0xc0000040 and alignment padding. A decoder can consume 50 bytes
+    // here and produce 192 bytes, even though the coded body is all zeros.
+    let mut carrier = vec![0; 1024];
+    carrier[..2].copy_from_slice(b"MZ");
+    carrier[412..416].copy_from_slice(&0xc0000040_u32.to_le_bytes());
+    let scanner = EmbeddedScanner::default();
+    assert!(scanner.scan_bytes(&carrier).is_empty());
+    let low = EmbeddedScanner::new(ScannerConfig {
+        min_confidence: Confidence::Low,
+        include_formats: vec![ArchiveFormat::Lzma],
+        ..Default::default()
+    });
+    let weak = low.scan_bytes(&carrier);
+    assert_eq!(weak.len(), 1);
+    assert_eq!((weak[0].offset, weak[0].confidence), (410, Confidence::Low));
+
+    let archive = zip(CompressionMethod::Stored, None);
+    let zeros = lzma(16384, false, &[0; 192], true);
+    carrier.extend_from_slice(&archive);
+    carrier.extend_from_slice(&zeros);
+    let findings = scanner.scan_bytes(&carrier);
+    assert_eq!(findings.len(), 2, "{findings:?}");
+    assert_eq!(findings[0].format, ArchiveFormat::Zip);
+    assert_eq!(findings[0].offset, 1024);
+    assert_eq!(findings[1].format, ArchiveFormat::Lzma);
+    assert_eq!(findings[1].offset, 1024 + archive.len() as u64);
+}

@@ -30,11 +30,13 @@ pub(super) fn valid_header(data: &[u8]) -> bool {
     data.len() >= 14 && data[0] < 225 && data[13] == 0
 }
 
-pub(super) fn confidence(consumed: u64, produced: u64) -> u8 {
+pub(super) fn confidence(consumed: u64, produced: u64, padding_only: bool) -> u8 {
     // A zero-size header followed by five range-coder bytes is technically
     // decodable, but common in ordinary binary metadata. Without an EOS
     // marker or any output it is weak evidence, not a checked payload.
-    if consumed == 18 && produced == 0 {
+    // A known, nonzero output length can also terminate decoding with
+    // no EOS in the middle of alignment padding (e.g. a PE section table).
+    if padding_only || (consumed == 18 && produced == 0) {
         CONFIDENCE_LOW
     } else {
         CONFIDENCE_HIGH
