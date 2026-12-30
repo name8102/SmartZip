@@ -3,6 +3,7 @@
 //! Never log the request. A report is not a commit without a successful exit.
 #[cfg(all(feature = "client", unix))]
 pub mod client;
+pub mod probe;
 #[cfg(all(feature = "stream", unix))]
 pub mod stream;
 use serde::{Deserialize, Serialize};

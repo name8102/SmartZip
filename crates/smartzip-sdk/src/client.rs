@@ -2,6 +2,7 @@
 //! its staging directory until a verified delivery is explicitly retained.
 //! Dropping the future kills the worker; dropping a delivery rolls it back.
 mod control;
+use crate::probe::{self, Detection, Probe};
 use crate::{Group, Operation, Report, Request, Rules};
 use anyhow::{bail, ensure, Context, Result};
 pub use control::{Control, State};
@@ -150,6 +151,7 @@ pub struct Client {
     depth: usize,
     state: PathBuf,
     min_free_bytes: u64,
+    detection: Detection,
 }
 
 impl Client {
@@ -162,6 +164,37 @@ impl Client {
             control: None,
             depth: 0,
             min_free_bytes: 1 << 30,
+            detection: Detection::Auto,
+        }
+    }
+
+    pub fn with_detection(mut self, detection: Detection) -> Self {
+        self.detection = detection;
+        self
+    }
+
+    /// For domain importers that already ruled out a finished product.
+    /// Named archives and volume sets go straight to the actual decoder.
+    pub async fn is_archive(&self, group: &Group) -> Result<bool> {
+        self.checkpoint().await?;
+        if group.paths().len() != 1
+            || group.category.is_some()
+            || probe::archive_name(&group.paths()[0])
+        {
+            return Ok(true);
+        }
+        let path = group.paths()[0].clone();
+        let policy = self.detection;
+        let evidence = tokio::task::spawn_blocking(move || {
+            let mut file = fs::File::open(path)?;
+            let size = file.metadata()?.len();
+            probe::probe(&mut file, size, policy)
+        })
+        .await??;
+        match evidence {
+            Probe::NoHint => Ok(false),
+            Probe::Direct => Ok(true),
+            Probe::Inspect => self.detect(group).await,
         }
     }
 
@@ -424,7 +457,7 @@ impl Client {
                 }
                 break;
             };
-            if !(force && depth == 0) && !layer.detect(group).await? {
+            if !(force && depth == 0) && !layer.is_archive(group).await? {
                 break;
             }
             ensure!(depth < 16, "归档包装层数过多");
@@ -492,7 +525,7 @@ impl Client {
         let mut rules = Rules {
             min_free_bytes: Some(self.min_free_bytes),
             reject_links: Some(true),
-            scan_embedded: Some(true),
+            scan_embedded: Some(self.detection != Detection::Skip),
             ..Default::default()
         };
         match mode {
