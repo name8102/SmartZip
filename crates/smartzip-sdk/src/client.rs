@@ -22,26 +22,40 @@ use tokio::{
 
 const MAX_REPORT: u64 = 128 << 20;
 
-#[derive(Debug)]
-pub struct ArchivePassword;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArchivePassword {
+    Required,
+    Wrong,
+    Indeterminate,
+}
+
+impl ArchivePassword {
+    fn category(category: &str) -> Option<Self> {
+        match category {
+            "password_required" => Some(Self::Required),
+            "wrong_password" => Some(Self::Wrong),
+            "password_indeterminate" => Some(Self::Indeterminate),
+            _ => None,
+        }
+    }
+}
 
 impl std::fmt::Display for ArchivePassword {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("压缩包需要密码或密码不正确")
+        f.write_str(match self {
+            Self::Required => "压缩包需要密码",
+            Self::Wrong => "压缩包密码不正确",
+            Self::Indeterminate => "无法验证密码或加密数据，请核对密码和文件完整性",
+        })
     }
 }
 impl std::error::Error for ArchivePassword {}
 
-fn is_password(category: &str) -> bool {
-    matches!(
-        category,
-        "password_required" | "password_indeterminate" | "wrong_password"
-    )
-}
-
 fn failure(category: &str) -> anyhow::Error {
+    if let Some(error) = ArchivePassword::category(category) {
+        return error.into();
+    }
     let message = match category {
-        c if is_password(c) => return ArchivePassword.into(),
         "incomplete_volumes" => "分卷不完整，请一起选择所有分卷",
         "ambiguous_volumes" => "分卷顺序不明确，请检查选择的文件",
         "corrupt_archive" => "压缩包损坏或下载不完整",
@@ -64,8 +78,8 @@ fn check(report: &Report, success: bool, expected: &str) -> Result<()> {
         return Ok(());
     }
     // Do not expose raw diagnostics: the request can contain credentials.
-    if report.categories().any(is_password) {
-        return Err(ArchivePassword.into());
+    if let Some(error) = report.categories().find_map(ArchivePassword::category) {
+        return Err(error.into());
     }
     Err(failure(report.categories().next().unwrap_or_default()))
 }
@@ -152,6 +166,7 @@ pub struct Client {
     state: PathBuf,
     min_free_bytes: u64,
     detection: Detection,
+    temporary_password: bool,
 }
 
 impl Client {
@@ -165,7 +180,15 @@ impl Client {
             depth: 0,
             min_free_bytes: 1 << 30,
             detection: Detection::Auto,
+            temporary_password: false,
         }
+    }
+
+    /// Read existing candidates but never save credentials supplied to extract.
+    /// Explicit library edits via add_password are unaffected.
+    pub fn with_temporary_password(mut self) -> Self {
+        self.temporary_password = true;
+        self
     }
 
     pub fn with_detection(mut self, detection: Detection) -> Self {
@@ -521,6 +544,7 @@ impl Client {
         if let Some(value) = secret.filter(|s| !s.is_empty()) {
             password(value)?;
             request.password = Some(value.to_owned());
+            request.temporary = self.temporary_password;
         }
         let mut rules = Rules {
             min_free_bytes: Some(self.min_free_bytes),
@@ -806,12 +830,20 @@ mod tests {
     #[test]
     fn structured_member_challenge_is_not_a_format_fallback() {
         let mut data = report(Path::new("out"));
-        data.archive_results[0].member_failures.push(crate::Issue {
-            category: Some("wrong_password".into()),
-        });
+        data.archive_results[0]
+            .member_failures
+            .push(crate::Issue { category: None });
         data.category = Some("backend_error".into());
-        assert!(check(&data, false, "completed")
-            .unwrap_err()
-            .is::<ArchivePassword>());
+        for (category, expected) in [
+            ("password_required", ArchivePassword::Required),
+            ("wrong_password", ArchivePassword::Wrong),
+            ("password_indeterminate", ArchivePassword::Indeterminate),
+        ] {
+            data.archive_results[0].member_failures[0].category = Some(category.into());
+            let error = check(&data, false, "completed").unwrap_err();
+            assert!(error.is::<ArchivePassword>());
+            assert_eq!(error.downcast_ref::<ArchivePassword>(), Some(&expected));
+            assert_eq!(failure(category).to_string(), expected.to_string());
+        }
     }
 }
