@@ -899,7 +899,16 @@ impl Lane<'_, '_> {
             });
         }
         let mut outputs = Vec::with_capacity(findings.len());
-        for (index, finding) in findings.into_iter().enumerate() {
+        let mut findings = findings.into_iter().enumerate().peekable();
+        while let Some((index, mut finding)) = findings.next() {
+            // An unresolved ZIP would otherwise read to the last EOCD in the
+            // carrier, decoding every later payload once for each uncertain
+            // header. No two selected payloads may share that same tail.
+            if finding.format == ArchiveFormat::Zip && finding.size.is_none() {
+                finding.size = findings
+                    .peek()
+                    .and_then(|(_, next)| next.offset.checked_sub(finding.offset));
+            }
             let mut payload = candidate.clone();
             let carrier = multiple
                 || finding.offset != 0

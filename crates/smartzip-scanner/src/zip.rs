@@ -91,12 +91,14 @@ fn check_file_directory(
     let mut size = u32_at(&header, 12)? as u64;
     let mut offset = u32_at(&header, 16)? as u64;
     let mut directory_end = eocd;
-    if count == u16::MAX as u64 || size == u32::MAX as u64 || offset == u32::MAX as u64 {
-        let locator_position = eocd.checked_sub(20)?;
-        let locator = input.read(locator_position, 20)?;
-        if !locator.starts_with(b"PK\x06\x07") {
-            return None;
-        }
+    // Some writers emit ZIP64 end records even when all legacy fields fit.
+    // The central directory then ends before the ZIP64 record, not the EOCD.
+    if let Some(locator) = eocd
+        .checked_sub(20)
+        .and_then(|at| input.read(at, 20))
+        .filter(|record| record.starts_with(b"PK\x06\x07"))
+    {
+        let locator_position = eocd - 20;
         let declared = u64_at(&locator, 8)?;
         let mut record = None;
         for position in [
@@ -145,6 +147,7 @@ fn check_file_directory(
     let mut cursor = directory_start;
     let mut references_start = false;
     let mut next_local = start;
+    let mut descriptor = None;
     for _ in 0..count {
         let entry = input.read(cursor, 46)?;
         if !entry.starts_with(b"PK\x01\x02") {
@@ -160,7 +163,10 @@ fn check_file_directory(
         let name_extra = input.read(cursor + 46, name_size + extra_size)?;
         let (name, extra) = name_extra.split_at(name_size);
         let local = u64::try_from(local_offset(&entry, extra)? as i128 + adjustment).ok()?;
-        if local < start || local >= directory_start || (contiguous && local != next_local) {
+        if local < start
+            || local >= directory_start
+            || (contiguous && !record_ends_at(input, next_local, descriptor, local)?)
+        {
             return None;
         }
         let local_header = input.read(local, 30 + name_size)?;
@@ -171,26 +177,25 @@ fn check_file_directory(
             return None;
         }
         if contiguous {
-            // Sizes are trustworthy enough to skip payload only when the
-            // local header and the directory agree. Stream-written ZIPs with
-            // a data descriptor keep the general search for now.
-            if (u16_at(&local_header, 6)? | u16_at(&entry, 8)?) & 8 != 0 {
-                return None;
-            }
             let local_extra_size = u16_at(&local_header, 28)? as usize;
             let packed = packed_size(&entry, 20, extra)?;
             let extra_start = local.checked_add(30 + name_size as u64)?;
-            let local_extra = if u32_at(&local_header, 18)? == u32::MAX {
-                input.read(extra_start, local_extra_size)?
-            } else {
-                Vec::new()
-            };
-            if packed_size(&local_header, 18, &local_extra)? != packed {
-                return None;
-            }
             next_local = extra_start
                 .checked_add(local_extra_size as u64)?
                 .checked_add(packed)?;
+            descriptor = if (u16_at(&local_header, 6)? | u16_at(&entry, 8)?) & 8 != 0 {
+                Some(packed)
+            } else {
+                let local_extra = if u32_at(&local_header, 18)? == u32::MAX {
+                    input.read(extra_start, local_extra_size)?
+                } else {
+                    Vec::new()
+                };
+                if packed_size(&local_header, 18, &local_extra)? != packed {
+                    return None;
+                }
+                None
+            };
             if next_local > directory_start {
                 return None;
             }
@@ -198,8 +203,66 @@ fn check_file_directory(
         references_start |= local == start;
         cursor = record_end;
     }
-    (references_start && cursor == directory_end && (!contiguous || next_local == directory_start))
-        .then_some(end)
+    (references_start
+        && cursor == directory_end
+        && (!contiguous || record_ends_at(input, next_local, descriptor, directory_start)?))
+    .then_some(end)
+}
+
+// Streaming writers may use classic and ZIP64 descriptors in the same
+// archive, even when the packed size fits in 32 bits. Use the physical gap.
+fn record_ends_at(
+    input: &mut crate::file_scan::Input<'_>,
+    end: u64,
+    descriptor: Option<u64>,
+    next: u64,
+) -> Option<bool> {
+    let Some(packed) = descriptor else {
+        return Some(end == next);
+    };
+    let len = next.checked_sub(end)?;
+    if !matches!(len, 12 | 16 | 20 | 24) {
+        return None;
+    }
+    Some(descriptor_size(&input.read(end, len as usize)?) == Some(packed))
+}
+
+fn descriptor_size(bytes: &[u8]) -> Option<u64> {
+    let body = match bytes.len() {
+        16 | 24 => bytes.strip_prefix(b"PK\x07\x08")?,
+        12 | 20 => bytes,
+        _ => return None,
+    };
+    if body.len() == 12 {
+        Some(u32_at(body, 4)? as u64)
+    } else {
+        u64_at(body, 4)
+    }
+}
+
+// A damaged directory may leave every local file header as a separate
+// medium-confidence finding. Detect exact record adjacency without claiming
+// the whole archive is valid or suppressing a separately verified payload.
+pub(super) fn follows(
+    input: &mut crate::file_scan::Input<'_>,
+    previous: u64,
+    next: u64,
+) -> Option<bool> {
+    let header = input.read(previous, 30)?;
+    let data = previous.checked_add(local_header_size(&header)? as u64)?;
+    let span = next.checked_sub(data)?;
+    if u16_at(&header, 6)? & 8 == 0 {
+        let extra_size = u16_at(&header, 28)? as usize;
+        let extra = input.read(data - extra_size as u64, extra_size)?;
+        return Some(packed_size(&header, 18, &extra)? == span);
+    }
+    let n = span.min(24);
+    let tail = input.read(next - n, n as usize)?;
+    Some(
+        [12, 16, 20, 24].into_iter().any(|len| {
+            n >= len && descriptor_size(&tail[(n - len) as usize..]) == Some(span - len)
+        }),
+    )
 }
 
 #[cfg(test)]
@@ -340,6 +403,94 @@ mod tests {
         assert_eq!(findings.len(), 2);
         assert_eq!(findings[0].size, Some(outer.len() as u64));
         assert_eq!(findings[1].offset, outer.len() as u64);
+    }
+
+    // Two streamed records use different descriptor widths. All legacy EOCD
+    // values still fit, so the locator alone announces the ZIP64 end records.
+    fn streamed_zip64() -> Vec<u8> {
+        let source = archive(&[("a", b"first"), ("b", b"second")]);
+        let eocd = source.len() - 22;
+        let mut cursor = u32_at(&source, eocd + 16).unwrap() as usize;
+        let mut data = Vec::new();
+        let mut directory = Vec::new();
+        for wide in [true, false] {
+            let width = 46
+                + u16_at(&source, cursor + 28).unwrap() as usize
+                + u16_at(&source, cursor + 30).unwrap() as usize
+                + u16_at(&source, cursor + 32).unwrap() as usize;
+            let mut entry = source[cursor..cursor + width].to_vec();
+            let start = u32_at(&entry, 42).unwrap() as usize;
+            let packed = u32_at(&entry, 20).unwrap() as usize;
+            let end = start + local_header_size(&source[start..]).unwrap() + packed;
+            let mut local = source[start..end].to_vec();
+            entry[8] |= 8;
+            local[6] |= 8;
+            local[14..26].fill(0);
+            entry[42..46].copy_from_slice(&(data.len() as u32).to_le_bytes());
+            data.extend(local);
+            data.extend(b"PK\x07\x08");
+            data.extend(&entry[16..20]);
+            for field in [20, 24] {
+                data.extend(&entry[field..field + 4]);
+                if wide {
+                    data.extend([0; 4]);
+                }
+            }
+            directory.extend(entry);
+            cursor += width;
+        }
+        let start = data.len() as u64;
+        let size = directory.len() as u64;
+        data.extend(directory);
+        let record = data.len() as u64;
+        data.extend(b"PK\x06\x06");
+        data.extend(44u64.to_le_bytes());
+        data.extend([45, 0, 45, 0]);
+        data.extend([0; 8]);
+        for value in [2, 2, size, start] {
+            data.extend(value.to_le_bytes());
+        }
+        data.extend(b"PK\x06\x07");
+        data.extend([0; 4]);
+        data.extend(record.to_le_bytes());
+        data.extend(1u32.to_le_bytes());
+        data.extend(&source[eocd..eocd + 16]);
+        data.extend((start as u32).to_le_bytes());
+        data.extend([0; 2]);
+        data
+    }
+
+    #[test]
+    fn zip64_without_sentinels_is_one_extent_even_next_to_another_archive() {
+        let zip = streamed_zip64();
+        let mut bytes = vec![0; 99];
+        bytes.extend(&zip);
+        {
+            let mut cursor = Cursor::new(bytes.as_slice());
+            let mut input =
+                crate::file_scan::Input::new(&mut cursor, bytes.len() as u64, &|| false);
+            assert_eq!(checked_file_size(&mut input, 99), Some(zip.len() as u64));
+            assert!(
+                !input.zip_eocds_indexed(),
+                "terminal extent needs metadata only"
+            );
+        }
+        let second = bytes.len();
+        bytes.extend(&zip);
+        let scanner = crate::EmbeddedScanner::default();
+        let hits = scanner.scan_bytes(&bytes);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].size, Some(zip.len() as u64));
+        assert_eq!(hits[1].offset, second as u64);
+        assert_eq!(hits[1].size, Some(zip.len() as u64));
+        // Unreadable directory: don't launch an extraction per local header.
+        // The second archive must still be recognized independently.
+        bytes[second - 22 - 20 - 56] = 0;
+        let hits = scanner.scan_bytes(&bytes);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].size, None);
+        assert_eq!(hits[1].offset, second as u64);
+        assert_eq!(hits[1].size, Some(zip.len() as u64));
     }
 
     #[test]

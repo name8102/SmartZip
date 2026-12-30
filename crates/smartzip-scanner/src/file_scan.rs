@@ -152,6 +152,7 @@ impl EmbeddedScanner {
             - 1;
         let mut cursor = 0;
         let mut accepted_end = 0;
+        let mut last_unbounded_zip = None;
         let mut findings = Vec::new();
         while cursor < end && findings.len() < self.config.max_findings {
             let window_end = cursor.saturating_add(window_bytes as u64).min(end);
@@ -185,6 +186,15 @@ impl EmbeddedScanner {
                     || finding.confidence < self.config.min_confidence
                 {
                     continue;
+                }
+                if finding.format == smartzip_core::ArchiveFormat::Zip && finding.size.is_none() {
+                    if last_unbounded_zip.replace(offset).is_some_and(|prev| {
+                        crate::zip::follows(&mut input, prev, offset) == Some(true)
+                    }) {
+                        continue;
+                    }
+                } else {
+                    last_unbounded_zip = None;
                 }
                 accepted_end = finding
                     .offset
