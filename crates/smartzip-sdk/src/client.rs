@@ -3,8 +3,8 @@
 //! Dropping the future kills the worker; dropping a delivery rolls it back.
 mod control;
 use crate::probe::{self, Detection, Probe};
-use crate::{Group, Operation, Report, Request, Rules};
-use anyhow::{bail, ensure, Context, Result};
+use crate::{Archive, Group, Operation, Report, Request, Rules};
+use anyhow::{ensure, Context, Result};
 pub use control::{Control, State};
 use std::{
     collections::HashSet,
@@ -109,6 +109,8 @@ pub enum Mode<'a> {
 pub struct Delivery {
     stage: tempfile::TempDir,
     pub task: String,
+    /// A single raw layer uses its own directory. Independent embedded
+    /// archives retain separate subdirectories below this common root.
     pub root: PathBuf,
     pub files: Vec<(PathBuf, Option<u32>)>,
 }
@@ -573,7 +575,13 @@ impl Client {
         check(&report, success, "completed")?;
         self.phase(Phase::Verifying);
         let raw = matches!(mode, Mode::Layer);
-        let delivery = tokio::task::spawn_blocking(move || manifest(stage, report, raw)).await??;
+        let carrier = match group.paths() {
+            [path] => Some(path.clone()),
+            _ => None,
+        };
+        let delivery =
+            tokio::task::spawn_blocking(move || manifest(stage, report, raw, carrier.as_deref()))
+                .await??;
         self.checkpoint().await?;
         Ok(delivery)
     }
@@ -587,33 +595,92 @@ fn password(value: &str) -> Result<()> {
     Ok(())
 }
 
-fn manifest(stage: tempfile::TempDir, report: Report, raw: bool) -> Result<Delivery> {
+fn output_dir<'a>(target: &Path, archive: &'a Archive) -> Result<&'a Path> {
+    let dir = archive.output.as_deref().context("缺少解压根目录")?;
+    ensure!(
+        dir.starts_with(target) && dir.is_dir() && dir.canonicalize()? == dir,
+        "解压根目录无效"
+    );
+    Ok(dir)
+}
+
+// Multiple roots are only meaningful for distinct byte ranges in the
+// *requested* carrier. Do not infer that relationship from output names.
+fn embedded_roots(
+    target: &Path,
+    roots: &[&Archive],
+    carrier: Option<&Path>,
+) -> Result<HashSet<PathBuf>> {
+    let input = carrier.context("多个解压根必须来自同一输入文件")?;
+    let meta = input.symlink_metadata()?;
+    ensure!(meta.is_file(), "载体不是普通文件");
+    let mut ranges = Vec::with_capacity(roots.len());
+    let mut dirs = HashSet::new();
+    for archive in roots {
+        let candidate = &archive.candidate;
+        ensure!(
+            candidate.source.as_deref() == Some("EmbeddedFinding")
+                && candidate.path == input
+                && archive.volumes.as_slice() == [input],
+            "多个解压根的载体与所选文件不一致"
+        );
+        let start = candidate.embedded_offset.context("缺少内嵌归档起点")?;
+        let end = candidate
+            .embedded_size
+            .and_then(|size| start.checked_add(size))
+            .filter(|&end| end > start && end <= meta.len())
+            .context("内嵌归档范围无效")?;
+        ranges.push((start, end));
+        let dir = output_dir(target, archive)?;
+        ensure!(
+            dir != target && dirs.insert(dir.to_owned()),
+            "内嵌归档输出目录冲突"
+        );
+    }
+    ranges.sort_unstable();
+    ensure!(
+        ranges.windows(2).all(|pair| pair[0].1 <= pair[1].0),
+        "内嵌归档范围重叠"
+    );
+    ensure!(
+        dirs.iter()
+            .all(|dir| !dir.ancestors().skip(1).any(|p| dirs.contains(p))),
+        "内嵌归档输出目录重叠"
+    );
+    Ok(dirs)
+}
+
+fn manifest(
+    stage: tempfile::TempDir,
+    report: Report,
+    raw: bool,
+    carrier: Option<&Path>,
+) -> Result<Delivery> {
     let target = stage.path();
     let task = report
         .task_id
         .filter(|s| !s.is_empty())
         .context("缺少解压任务标识")?;
     ensure!(report.failed_count == Some(0), "解压未全部完成");
+    let roots: Vec<_> = report
+        .archive_results
+        .iter()
+        .filter(|a| a.candidate.depth == 0)
+        .collect();
+    ensure!(!roots.is_empty(), "缺少解压根归档");
     ensure!(
-        report
-            .archive_results
-            .iter()
-            .filter(|a| a.candidate.depth == 0)
-            .count()
-            == 1,
-        "解压根归档不唯一"
+        !raw || roots.len() == report.archive_results.len(),
+        "需要恰好一层归档"
     );
     let mut root = target.to_owned();
-    if raw {
-        let [archive] = report.archive_results.as_slice() else {
-            bail!("需要恰好一层归档")
-        };
-        root = archive.output.clone().context("缺少解压根目录")?;
-        ensure!(
-            root.starts_with(target) && root.is_dir() && root.canonicalize()? == root,
-            "解压根目录无效"
-        );
-    }
+    let embedded = if let [single] = roots.as_slice() {
+        if raw {
+            root = output_dir(target, single)?.to_owned();
+        }
+        None
+    } else {
+        Some(embedded_roots(target, &roots, carrier)?)
+    };
     // Extracting a nested input does not imply removing it. In particular
     // an embedded payload leaves its carrier intact. Verify it like any
     // other written member, but publish only the leaves.
@@ -626,7 +693,7 @@ fn manifest(stage: tempfile::TempDir, report: Report, raw: bool) -> Result<Deliv
         .collect();
     let mut files = Vec::new();
     let mut expected = HashSet::new();
-    for archive in report.archive_results {
+    for mut archive in report.archive_results {
         if archive.candidate.depth > 0
             && matches!(
                 archive.status.as_str(),
@@ -638,24 +705,45 @@ fn manifest(stage: tempfile::TempDir, report: Report, raw: bool) -> Result<Deliv
             continue;
         }
         ensure!(archive.status == "extracted", "压缩包未完整展开");
+        let members = archive.manifest.take().context("缺少解压清单")?;
+        let base = if let Some(dirs) = &embedded {
+            let output = output_dir(target, &archive)?;
+            if archive.candidate.depth > 0 {
+                let owner = output
+                    .ancestors()
+                    .find(|p| dirs.contains(*p))
+                    .context("嵌套输出不属于任何内嵌归档")?;
+                ensure!(
+                    archive.candidate.path.starts_with(owner)
+                        && archive.volumes.iter().all(|p| p.starts_with(owner)),
+                    "嵌套归档跨越解压根目录"
+                );
+            }
+            output
+        } else {
+            root.as_path()
+        };
         let mut written = 0;
-        for m in archive.manifest.context("缺少解压清单")? {
+        for m in members {
+            if m.status == "directory" && embedded.is_none() {
+                continue;
+            }
+            let path = m.output.context("解压成员缺少实际位置")?;
+            let relative = path.strip_prefix(base).context("成员超出解压目录")?;
+            ensure!(
+                relative
+                    .components()
+                    .all(|c| matches!(c, std::path::Component::Normal(_)))
+                    && (!raw || relative == m.original),
+                "路径超出解压目录或布局已变化"
+            );
             if m.status == "directory" {
+                ensure!(path.is_dir(), "缺少清单目录");
                 continue;
             }
             ensure!(m.status == "written", "有未确认写入的解压成员");
             written += 1;
-            let path = m.output.context("解压成员缺少实际位置")?;
-            ensure!(
-                path.starts_with(&root)
-                    && path
-                        .strip_prefix(&root)?
-                        .components()
-                        .all(|c| matches!(c, std::path::Component::Normal(_)))
-                    && (!raw || path.strip_prefix(&root)? == m.original)
-                    && expected.insert(path.clone()),
-                "路径超出解压目录、重复或布局已变化"
-            );
+            ensure!(expected.insert(path.clone()), "重复的解压成员");
             if !consumed.contains(&path) {
                 files.push((path, m.index));
             }
@@ -663,6 +751,24 @@ fn manifest(stage: tempfile::TempDir, report: Report, raw: bool) -> Result<Deliv
         ensure!(written == archive.written, "SmartZip 成员清单不完整");
     }
     ensure!(!files.is_empty(), "没有可交付的解压结果");
+    ensure!(
+        embedded.is_none() || consumed.is_subset(&expected),
+        "嵌套来源不在解压清单中"
+    );
+    verify_tree(target, expected, &consumed)?;
+    Ok(Delivery {
+        stage,
+        task,
+        root,
+        files,
+    })
+}
+
+fn verify_tree(
+    target: &Path,
+    mut expected: HashSet<PathBuf>,
+    consumed: &HashSet<PathBuf>,
+) -> Result<()> {
     let mut stack = vec![target.to_owned()];
     while let Some(dir) = stack.pop() {
         for item in dir.read_dir()? {
@@ -694,12 +800,7 @@ fn manifest(stage: tempfile::TempDir, report: Report, raw: bool) -> Result<Deliv
     // The engine may reclaim whole inner archives after decoding.
     expected.retain(|path| !consumed.contains(path));
     ensure!(expected.is_empty(), "解压结果缺少清单成员");
-    Ok(Delivery {
-        stage,
-        task,
-        root,
-        files,
-    })
+    Ok(())
 }
 
 #[cfg(test)]
@@ -758,6 +859,92 @@ mod tests {
     }
 
     #[test]
+    fn only_independent_embedded_roots_share_a_delivery() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let input = tmp.path().join("input");
+        fs::write(&input, [0; 100])?;
+        for invalid in [
+            "valid",
+            "multiple inputs",
+            "different file",
+            "extra volume",
+            "ordinary root",
+            "missing offset",
+            "unknown size",
+            "empty range",
+            "overlap",
+            "past end",
+            "overflow",
+            "same directory",
+            "nested directory",
+            "swapped files",
+            "partial",
+            "renamed",
+            "missing",
+            "unlisted",
+            "nested output",
+        ] {
+            let stage = tempfile::tempdir_in(tmp.path())?;
+            let target = stage.path().to_owned();
+            let mut data = report(&target);
+            data.archive_results.clear();
+            for n in [1, 0] {
+                let dir = target.join(n.to_string());
+                fs::create_dir(&dir)?;
+                fs::write(dir.join("entry"), [n])?;
+                let mut root = report(&dir).archive_results.pop().unwrap();
+                root.candidate.path = input.clone();
+                root.candidate.source = Some("EmbeddedFinding".into());
+                root.candidate.embedded_offset = Some(u64::from(n) * 50);
+                root.candidate.embedded_size = Some(50);
+                root.volumes.push(input.clone());
+                data.archive_results.push(root);
+            }
+            let mut carrier = Some(input.as_path());
+            let [a, b] = data.archive_results.as_mut_slice() else {
+                unreachable!()
+            };
+            match invalid {
+                "valid" => (),
+                "multiple inputs" => carrier = None,
+                "different file" => a.candidate.path = tmp.path().join("unselected"),
+                "extra volume" => a.volumes.push(tmp.path().join("other")),
+                "ordinary root" => a.candidate.source = Some("RootInput".into()),
+                "missing offset" => a.candidate.embedded_offset = None,
+                "unknown size" => a.candidate.embedded_size = None,
+                "empty range" => a.candidate.embedded_size = Some(0),
+                "overlap" => a.candidate.embedded_offset = Some(49),
+                "past end" => a.candidate.embedded_size = Some(51),
+                "overflow" => a.candidate.embedded_size = Some(u64::MAX),
+                "same directory" => a.output = b.output.clone(),
+                "nested directory" => {
+                    let nested = target.join("0/nested");
+                    fs::rename(target.join("1"), &nested)?;
+                    a.manifest.as_mut().unwrap()[0].output = Some(nested.join("entry"));
+                    a.output = Some(nested);
+                }
+                "swapped files" => std::mem::swap(&mut a.manifest, &mut b.manifest),
+                "partial" => a.written += 1,
+                "renamed" => a.manifest.as_mut().unwrap()[0].original = "other".into(),
+                "missing" => fs::remove_file(target.join("0/entry"))?,
+                "unlisted" => fs::write(target.join("extra"), b"x")?,
+                "nested output" => a.candidate.depth = 1,
+                _ => unreachable!(),
+            }
+            let delivery = manifest(stage, data, true, carrier);
+            if invalid == "valid" {
+                let delivery = delivery?;
+                assert_eq!(delivery.root, target);
+                assert_eq!(delivery.files.len(), 2);
+            } else {
+                assert!(delivery.is_err(), "{invalid}");
+                assert!(!target.exists());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
     fn nested_carriers_are_verified_but_not_published() -> Result<()> {
         for mode in ["retained", "removed", "link", "extra", "missing"] {
             let stage = tempfile::tempdir()?;
@@ -780,7 +967,7 @@ mod tests {
                 "extra" => fs::write(root.join("unlisted"), b"extra")?,
                 _ => fs::write(input, b"carrier")?,
             }
-            let result = manifest(stage, data, false);
+            let result = manifest(stage, data, false, None);
             if matches!(mode, "retained" | "removed") {
                 assert_eq!(result?.files, [(leaf, None)]);
             } else {
@@ -815,7 +1002,7 @@ mod tests {
                 }
                 _ => {}
             }
-            let delivery = manifest(stage, data, true);
+            let delivery = manifest(stage, data, true, None);
             if invalid == "valid" {
                 assert_eq!(delivery?.keep(), path);
                 assert_eq!(fs::read(path.join("entry"))?, b"fixture");

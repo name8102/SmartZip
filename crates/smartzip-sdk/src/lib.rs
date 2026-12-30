@@ -121,6 +121,9 @@ pub struct Archive {
 pub struct Candidate {
     pub path: PathBuf,
     pub depth: usize,
+    pub source: Option<String>,
+    pub embedded_offset: Option<u64>,
+    pub embedded_size: Option<u64>,
 }
 
 #[derive(Deserialize)]
