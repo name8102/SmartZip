@@ -239,6 +239,9 @@ enum Command {
     SyncBridge {
         #[arg(value_enum)]
         role: bridge::Role,
+        /// Receive shared passwords only. Never publish local changes.
+        #[arg(long)]
+        passwords_only: bool,
     },
 
     /// Save a private consistent snapshot, including committed WAL data.
@@ -683,9 +686,13 @@ async fn run(
             }
             let db = open_state_db(db_path, policy.values().state.mode)?;
             return match cli.command {
-                Command::SyncBridge { role } => bridge::run(
+                Command::SyncBridge {
+                    role,
+                    passwords_only,
+                } => bridge::run(
                     db,
                     role,
+                    passwords_only,
                     (!cli.no_config).then(|| selected.unwrap_or(default_path)),
                 ),
                 _ => bridge::library(&db),

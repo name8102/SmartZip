@@ -126,6 +126,7 @@ pub fn initialize(conn: &mut Connection) -> crate::Result<()> {
              WHERE strftime('%Y-%m-%dT%H:%M:%SZ',last_success_at) IS NOT NULL;"
         )?;
         if linked {
+            tx.execute_batch(include_str!("bridge_settings.sql"))?;
             tx.execute_batch(include_str!("bridge_history.sql"))?;
         }
     }

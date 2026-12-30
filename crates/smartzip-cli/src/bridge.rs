@@ -81,8 +81,22 @@ fn sync_config(db: &mut SmartZipDb, path: Option<&Path>) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn run(mut db: SmartZipDb, role: Role, config: Option<PathBuf>) -> Result<()> {
-    bridge::start(db.connection_mut(), matches!(role, Role::Hub))?;
+pub(super) fn run(
+    mut db: SmartZipDb,
+    role: Role,
+    passwords_only: bool,
+    config: Option<PathBuf>,
+) -> Result<()> {
+    let config = if passwords_only {
+        if !matches!(role, Role::Client) {
+            return Err("--passwords-only requires the client role".into());
+        }
+        bridge::start_passwords_only(db.connection_mut())?;
+        None
+    } else {
+        bridge::start(db.connection_mut(), matches!(role, Role::Hub))?;
+        config
+    };
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
     if matches!(role, Role::Hub) {

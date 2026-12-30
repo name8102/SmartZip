@@ -153,6 +153,8 @@ fn linked_v11_keeps_its_device_and_pending_sequence() {
             VALUES('prior',11,'2026-05-02','/old/location');",
         )
         .unwrap();
+        c.execute_batch(include_str!("../src/bridge_base.sql"))
+            .unwrap();
         c.execute_batch(include_str!("../src/bridge.sql")).unwrap();
         c.execute(
             "INSERT INTO sz_state(id,node,role) VALUES(1,?,'client')",

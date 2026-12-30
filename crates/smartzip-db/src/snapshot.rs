@@ -147,7 +147,7 @@ fn check_schema(db: &Connection) -> Result<u32> {
     )?;
     if bridge::configured(db)? {
         db.prepare("SELECT seq,payload FROM sz_out LIMIT 0")?;
-        if !db.prepare("SELECT 1 FROM sz_state WHERE id=1 AND length(node)>0 AND role IN ('hub','client') AND cursor>=0")?.exists([])? {
+        if !db.prepare("SELECT 1 FROM sz_state WHERE id=1 AND length(node)>0 AND role IN ('hub','client','passwords') AND cursor>=0")?.exists([])? {
             return Err(DbError::Snapshot(INVALID));
         }
     }
