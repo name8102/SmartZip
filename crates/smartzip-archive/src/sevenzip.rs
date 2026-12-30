@@ -339,6 +339,18 @@ impl SevenZipBackend {
             Some(worker) => worker,
             None => {
                 self.counters.spawned();
+                // Linux delivers PDEATHSIG when the spawning *thread* exits.
+                // A host may hand a live catalog from a short-lived block_on
+                // caller to another thread on the same persistent I/O runtime.
+                #[cfg(target_os = "linux")]
+                {
+                    let path = worker.clone();
+                    let task = context.task_id().clone();
+                    tokio::spawn(async move { NativeWorker::spawn(&path, task) })
+                        .await
+                        .map_err(|e| self.protocol(e.to_string()))??
+                }
+                #[cfg(not(target_os = "linux"))]
                 NativeWorker::spawn(&worker, context.task_id().clone())?
             }
         };
