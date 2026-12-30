@@ -1,5 +1,9 @@
 use super::*;
-use smartzip_archive::{session::ArchiveSession, EntryKind};
+use smartzip_archive::{
+    session::{ArchiveSession, MemberProblem, VerifiedBatch},
+    EntryKind,
+};
+use smartzip_passwords::PasswordCandidate;
 use std::fs;
 use tokio_util::sync::CancellationToken;
 
@@ -76,6 +80,19 @@ impl ExtractionPlan {
     pub async fn execute(
         &self,
         session: &ArchiveSession,
+        cancel: CancellationToken,
+    ) -> Result<PlanReport> {
+        self.execute_with_passwords(session, &[], |_| {}, cancel)
+            .await
+    }
+
+    /// Try the live session first, including any separate header credential.
+    /// Candidates apply to member data only, never to another archive or plan.
+    pub async fn execute_with_passwords(
+        &self,
+        session: &ArchiveSession,
+        candidates: &[PasswordCandidate],
+        mut verified_password: impl FnMut(&PasswordCandidate),
         cancel: CancellationToken,
     ) -> Result<PlanReport> {
         use PlanAction::*;
@@ -162,22 +179,43 @@ impl ExtractionPlan {
             return Ok(report);
         }
         create_checked(&self.base, &self.base)?;
-        let staged = if indices.is_empty() {
-            None
-        } else {
-            Some(
+        // Publish only once. Plaintext and members unlocked by an earlier
+        // credential must not be decoded or committed again on the next try.
+        let mut staged: BTreeMap<u32, std::sync::Arc<VerifiedBatch>> = BTreeMap::new();
+        let mut candidates = candidates
+            .iter()
+            .filter(|key| !key.value.is_empty())
+            .peekable();
+        let mut password: Option<&PasswordCandidate> = None;
+        while !indices.is_empty() {
+            let unlocked;
+            let reader = if let Some(key) = password {
+                unlocked = session.with_data_password(key.value.clone())?;
+                &unlocked
+            } else {
                 session
-                    .stage_partial(&indices, Some(&self.base), cancel.clone())
-                    .await?,
-            )
-        };
-        session.validate()?;
-        if let Some(staged) = &staged {
-            report.structural_error = staged.structural_error();
-            for issue in staged.failed() {
-                use smartzip_archive::session::MemberProblem::*;
+            };
+            let batch = reader
+                .stage_partial(&indices, Some(&self.base), cancel.clone())
+                .await?;
+            session.validate()?;
+            report.structural_error |= batch.structural_error();
+            indices.clear();
+            // An encrypted entry can stop the decoder before it reaches
+            // later plain entries. Carry those unvisited indices forward too.
+            let retry = candidates.peek().is_some()
+                && batch
+                    .failed()
+                    .iter()
+                    .any(|issue| issue.error == MemberProblem::PasswordRequired);
+            for issue in batch.failed() {
+                use MemberProblem::*;
                 let category = match issue.error {
                     InvalidMember => "invalid_member",
+                    PasswordRequired | Unchecked if retry => {
+                        indices.push(issue.index);
+                        continue;
+                    }
                     PasswordRequired => "password_required",
                     Unsupported => "unsupported_method",
                     Corrupt => "corrupt_archive",
@@ -189,7 +227,25 @@ impl ExtractionPlan {
                     PlanFailure::new(category, format!("{:?}", issue.error)),
                 );
             }
+            let batch = std::sync::Arc::new(batch);
+            if let Some(key) = password {
+                if batch.members().iter().any(|m| {
+                    session
+                        .file(m.index)
+                        .ok()
+                        .and_then(|e| e.native.as_ref())
+                        .and_then(|n| n.encrypted)
+                        == Some(true)
+                }) {
+                    verified_password(key);
+                }
+            }
+            for member in batch.members() {
+                staged.insert(member.index, batch.clone());
+            }
+            password = candidates.next();
         }
+        session.validate()?;
         for row in &self.paths {
             if cancel.is_cancelled() {
                 return Err(SmartZipError::Cancelled);
@@ -223,11 +279,10 @@ impl ExtractionPlan {
                             ));
                         }
                     }
-                    staged.as_ref().unwrap().publish_member(
-                        row.index,
-                        target,
-                        row.action == Overwrite,
-                    )?;
+                    staged
+                        .get(&row.index)
+                        .ok_or_else(|| invalid("missing verified member"))?
+                        .publish_member(row.index, target, row.action == Overwrite)?;
                 }
                 Ok(())
             };

@@ -5,6 +5,7 @@ use crate::archive_browser::ArchiveView;
 use serde::{Deserialize, Serialize};
 use smartzip_archive::session::{ArchiveSession, OpenOptions};
 use smartzip_engine::planning::{ExtractionPlan, PlanOptions};
+use smartzip_passwords::{PasswordCandidate, PasswordCandidateRequest, PasswordService};
 
 pub(crate) struct OpenSelection {
     pub session: Arc<ArchiveSession>,
@@ -66,18 +67,10 @@ impl Selection {
     async fn reopen(
         &self,
         req: &JobRequest,
+        candidates: &[PasswordCandidate],
         cancel: CancellationToken,
     ) -> Result<Arc<ArchiveSession>, String> {
         if let Some(live) = &self.live {
-            if live.plan.is_none() {
-                if let Some(password) = req.settings.passwords.first() {
-                    return live
-                        .session
-                        .with_data_password(password.clone())
-                        .map(Arc::new)
-                        .map_err(|e| e.to_string());
-                }
-            }
             return Ok(live.session.clone());
         }
         if self.temporary_source {
@@ -85,7 +78,6 @@ impl Selection {
         }
         let mut options = OpenOptions::new(self.input.clone());
         options.encoding = smartzip_core::EncodingMode::PerMember(self.rules.clone());
-        options.password = req.settings.passwords.first().cloned();
         let limit = req
             .resolved
             .as_ref()
@@ -93,14 +85,43 @@ impl Selection {
         if limit != 0 {
             options.byte_limit = limit;
         }
-        let session = ArchiveSession::open(options, cancel)
-            .await
-            .map_err(|e| e.to_string())?;
+        // A restored task has no live decoder. Only a protected catalog
+        // needs a password here; member passwords are resolved at execution.
+        let mut keys = candidates.iter().filter(|key| !key.value.is_empty());
+        let session = loop {
+            match ArchiveSession::open(options.clone(), cancel.clone()).await {
+                Ok(session) => break session,
+                Err(e) => {
+                    if matches!(
+                        e,
+                        smartzip_core::SmartZipError::PasswordRequired { .. }
+                            | smartzip_core::SmartZipError::WrongPassword { .. }
+                            | smartzip_core::SmartZipError::PasswordIndeterminate { .. }
+                    ) {
+                        if let Some(key) = keys.next() {
+                            options.password = Some(key.value.clone());
+                            continue;
+                        }
+                    }
+                    return Err(e.to_string());
+                }
+            }
+        };
         if session.catalog_id() != self.catalog {
             return Err("源归档已更换，请重新打开并选择要提取的内容。".into());
         }
         Ok(Arc::new(session))
     }
+}
+
+fn selection_candidates(
+    request: &JobRequest,
+    passwords: &PasswordService<'_>,
+) -> Result<Vec<PasswordCandidate>, Box<dyn std::error::Error>> {
+    Ok(passwords.ranked_candidates(PasswordCandidateRequest {
+        manual: request.settings.passwords.clone(),
+        include_empty: false,
+    })?)
 }
 
 pub(super) fn extraction_request(
@@ -175,7 +196,18 @@ pub(crate) fn preview(request: &JobRequest, cancel: CancellationToken) -> Result
             .as_deref()
             .ok_or("请先选择输出目录")?;
         if let Some(selection) = &request.settings.selection {
-            let session = selection.reopen(request, cancel.clone()).await?;
+            let candidates = if selection.live.is_some() {
+                Vec::new()
+            } else {
+                let policy = load_policy(request)?;
+                let db = open_database(&policy, true)?;
+                let services =
+                    policy.services(db.as_ref().map(smartzip_db::SmartZipDb::connection));
+                selection_candidates(request, &services.passwords)?
+            };
+            let session = selection
+                .reopen(request, &candidates, cancel.clone())
+                .await?;
             let plan = ExtractionPlan::for_session(
                 &session,
                 target,
@@ -223,7 +255,13 @@ pub(super) async fn execute(
         .as_ref()
         .ok_or("需要重新选择成员")?;
     let output = request.settings.output.as_deref().ok_or("需要输出位置")?;
-    let session = selected.reopen(request, cancel.clone()).await?;
+    let policy = load_policy(request)?;
+    let db = open_database(&policy, false)?;
+    let services = policy.services(db.as_ref().map(smartzip_db::SmartZipDb::connection));
+    let candidates = selection_candidates(request, &services.passwords)?;
+    let session = selected
+        .reopen(request, &candidates, cancel.clone())
+        .await?;
     let plan = if let Some(plan) = selected.live.as_ref().and_then(|s| s.plan.clone()) {
         plan
     } else {
@@ -238,7 +276,16 @@ pub(super) async fn execute(
         }
         Arc::new(ExtractionPlan::for_session(&session, output, opts)?)
     };
-    let report = plan.execute(&session, cancel).await?;
+    let report = plan
+        .execute_with_passwords(
+            &session,
+            &candidates,
+            |key| {
+                let _ = services.passwords.record_success(key);
+            },
+            cancel,
+        )
+        .await?;
     let mut result = operations::Report::default();
     result.lines.push(format!(
         "已提取 {} 项 · 复用 {} 项 · 失败 {} 项",

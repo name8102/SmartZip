@@ -517,3 +517,142 @@ fn persisted_gui_draft_is_adopted_with_its_original_identity() {
     );
     assert!(archive.exists());
 }
+
+#[test]
+#[ignore = "requires installed 7zz or 7z; run with --include-ignored for backend acceptance"]
+fn real_backend_selected_members_use_password_library_without_republishing() {
+    let temp = tempfile::tempdir().unwrap();
+    let archive = fixture(temp.path(), true);
+    let seven = ["7zz", "7z"]
+        .into_iter()
+        .find(|exe| std::process::Command::new(exe).arg("i").output().is_ok())
+        .unwrap();
+    for (name, key) in [
+        ("plain.txt", None),
+        ("other.txt", Some("SecondFixtureOnly")),
+        ("omit.txt", None),
+    ] {
+        std::fs::write(temp.path().join(name), name).unwrap();
+        let mut add = std::process::Command::new(seven);
+        add.current_dir(temp.path()).arg("a");
+        if let Some(key) = key {
+            add.arg(format!("-p{key}"));
+        }
+        assert!(add
+            .arg(&archive)
+            .arg(name)
+            .output()
+            .unwrap()
+            .status
+            .success());
+    }
+    let database = temp.path().join("state.db");
+    {
+        let db = smartzip_db::SmartZipDb::open(&database).unwrap();
+        let passwords = smartzip_passwords::PasswordService::new(
+            smartzip_db::password::PasswordRepository::new(db.connection()),
+        );
+        for key in [
+            "RuntimeFixtureOnly",
+            "SecondFixtureOnly",
+            "WrongFixtureOnly",
+        ] {
+            passwords.add_password(key, "fixture", false).unwrap();
+        }
+    }
+    let mut config = config_with_database(&database);
+    config
+        .apply(&[("passwords.mode".into(), toml::Value::String("auto".into()))])
+        .unwrap();
+    let list = spawn_job(JobRequest {
+        operation: TaskOperation::List,
+        paths: vec![archive.clone()],
+        settings: Default::default(),
+        resolved: Some(config.clone()),
+    })
+    .unwrap();
+    let JobDetail::Archive(view) = finish(&list).0.detail else {
+        panic!("no catalog")
+    };
+    let session = view.session.clone().unwrap();
+    assert!(!session.has_password());
+    let output = temp.path().join("selected");
+    let mut plan = smartzip_engine::planning::PlanOptions {
+        here: true,
+        ..Default::default()
+    };
+    plan.indices = session
+        .listing()
+        .entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.path != Path::new("omit.txt"))
+        .map(|(i, _)| i as u32)
+        .collect();
+    assert_eq!(plan.indices.len(), 3);
+    let mut request = JobRequest {
+        operation: TaskOperation::Selection,
+        paths: vec![archive],
+        settings: TaskSettings {
+            selection: Some(plans::Selection::bind(session, view, false)),
+            plan: Some(plan),
+            output: Some(output.clone()),
+            ..Default::default()
+        },
+        resolved: Some(config),
+    };
+    let preview = plans::preview(&request, CancellationToken::new()).unwrap();
+    request
+        .settings
+        .selection
+        .as_mut()
+        .unwrap()
+        .attach(&preview);
+    assert!(!output.exists());
+    let mut manual = request.clone();
+    manual.release();
+    manual.resolved = Some(config_with_database(&database));
+    manual.settings.output = Some(temp.path().join("manual"));
+    let outcome = finish(&spawn_job(manual).unwrap()).0;
+    assert_ne!(outcome.status, "completed");
+    assert!(!temp.path().join("manual/hello.txt").exists());
+
+    let mut restored = request.clone();
+    restored.release();
+    restored.settings.output = Some(temp.path().join("restored"));
+    let result = finish(&spawn_job(request).unwrap()).0;
+    assert_eq!(result.status, "completed", "{:?}", result.detail);
+    assert_eq!(
+        std::fs::read(output.join("hello.txt")).unwrap(),
+        b"GUI runtime acceptance\n"
+    );
+    assert_eq!(
+        std::fs::read(output.join("other.txt")).unwrap(),
+        b"other.txt"
+    );
+    assert_eq!(
+        std::fs::read(output.join("plain.txt")).unwrap(),
+        b"plain.txt"
+    );
+    assert_eq!(std::fs::read_dir(output).unwrap().count(), 3);
+    let db = smartzip_db::SmartZipDb::open_read_only(&database).unwrap();
+    let passwords = smartzip_db::password::PasswordRepository::new(db.connection());
+    for (key, count) in [
+        ("WrongFixtureOnly", 0),
+        ("RuntimeFixtureOnly", 1),
+        ("SecondFixtureOnly", 1),
+    ] {
+        assert_eq!(
+            passwords.get_by_value(key).unwrap().unwrap().success_count,
+            count
+        );
+    }
+    let outcome = finish(&spawn_job(restored).unwrap()).0;
+    assert_eq!(outcome.status, "completed", "{:?}", outcome.detail);
+    assert_eq!(
+        std::fs::read_dir(temp.path().join("restored"))
+            .unwrap()
+            .count(),
+        3
+    );
+}

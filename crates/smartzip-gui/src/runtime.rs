@@ -662,6 +662,7 @@ fn load_policy(request: &JobRequest) -> Result<CompiledRunPolicy, Box<dyn std::e
 }
 fn open_database(
     policy: &CompiledRunPolicy,
+    preview: bool,
 ) -> Result<Option<smartzip_db::SmartZipDb>, Box<dyn std::error::Error>> {
     if !policy.needs_database() {
         return Ok(None);
@@ -670,7 +671,10 @@ fn open_database(
         Some(path) => path.clone(),
         None => smartzip_platform::PlatformPaths::try_new()?.db_path(),
     };
-    let db = if policy.values().state.mode == smartzip_config::StateMode::ReadOnly {
+    if preview && !path.try_exists()? {
+        return Ok(None);
+    }
+    let db = if preview || policy.values().state.mode == smartzip_config::StateMode::ReadOnly {
         smartzip_db::SmartZipDb::open_read_only(&path)?
     } else {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
@@ -704,7 +708,7 @@ async fn run_job_inner(
     }
     let policy = load_policy(&request)?;
     let c = policy.values();
-    let db = open_database(&policy)?;
+    let db = open_database(&policy, false)?;
     let services = policy.services(db.as_ref().map(smartzip_db::SmartZipDb::connection));
     let passwords = &services.passwords;
     let stores = services.stores();
