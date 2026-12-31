@@ -103,6 +103,11 @@ rustPlatform.buildRustPackage (
   common
   // {
     inherit pname;
+    # std source paths in panic locations can pull a development sysroot into every host.
+    disallowedReferences = [
+      rustPlatform.rust.rustc
+      rustPlatform.rust.cargo
+    ];
     src = source (
       [
         sources

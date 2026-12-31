@@ -41,10 +41,11 @@
             overlays = [ rust-overlay.overlays.default ];
           };
           toolchain = (builtins.fromTOML (builtins.readFile ./rust-toolchain.toml)).toolchain;
+          rustMinimal = pkgs.rust-bin.stable.${toolchain.channel}.minimal;
           rustToolchain = mkToolchain [ ];
           mkToolchain =
             extra:
-            pkgs.rust-bin.stable.${toolchain.channel}.minimal.override {
+            rustMinimal.override {
               extensions =
                 toolchain.components
                 ++ extra
@@ -54,8 +55,8 @@
                 ];
             };
           rustPlatform = pkgs.makeRustPlatform {
-            cargo = rustToolchain;
-            rustc = rustToolchain;
+            cargo = rustMinimal;
+            rustc = rustMinimal;
           };
           dependencies = import ./nix/dependencies.nix { inherit pkgs; };
           sevenzip = pkgs.callPackage ./nix/sevenzip.nix { };
