@@ -13,6 +13,7 @@ smartzip x 下载.zip --name-rules 修正.json -o 输出
 smartzip convert 下载.zip --name-rules 修正.json -o 改名后.7z
 ```
 
+- 若同一文件含有多个独立归档，桌面浏览时按格式、大小和偏移选择其中一个。终端从 `smartzip detect 载体.bin --json` 的 `payloads` 取得目标的 `id`；`enc`、`list`、`x` 都传相同的 `--payload ID`。修改或替换载体后请重新选择。仅做交互提取时，`x --embedded ask` 可直接按显示的编号选择一项、全部或跳过。
 - `enc` 默认展示不超过 8 个代表样本及显式修正项；按原件的零基序号指定 `--index`，或用 `--all`。JSON 为单个对象，含 `count`、`samples`（原始十六进制、自动结果、当前结果、候选和恢复建议）与 `rules`。非 ZIP 的 `rules` 为 null。默认只在有乱码迹象时推荐恢复，`--explore-repairs` 展开所有可逆的一步候选。个别名称无法解码时，其他样本仍可比较。`enc --password-stdin` 从标准输入读一行已知密码。
 - `--pick-encoding` 在交互终端并排显示同一组样本，回车接受，或直接输入编号、编码名，输入 s 跳过。脚本用 `--encoding GB18030` 等显式参数。全局编码不改动校验通过的 Unicode Path 扩展、有效 UTF-8 标志名称和 ASCII。
 - `--decode-name INDEX=CODEC` 直接重读指定成员的原始字节，包括被错误标记的名称。`--repair-name INDEX=FROM:TO` 适用于**名称已经变成另一串 Unicode 文字**的情形：按当时错误使用的 FROM 编回字节，再用正确的 TO 解码，两侧都必须能无损往返。含替换字符或丢失数据时不会猜测补字。推荐项只供确认，不自动改名。

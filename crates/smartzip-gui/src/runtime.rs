@@ -821,8 +821,13 @@ async fn run_job_inner(
                         encoding_mode: encoding,
                         password_candidates: candidates,
                     },
-                    password_prompt,
-                    Some(&prompts),
+                    smartzip_engine::ExtractInteraction {
+                        password: password_prompt,
+                        encoding: Some(&prompts),
+                        embedded: interactive
+                            .then_some(&prompts as &dyn InteractiveEmbeddedPrompter),
+                        ..Default::default()
+                    },
                     listener,
                     recorder,
                 )

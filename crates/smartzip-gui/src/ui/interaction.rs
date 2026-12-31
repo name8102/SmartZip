@@ -17,6 +17,112 @@ impl View {
             .and_then(|(preview, id)| all().find(|p| p.0 == preview && p.1 == id))
             .or_else(|| all().next())
     }
+    fn payloads(
+        &self,
+        preview: bool,
+        id: u64,
+        revision: u64,
+        count: usize,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        gpui::uniform_list(
+            ("prompt-payloads", revision as usize),
+            count,
+            cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                let state = this.shared.read(cx);
+                let queue = if preview {
+                    &state.previews
+                } else {
+                    &state.queue
+                };
+                let Some(job) = queue
+                    .jobs
+                    .iter()
+                    .find(|j| j.id == id && j.prompt_revision == revision)
+                else {
+                    return vec![];
+                };
+                let Some(InteractionRequest::Embedded { decision, .. }) = &job.prompt else {
+                    return vec![];
+                };
+                range
+                    .filter_map(|index| {
+                        let item = decision.findings_summary.get(index)?;
+                        let size = item
+                            .size
+                            .map(size_label)
+                            .unwrap_or_else(|| "大小未知".into());
+                        let label = format!(
+                            "{} · {} · {} · 偏移 {}",
+                            index + 1,
+                            item.format,
+                            size,
+                            item.offset
+                        );
+                        let action = if job.request.operation == TaskOperation::List {
+                            "浏览"
+                        } else {
+                            "提取此项"
+                        };
+                        Some(
+                            div()
+                                .h(px(38.))
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    control(("choose-payload", index))
+                                        .outline()
+                                        .label(action)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.shared.update(cx, |s, cx| {
+                                            let q = if preview {
+                                                &mut s.previews
+                                            } else {
+                                                &mut s.queue
+                                            };
+                                            let Some(job) = q.jobs.iter_mut().find(|j| {
+                                                j.id == id && j.prompt_revision == revision
+                                            }) else {
+                                                return;
+                                            };
+                                            if let Some(InteractionRequest::Embedded {
+                                                respond,
+                                                ..
+                                            }) = job.prompt.take()
+                                            {
+                                                let _ = respond.send(
+                                                    smartzip_engine::EmbeddedSelectionChoice::Index(
+                                                        index,
+                                                    ),
+                                                );
+                                                job.phase = Phase::Running;
+                                                job.stage = "继续处理".into();
+                                                cx.notify();
+                                            }
+                                        });
+                                    })),
+                                )
+                                .child(div().text_sm().child(label))
+                                .when(decision.selected_index == Some(index) && count > 1, |row| {
+                                    row.child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(cx.theme().muted_foreground)
+                                            .child("最大"),
+                                    )
+                                }),
+                        )
+                    })
+                    .collect()
+            }),
+        )
+        .w_full()
+        .h(px(38. * count.min(3) as f32))
+        .flex_shrink_0()
+    }
+
     pub(super) fn prompt(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let Some((is_preview, id, revision)) = self.selected_prompt(cx) else {
             return div().into_any_element();
@@ -41,6 +147,8 @@ impl View {
         .find(|j| j.id == id)
         .unwrap();
         let mut encodings = vec![];
+        let mut payload_count = 0;
+        let browsing = job.request.operation == TaskOperation::List;
         let (title, kind, details) = match job.prompt.as_ref().unwrap() {
             InteractionRequest::Duplicate { duplicate, .. } => (
                 "这个归档以前解压过",
@@ -77,26 +185,18 @@ impl View {
                     output.display()
                 ),
             ),
-            InteractionRequest::Embedded { path, decision, .. } => (
-                "发现内嵌归档",
-                2,
-                format!(
-                    "{}\n{}\n{}",
-                    path.display(),
-                    decision.reason,
-                    decision
-                        .findings_summary
-                        .iter()
-                        .map(|f| format!(
-                            "{} · 偏移 {} · {}",
-                            f.format,
-                            f.offset,
-                            f.size.map(size_label).unwrap_or_else(|| "大小未知".into())
-                        ))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                ),
-            ),
+            InteractionRequest::Embedded { path, decision, .. } => {
+                payload_count = decision.findings_summary.len();
+                (
+                    if browsing {
+                        "选择要浏览的归档"
+                    } else {
+                        "选择要提取的归档"
+                    },
+                    2,
+                    format!("{} · 共 {} 项", path.display(), payload_count),
+                )
+            }
             InteractionRequest::Encoding { path, context, .. } => {
                 encodings = context
                     .detected
@@ -129,11 +229,9 @@ impl View {
                 ("覆盖此项".into(), 1),
                 ("跳过".into(), 2),
             ],
-            2 => vec![
-                ("提取推荐项".into(), 0),
-                ("全部提取".into(), 1),
-                ("跳过".into(), 2),
-            ],
+            2 if browsing => vec![("取消".into(), 2)],
+            2 if payload_count == 1 => vec![("跳过".into(), 2)],
+            2 => vec![("全部提取".into(), 1), ("跳过".into(), 2)],
             4 => vec![
                 ("重新解压".into(), 0),
                 ("跳过".into(), 1),
@@ -168,6 +266,7 @@ impl View {
                 .child(control("locate-prompt").label("定位任务").on_click(cx.listener(move|this,_,_,cx|{this.page=if is_preview{Page::Preview}else{Page::Tasks};this.selected_file=None;this.shared.update(cx,|s,cx|{(if is_preview{&mut s.previews}else{&mut s.queue}).selected=Some(id);cx.notify();});}))))
             .when(pending.len()>1,|el|el.child(div().flex().gap_2().flex_wrap().children(pending.into_iter().enumerate().map(|(i,(preview,job,name))|control(("pending",i)).label(format!("{} · {name}",if preview{"预览"}else{"解压"})).when((preview,job)==(is_preview,id),|b|b.primary()).on_click(cx.listener(move|this,_,_,cx|{this.pending_selection=Some((preview,job));cx.notify();}))))))
             .child(div().id("prompt-evidence").max_h(px(180.)).overflow_y_scroll().text_base().child(details))
+            .when(payload_count > 0, |el| el.child(self.payloads(is_preview, id, revision, payload_count, cx)))
             .when(kind==0,|el|el.child(div().flex().items_center().gap_2()
                 .child(div().min_w_0().flex_1().child(Input::new(&self.prompt_secret).mask_toggle()))
                 .when(self.page!=Page::Passwords,|row|row.child(Button::new("choose-known").ghost().icon(IconName::KeyRound).label("从密码库选择")
@@ -188,7 +287,7 @@ impl View {
                             },
                             InteractionRequest::Password{respond,..}=>{let _=respond.send(if choice==0{Some(password)}else{None});},
                             InteractionRequest::Output{respond,..}=>{let _=respond.send(match choice{0=>smartzip_engine::OutputCollisionStrategy::Rename,1=>smartzip_engine::OutputCollisionStrategy::Overwrite,_=>smartzip_engine::OutputCollisionStrategy::Skip});},
-                            InteractionRequest::Embedded{respond,..}=>{let _=respond.send(match choice{0=>smartzip_engine::EmbeddedSelectionChoice::Extract,1=>smartzip_engine::EmbeddedSelectionChoice::ExtractAll,_=>smartzip_engine::EmbeddedSelectionChoice::Skip});},
+                            InteractionRequest::Embedded{respond,..}=>{let _=respond.send(if choice == 1 && !browsing {smartzip_engine::EmbeddedSelectionChoice::ExtractAll} else {smartzip_engine::EmbeddedSelectionChoice::Skip});},
                             InteractionRequest::Encoding{respond,..}=>{let _=respond.send(match choice{0=>smartzip_engine::EncodingConfirmationChoice::AcceptDetected,1=>smartzip_engine::EncodingConfirmationChoice::SkipArchive,_=>smartzip_engine::EncodingConfirmationChoice::SkipArchive});},
                         }job.phase=Phase::Running;job.stage="继续处理".into();}cx.notify();
                     });

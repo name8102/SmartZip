@@ -103,12 +103,13 @@ pub(crate) async fn inspect_file_with_listener(
 
     let mut probe = StorageProbe::new();
     let control = RootControl::new(task_context.cancellation_token());
-    let (
+    let ResolvedRoot {
         preparation,
-        Discovery {
+        discovery: Discovery {
             findings, payloads, ..
         },
-    ) = discover_root(
+        ..
+    } = discover_root(
         &request.path,
         &request.scanner,
         explicit,
@@ -268,6 +269,7 @@ pub(crate) async fn list_archive_with_listener_interactive(
     run_policy: Option<&crate::CompiledRunPolicy>,
     explicit: Option<&crate::volumes::ExplicitVolumes>,
     payload: Option<&str>,
+    picker: Option<&dyn crate::InteractiveEmbeddedPrompter>,
     backend: &dyn ArchiveExecutor,
     passwords: &PasswordService<'_>,
     request: ListArchiveRequest,
@@ -312,11 +314,22 @@ pub(crate) async fn list_archive_with_listener_interactive(
     // List and extract share the same resolver/materialization entrypoint.
     let mut probe = StorageProbe::new();
     let control = RootControl::new(task_context.cancellation_token());
-    let (preparation, discovery) = discover_root(
+    let ResolvedRoot {
+        preparation,
+        selected,
+        ..
+    } = discover_root(
         &request.path,
         &request.scanner,
         explicit,
-        RootUse::List(payload),
+        RootUse::List(
+            payload,
+            picker.filter(|_| {
+                run_policy.is_none_or(|p| {
+                    p.values().interaction.mode != smartzip_config::InteractionMode::Never
+                })
+            }),
+        ),
         run_policy,
         &events,
         &task_id,
@@ -356,7 +369,7 @@ pub(crate) async fn list_archive_with_listener_interactive(
     )
     .await?;
 
-    if let Some(choice) = discovery.single(payload)? {
+    if let Some(choice) = &selected {
         crate::payload::verify(&request.path, choice)?;
     }
     let listing = outcome.listing;
@@ -452,7 +465,26 @@ pub(crate) async fn list_archive_with_listener_interactive(
 
 enum RootUse<'a> {
     Inspect,
-    List(Option<&'a str>),
+    List(
+        Option<&'a str>,
+        Option<&'a dyn crate::InteractiveEmbeddedPrompter>,
+    ),
+}
+
+struct ResolvedRoot {
+    preparation: crate::volumes::VolumePreparation,
+    discovery: Discovery,
+    selected: Option<smartzip_core::PayloadRef>,
+}
+
+impl ResolvedRoot {
+    fn volumes(preparation: crate::volumes::VolumePreparation) -> Self {
+        Self {
+            preparation,
+            discovery: Discovery::default(),
+            selected: None,
+        }
+    }
 }
 
 async fn discover_root(
@@ -464,7 +496,7 @@ async fn discover_root(
     events: &EventSink,
     task_id: &TaskId,
     control: &RootControl,
-) -> smartzip_core::Result<(crate::volumes::VolumePreparation, Discovery)> {
+) -> smartzip_core::Result<ResolvedRoot> {
     use crate::volumes::VolumePreparation;
     let mut root = crate::ExtractionCandidate::root(path.to_owned());
     let preparation = if let Some(group) = explicit {
@@ -484,10 +516,10 @@ async fn discover_root(
                 .flatten()
                 .is_some())
     {
-        if matches!(selection, RootUse::List(Some(_))) {
+        if matches!(selection, RootUse::List(Some(_), _)) {
             return Err(smartzip_core::SmartZipError::StaleCatalog);
         }
-        return Ok((preparation, Discovery::default()));
+        return Ok(ResolvedRoot::volumes(preparation));
     }
     let discovery = if run_policy
         .is_none_or(|p| p.values().extraction.embedded.root != smartzip_config::RootScan::Off)
@@ -508,25 +540,45 @@ async fn discover_root(
     } else {
         Discovery::default()
     };
+    let decision = |mode| {
+        crate::embedded::select_embedded_action(
+            discovery.length,
+            &discovery.findings,
+            mode,
+            crate::nested::format_from_extension(path).is_some(),
+        )
+    };
     let selected = match selection {
-        RootUse::List(id) => discovery.single(id)?,
-        RootUse::Inspect => {
-            let length = discovery.length;
-            let decision = crate::embedded::select_embedded_action(
-                length,
-                &discovery.findings,
-                smartzip_core::EmbeddedScanMode::Largest,
-                crate::nested::format_from_extension(path).is_some(),
-            );
-            decision
-                .selected_index
+        RootUse::List(None, Some(picker)) if discovery.payloads.len() > 1 => {
+            use crate::EmbeddedSelectionChoice;
+            let menu = decision(smartzip_core::EmbeddedScanMode::Ask);
+            let response = tokio::select! {
+                _ = control.token.cancelled() => return Err(smartzip_core::SmartZipError::Cancelled),
+                answer = picker.prompt(path, &menu) => answer,
+            };
+            let index = match response {
+                EmbeddedSelectionChoice::Index(i) => Some(i),
+                EmbeddedSelectionChoice::Extract => menu.selected_index,
+                EmbeddedSelectionChoice::Skip => {
+                    return Err(smartzip_core::SmartZipError::Cancelled)
+                }
+                EmbeddedSelectionChoice::ExtractAll => None,
+            };
+            let payload = index
                 .and_then(|i| discovery.payloads.get(i))
+                .ok_or(smartzip_core::SmartZipError::StaleCatalog)?;
+            crate::payload::verify(path, payload)?;
+            Some(payload)
         }
+        RootUse::List(id, _) => discovery.single(id)?,
+        RootUse::Inspect => decision(smartzip_core::EmbeddedScanMode::Largest)
+            .selected_index
+            .and_then(|i| discovery.payloads.get(i)),
     };
     if !matches!(preparation, VolumePreparation::Single(_))
         && selected.is_none_or(|p| p.offset == 0)
     {
-        return Ok((preparation, Discovery::default()));
+        return Ok(ResolvedRoot::volumes(preparation));
     }
     if let Some(payload) = selected {
         if payload.offset > 0 {
@@ -544,7 +596,7 @@ async fn discover_root(
             root,
             payload,
             discovery.length,
-            matches!(selection, RootUse::List(Some(_))),
+            matches!(selection, RootUse::List(Some(_), _)),
         );
     } else {
         // Off suppresses hidden payload discovery, not ordinary archive headers.
@@ -553,7 +605,11 @@ async fn discover_root(
             .map(|(format, _)| format)
             .or_else(|| crate::nested::format_from_extension(path));
     }
-    Ok((VolumePreparation::Single(root), discovery))
+    Ok(ResolvedRoot {
+        preparation: VolumePreparation::Single(root),
+        selected: selected.cloned(),
+        discovery,
+    })
 }
 
 fn prepare_root(

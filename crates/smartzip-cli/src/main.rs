@@ -1589,25 +1589,41 @@ fn prompt_embedded_stdin(
         return EmbeddedSelectionChoice::Skip;
     }
 
-    loop {
-        eprintln!("\n  Embedded archive decision required: {}", path.display());
+    eprintln!(
+        "\n  Embedded archives: {}",
+        render::safe_text(&path.to_string_lossy())
+    );
+    for (index, item) in decision.findings_summary.iter().enumerate() {
+        let size = item
+            .size
+            .map_or_else(|| "unknown size".into(), |s| format!("{s} bytes"));
+        let suggested = if Some(index) == decision.selected_index {
+            " [suggested]"
+        } else {
+            ""
+        };
         eprintln!(
-            "  {} finding(s), reason: {}",
-            decision.findings_summary.len(),
-            decision.reason
+            "  {}. {} at offset {} · {size}{suggested}",
+            index + 1,
+            item.format,
+            item.offset
         );
-        eprint!("  Choose [e]xtract, [s]kip, [a]lways extract remaining ask findings: ");
+    }
+    let count = decision.findings_summary.len();
+    loop {
+        eprint!("  Choose 1-{count}, [e]xtract suggested, [a]ll in this file, [s]kip: ");
         let _ = io::stderr().flush();
-
         let Some(choice) = terminal_line(control, false) else {
             return EmbeddedSelectionChoice::Skip;
         };
-
         match choice.trim().to_ascii_lowercase().as_str() {
             "e" | "extract" => return EmbeddedSelectionChoice::Extract,
             "s" | "skip" => return EmbeddedSelectionChoice::Skip,
-            "a" | "always" => return EmbeddedSelectionChoice::ExtractAll,
-            _ => eprintln!("  Please enter e, s, or a."),
+            "a" | "all" => return EmbeddedSelectionChoice::ExtractAll,
+            number => match number.parse::<usize>() {
+                Ok(n) if (1..=count).contains(&n) => return EmbeddedSelectionChoice::Index(n - 1),
+                _ => eprintln!("  Please enter a displayed number, e, a, or s."),
+            },
         }
     }
 }
