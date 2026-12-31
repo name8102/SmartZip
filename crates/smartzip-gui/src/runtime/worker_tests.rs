@@ -656,3 +656,49 @@ fn real_backend_selected_members_use_password_library_without_republishing() {
         3
     );
 }
+
+#[test]
+#[ignore = "native worker and 7zz or 7z"]
+fn real_backend_exact_preview_is_explicit_and_never_opens_state() {
+    let temp = tempfile::tempdir().unwrap();
+    let archive = fixture(temp.path(), true);
+    let db = temp.path().join("must-not-exist.sqlite");
+    let output = temp.path().join("output");
+    std::fs::create_dir(&output).unwrap();
+    let mut request = JobRequest {
+        operation: TaskOperation::Extract,
+        paths: vec![archive.clone()],
+        resolved: Some(config_with_database(&db)),
+        settings: TaskSettings {
+            plan: Some(Default::default()),
+            passwords: vec!["RuntimeFixtureOnly".into()],
+            output: Some(output.clone()),
+            ..Default::default()
+        },
+    };
+    let ordinary = plans::preview(&request, CancellationToken::new()).unwrap();
+    assert!(ordinary.exact.is_none());
+    assert_eq!(std::fs::read_dir(&output).unwrap().count(), 0);
+    request.settings.delete_source = Some(true);
+    assert!(plans::preview_exact(&request, CancellationToken::new()).is_err());
+    request.settings.delete_source = Some(false);
+    let exact = plans::preview_exact(&request, CancellationToken::new())
+        .unwrap()
+        .exact
+        .unwrap();
+    let target = exact.plan().output.clone();
+    assert!(!target.exists());
+    let path = exact
+        .publish(
+            request.settings.plan.as_ref().unwrap(),
+            &output,
+            &CancellationToken::new(),
+        )
+        .unwrap();
+    assert_eq!(
+        std::fs::read(path.join("hello.txt")).unwrap(),
+        b"GUI runtime acceptance\n"
+    );
+    assert!(archive.exists());
+    assert!(!db.exists());
+}

@@ -181,6 +181,7 @@ pub(super) fn configured(
 }
 
 pub(crate) struct Preview {
+    pub exact: Option<smartzip_engine::planning::ExactPreview>,
     pub plans: Vec<Arc<ExtractionPlan>>,
     pub opened: Option<Arc<ArchiveSession>>,
 }
@@ -214,6 +215,7 @@ pub(crate) fn preview(request: &JobRequest, cancel: CancellationToken) -> Result
                 request.settings.plan.clone().unwrap_or_default(),
             )?;
             return Ok(Preview {
+                exact: None,
                 plans: vec![Arc::new(plan)],
                 opened: Some(session),
             });
@@ -238,11 +240,43 @@ pub(crate) fn preview(request: &JobRequest, cancel: CancellationToken) -> Result
             )
             .await?;
         Ok(Preview {
+            exact: None,
             plans: plans.into_iter().map(Arc::new).collect(),
             opened: None,
         })
     });
     result.map_err(|e| e.to_string())
+}
+
+/// Explicit action only. The staged tree never enters a durable job.
+pub(crate) fn preview_exact(
+    request: &JobRequest,
+    cancel: CancellationToken,
+) -> Result<Preview, String> {
+    let result = || -> Result<_, Box<dyn std::error::Error>> {
+        if request.operation != TaskOperation::Extract
+            || request.settings.selection.is_some()
+            || !request.settings.tools.volumes.is_empty()
+            || request.settings.output.is_none()
+        {
+            return Err("请选择单个完整归档和已有的输出目录".into());
+        }
+        let policy = load_policy(request)?;
+        let backend = smartzip_archive::BackendRouter::from_config(&policy.values().backends)?;
+        let exact = io_runtime()?.block_on(smartzip_engine::planning::ExactPreview::prepare(
+            &backend,
+            &policy,
+            extraction_request(request, &policy)?,
+            request.settings.plan.clone().unwrap_or_default(),
+            cancel,
+        ))?;
+        Ok(Preview {
+            plans: vec![exact.plan().clone()],
+            opened: None,
+            exact: Some(exact),
+        })
+    };
+    result().map_err(|e| e.to_string())
 }
 
 pub(super) async fn execute(

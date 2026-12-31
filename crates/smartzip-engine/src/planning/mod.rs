@@ -1,6 +1,8 @@
-//! Side-effect-free output planning shared by the workspace and task runner.
+//! Path planning is read-only. Only an explicit ExactPreview stages decoded bytes.
 //! A plan is a preview, not authority to replace a newer file.
 mod decisions;
+mod exact;
+pub use exact::ExactPreview;
 mod selection;
 mod session;
 use crate::layout::{OutputLayoutPolicy, SingleRootNamePolicy};

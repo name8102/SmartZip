@@ -676,3 +676,173 @@ async fn selected_cleanup_removes_only_the_owned_fully_expanded_child() {
         }
     }
 }
+
+#[tokio::test]
+async fn exact_preview_publishes_the_verified_tree_once_or_discards_it() {
+    use smartzip_engine::{
+        layout::OutputLayoutPolicy,
+        planning::{ExactPreview, PlanOptions},
+        CompiledRunPolicy,
+    };
+    use tokio_util::sync::CancellationToken;
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path().canonicalize().unwrap();
+    let output = base.join("out");
+    fs::create_dir(&output).unwrap();
+    let input = base.join("outer.zip");
+    let inner = archive(&[("Album/page.txt", b"verified"), ("Album/index", b"list")]);
+    let original = archive(&[("inner.zip", &inner), ("extra.txt", b"other")]);
+    let mut config = smartzip_config::ResolvedConfig::load(None).unwrap();
+    let backend = router();
+    let options = PlanOptions {
+        layout: Some(OutputLayoutPolicy::Smart),
+        ..Default::default()
+    };
+    for case in [
+        "drop",
+        "cancel",
+        "selection",
+        "source",
+        "target",
+        "stage",
+        "stage-swap",
+        "parent-swap",
+        "scan-limit",
+        "budget",
+        "publish",
+        "chain",
+        "siblings",
+    ] {
+        fs::write(
+            &input,
+            if case == "siblings" {
+                archive(&[("left.zip", &inner), ("right.zip", &inner)])
+            } else if case == "chain" {
+                archive(&[("inner.zip", &inner)])
+            } else {
+                original.clone()
+            },
+        )
+        .unwrap();
+        config.values.limits.max_output_bytes = if case == "budget" {
+            inner.len() as u64
+        } else {
+            0
+        };
+        config.values.extraction.cleanup.nested_archives = if case == "siblings" {
+            smartzip_config::Cleanup::Keep
+        } else {
+            smartzip_config::Cleanup::Delete
+        };
+        let token = CancellationToken::new();
+        let result = ExactPreview::prepare(
+            &backend,
+            &CompiledRunPolicy::compile(config.clone())
+                .unwrap()
+                .with_scan_read_limit((case == "scan-limit").then_some(0)),
+            request(vec![input.clone()], &output, vec![]),
+            options.clone(),
+            token.clone(),
+        )
+        .await;
+        if matches!(case, "budget" | "scan-limit") {
+            assert!(result.is_err(), "{case}");
+        } else {
+            let preview = result.unwrap();
+            assert_eq!(preview.archives(), if case == "siblings" { 3 } else { 2 });
+            let plan = preview.plan().clone();
+            assert!(!plan.output.exists());
+            let page = plan
+                .paths
+                .iter()
+                .find_map(|row| {
+                    row.target
+                        .as_ref()
+                        .filter(|path| path.ends_with("page.txt"))
+                })
+                .unwrap();
+            let stage = fs::read_dir(&output)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path();
+            assert!(stage
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(".smartzip-preview-"));
+            let mut selected = options.clone();
+            match case {
+                "drop" => {
+                    drop(preview);
+                    assert!(!stage.exists());
+                    continue;
+                }
+                "parent-swap" | "stage-swap" => {
+                    let swapped = if case == "parent-swap" {
+                        &output
+                    } else {
+                        &stage
+                    };
+                    let moved = base.join("moved");
+                    fs::rename(swapped, &moved).unwrap();
+                    fs::create_dir_all(&stage).unwrap();
+                    let marker = stage.join("unrelated");
+                    fs::write(&marker, b"safe").unwrap();
+                    assert!(preview.publish(&selected, &output, &token).is_err());
+                    assert_eq!(fs::read(marker).unwrap(), b"safe");
+                    fs::remove_dir_all(swapped).unwrap();
+                    fs::remove_dir_all(moved).unwrap();
+                    fs::create_dir_all(&output).unwrap();
+                    continue;
+                }
+                "cancel" => token.cancel(),
+                "selection" => selected.exclude.push("extra.txt".into()),
+                "source" => fs::write(&input, vec![0; original.len()]).unwrap(),
+                "target" => fs::create_dir(&plan.output).unwrap(),
+                "stage" => {
+                    fs::write(stage.join(page.strip_prefix(&output).unwrap()), b"replaced").unwrap()
+                }
+                _ => {}
+            }
+            let staged = stage.join(page.strip_prefix(&output).unwrap());
+            #[cfg(unix)]
+            let inode = std::os::unix::fs::MetadataExt::ino(&staged.metadata().unwrap());
+            let published = preview.publish(&selected, &output, &token);
+            assert!(!stage.exists());
+            if matches!(case, "publish" | "chain" | "siblings") {
+                if case == "siblings" {
+                    let pages = plan
+                        .paths
+                        .iter()
+                        .filter(|p| p.target.as_ref().unwrap().ends_with("page.txt"))
+                        .count();
+                    assert_eq!(pages, 2);
+                    for name in ["left.zip", "right.zip"] {
+                        assert_eq!(fs::read(plan.output.join(name)).unwrap(), inner);
+                    }
+                }
+                assert_eq!(published.unwrap(), plan.output);
+                assert_eq!(fs::read(page).unwrap(), b"verified");
+                #[cfg(unix)]
+                assert_eq!(
+                    inode,
+                    std::os::unix::fs::MetadataExt::ino(&page.metadata().unwrap())
+                );
+                assert!(plan
+                    .paths
+                    .iter()
+                    .all(|row| !row.nested_pending && row.target.as_ref().unwrap().exists()));
+                fs::remove_dir_all(&plan.output).unwrap();
+            } else {
+                assert!(published.is_err(), "{case}");
+                if case == "target" {
+                    fs::remove_dir(&plan.output).unwrap();
+                }
+            }
+        }
+        assert_eq!(fs::read_dir(&output).unwrap().count(), 0, "{case}");
+        assert!(input.exists());
+    }
+}

@@ -76,33 +76,33 @@ impl View {
                                         .outline()
                                         .label(action)
                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.shared.update(cx, |s, cx| {
-                                            let q = if preview {
-                                                &mut s.previews
-                                            } else {
-                                                &mut s.queue
-                                            };
-                                            let Some(job) = q.jobs.iter_mut().find(|j| {
-                                                j.id == id && j.prompt_revision == revision
-                                            }) else {
-                                                return;
-                                            };
-                                            if let Some(InteractionRequest::Embedded {
-                                                respond,
-                                                ..
-                                            }) = job.prompt.take()
-                                            {
-                                                let _ = respond.send(
+                                            this.shared.update(cx, |s, cx| {
+                                                let q = if preview {
+                                                    &mut s.previews
+                                                } else {
+                                                    &mut s.queue
+                                                };
+                                                let Some(job) = q.jobs.iter_mut().find(|j| {
+                                                    j.id == id && j.prompt_revision == revision
+                                                }) else {
+                                                    return;
+                                                };
+                                                if let Some(InteractionRequest::Embedded {
+                                                    respond,
+                                                    ..
+                                                }) = job.prompt.take()
+                                                {
+                                                    let _ = respond.send(
                                                     smartzip_engine::EmbeddedSelectionChoice::Index(
                                                         index,
                                                     ),
                                                 );
-                                                job.phase = Phase::Running;
-                                                job.stage = "继续处理".into();
-                                                cx.notify();
-                                            }
-                                        });
-                                    })),
+                                                    job.phase = Phase::Running;
+                                                    job.stage = "继续处理".into();
+                                                    cx.notify();
+                                                }
+                                            });
+                                        })),
                                 )
                                 .child(div().text_sm().child(label))
                                 .when(decision.selected_index == Some(index) && count > 1, |row| {

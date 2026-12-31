@@ -331,7 +331,7 @@ impl Planner {
                         .label(label)
                         .on_change(cx.listener(|s, v: &bool, _, cx| {
                             s.start.job.settings.delete_source = Some(*v);
-                            cx.notify();
+                            s.refresh(false, cx);
                         })),
                 );
             }
@@ -419,7 +419,7 @@ impl Planner {
                     e.child(
                         Checkbox::new(("planned", index))
                             .checked(!self.options().omit_indices.contains(&row.index))
-                            .disabled(self.busy)
+                            .disabled(self.phase != Phase::Idle)
                             .on_change(cx.listener(move |s, _, _, cx| s.toggle(group, i, cx))),
                     )
                 }))
@@ -480,7 +480,7 @@ impl Planner {
                     .gap_2()
                     .text_sm()
                     .text_color(cx.theme().muted_foreground)
-                    .child(if self.busy {
+                    .child(if self.phase != Phase::Idle {
                         "正在读取目录…"
                     } else if !self.error.is_empty() {
                         "无法生成预览"
@@ -575,7 +575,17 @@ impl Planner {
 
     fn summary(&self) -> String {
         let c = &self.counts;
-        if self.busy {
+        if self.phase == Phase::Expanding {
+            return "正在临时解压并校验内层归档…".into();
+        }
+        if let Some(exact) = self.preview.as_ref().and_then(|p| p.exact.as_ref()) {
+            return format!(
+                "已验证 {} 个归档 · 保存 {} 项 · 保留原包",
+                exact.archives(),
+                c.write
+            );
+        }
+        if self.phase != Phase::Idle {
             return "正在检查路径…".into();
         }
         if c.ask > 0 && self.selective() {
@@ -602,6 +612,10 @@ impl Planner {
 
 impl Render for Planner {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.phase == Phase::Publishing {
+            return div().p_3().child("正在复核并保存预览结果…");
+        }
+        let staged = self.preview.as_ref().is_some_and(|p| p.exact.is_some());
         let compact = window.viewport_size().width < px(830.);
         let top = div()
             .px_3()
@@ -696,12 +710,30 @@ impl Render for Planner {
                         cx.notify();
                     })),
             )
+            .when(
+                !self.selective() && self.start.pending.is_none()
+                    && self.start.job.paths.len() == 1 && !staged,
+                |d| {
+                    let expanding = self.phase == Phase::Expanding;
+                    d.child(
+                        Button::new("exact-plan")
+                            .outline()
+                            .small()
+                            .label(if expanding { "取消展开" } else { "精确递归预览" })
+                            .tooltip("临时解压并校验，最多 2 GiB、5 万项、256 个内层候选；仅支持新根目录，不读取密码库")
+                            .disabled((self.phase != Phase::Idle && !expanding) || self.show_secret)
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                s.check(false, s.phase != Phase::Expanding, cx)
+                            })),
+                    )
+                },
+            )
             .child(
                 Button::new("refresh-plan")
                     .ghost()
                     .small()
-                    .label("重新检查")
-                    .disabled(self.busy)
+                    .label(if staged { "放弃暂存" } else { "重新检查" })
+                    .disabled(self.phase != Phase::Idle)
                     .on_click(cx.listener(|s, _, _, cx| s.refresh(false, cx))),
             );
         let body = div()
@@ -758,7 +790,9 @@ impl Render for Planner {
             .child(
                 Button::new("start-plan")
                     .primary()
-                    .label(if self.counts.overwrite > 0 {
+                    .label(if staged {
+                        "保存预览结果"
+                    } else if self.counts.overwrite > 0 {
                         "确认替换并解压"
                     } else if self.selective() {
                         "提取"

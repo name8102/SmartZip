@@ -141,6 +141,15 @@ impl Counts {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Idle,
+    Reading,
+    Expanding,
+    Publishing,
+    Submitted,
+}
+
 pub(super) struct Planner {
     shared: Entity<Workspace>,
     start: Start,
@@ -165,7 +174,7 @@ pub(super) struct Planner {
     rows: Vec<(usize, usize)>,
     selected: Option<(usize, usize)>,
     error: String,
-    busy: bool,
+    phase: Phase,
     cancel: CancellationToken,
     _subscriptions: Vec<Subscription>,
 }
@@ -281,7 +290,7 @@ impl Planner {
             rows: vec![],
             selected: None,
             error: String::new(),
-            busy: false,
+            phase: Phase::Idle,
             cancel: CancellationToken::new(),
             _subscriptions: subscriptions,
         };
@@ -298,9 +307,22 @@ impl Planner {
         self.start.job.settings.plan.as_mut().unwrap()
     }
     fn refresh(&mut self, delayed: bool, cx: &mut Context<Self>) {
+        self.check(delayed, false, cx);
+    }
+    fn check(&mut self, delayed: bool, exact: bool, cx: &mut Context<Self>) {
+        if matches!(self.phase, Phase::Publishing | Phase::Submitted) {
+            return;
+        }
         self.cancel.cancel();
+        if self.preview.as_ref().is_some_and(|p| p.exact.is_some()) {
+            let stale = self.preview.take();
+            cx.background_executor()
+                .spawn(async move { drop(stale) })
+                .detach();
+            self.rebuild();
+        }
         self.cancel = CancellationToken::new();
-        self.busy = false;
+        self.phase = Phase::Idle;
         self.error.clear();
         let output = self.target.read(cx).value();
         if output.is_empty() || !Path::new(output.as_str()).is_absolute() {
@@ -331,7 +353,11 @@ impl Planner {
         plan.include = include;
         plan.exclude = exclude;
         plan.clean_patterns = cleanup;
-        self.busy = true;
+        self.phase = if exact {
+            Phase::Expanding
+        } else {
+            Phase::Reading
+        };
         cx.notify();
         let cancel = self.cancel.clone();
         let request = self.start.job.clone();
@@ -345,13 +371,24 @@ impl Planner {
             }
             let token = cancel.clone();
             let result = executor
-                .spawn(async move { plans::preview(&request, token) })
+                .spawn(async move {
+                    if exact {
+                        plans::preview_exact(&request, token)
+                    } else {
+                        plans::preview(&request, token)
+                    }
+                })
                 .await;
             if cancel.is_cancelled() {
                 return;
             }
             let _ = weak.update(cx, |s, cx| {
-                s.busy = false;
+                s.phase = Phase::Idle;
+                if exact {
+                    s.only_conflicts = false;
+                    s.selected = None;
+                    s.show_options = false;
+                }
                 match result {
                     Ok(preview) => {
                         s.preview = Some(preview);
@@ -402,7 +439,7 @@ impl Planner {
         self.preview.as_ref()?.plans.get(g)?.paths.get(i)
     }
     fn toggle(&mut self, group: usize, i: usize, cx: &mut Context<Self>) {
-        if self.busy || !self.selective() {
+        if self.phase != Phase::Idle || !self.selective() {
             return;
         }
         let Some(row) = self.row((group, i)) else {
@@ -430,7 +467,7 @@ impl Planner {
         self.refresh(false, cx);
     }
     fn begin_rename(&mut self, id: (usize, usize), window: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || !self.selective() {
+        if self.phase != Phase::Idle || !self.selective() {
             return;
         }
         let Some(row) = self.row(id) else {
@@ -592,8 +629,36 @@ impl Planner {
             cx.notify()
         });
     }
+    fn publish(&mut self, exact: smartzip_engine::planning::ExactPreview, cx: &mut Context<Self>) {
+        let options = self.options().clone();
+        let parent = self.start.job.settings.output.clone().unwrap();
+        let cancel = self.cancel.clone();
+        self.phase = Phase::Publishing;
+        cx.notify();
+        let work = cx
+            .background_executor()
+            .spawn(async move { exact.publish(&options, &parent, &cancel) });
+        cx.spawn(async move |weak, cx| {
+            let result = work.await;
+            let _ = weak.update(cx, |s, cx| {
+                s.phase = Phase::Idle;
+                s.preview = None;
+                s.rebuild();
+                match result {
+                    Ok(output) => s.shared.update(cx, |w, cx| {
+                        w.message = format!("已保存到 {}", output.display());
+                        w.requested_page = Some(s.start.origin);
+                        cx.notify();
+                    }),
+                    Err(error) => s.error = error.to_string(),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
     fn can_start(&self) -> bool {
-        !self.busy
+        self.phase == Phase::Idle
             && self.error.is_empty()
             && self.preview.is_some()
             && !self.show_secret
@@ -603,6 +668,10 @@ impl Planner {
     }
     pub(super) fn run(&mut self, cx: &mut Context<Self>) {
         if !self.can_start() {
+            return;
+        }
+        if let Some(exact) = self.preview.as_mut().and_then(|p| p.exact.take()) {
+            self.publish(exact, cx);
             return;
         }
         let mut job = self.start.job.clone();
@@ -623,7 +692,7 @@ impl Planner {
             self.error = e.into();
             cx.notify();
         } else {
-            self.busy = true;
+            self.phase = Phase::Submitted;
         }
     }
 }
