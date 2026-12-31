@@ -290,7 +290,6 @@ impl Client {
                         prefix,
                         sources: Some(sources),
                     },
-                    |group| &group.inputs[0],
                 );
             }
         }

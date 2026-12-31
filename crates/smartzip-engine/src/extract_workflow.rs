@@ -596,9 +596,7 @@ impl Lane<'_, '_> {
                                 .config()
                                 .is_none_or(|c| c.extraction.volumes.auto_discover)
                                 && outputs.iter().any(|path| has_volume_ordinal(path)))
-                            .then(|| {
-                                RefCell::new(VolumeResolver::for_selection(&outputs))
-                            });
+                            .then(|| RefCell::new(VolumeResolver::for_selection(&outputs)));
                             let mut outputs = outputs;
                             outputs.retain(|path| {
                                 // Apply only to descendants: an explicit root still uses
@@ -623,7 +621,6 @@ impl Lane<'_, '_> {
                                 depth,
                                 outputs,
                                 (Some(report.candidate.path.clone()), volumes),
-                                PathBuf::as_path,
                             );
                         }
                         all.push(report);

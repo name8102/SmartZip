@@ -1,7 +1,7 @@
 //! Breadth-first scheduling within an authorized selection. A batch is one
 //! producer's output, never a directory rescan. Keep its context (volume
 //! resolver or source receipt) alive until the last sibling has run.
-use std::{collections::VecDeque, path::Path};
+use std::collections::VecDeque;
 
 pub struct Schedule<T, C> {
     pending: VecDeque<Batch<T, C>>,
@@ -37,17 +37,10 @@ impl<T, C> Schedule<T, C> {
         depth < self.limit
     }
 
-    /// Stable sibling order by first authorized path; never reorder volumes
-    /// inside a group. Beyond the boundary only leaf delivery is allowed.
-    pub fn children(
-        &mut self,
-        depth: usize,
-        mut siblings: Vec<T>,
-        context: C,
-        key: impl Fn(&T) -> &Path,
-    ) {
+    /// Preserve producer order (manifest index, first occurrence of each group). Never sort
+    /// on stage paths or reorder volumes. Beyond the boundary only leaf delivery is allowed.
+    pub fn children(&mut self, depth: usize, siblings: Vec<T>, context: C) {
         if !siblings.is_empty() {
-            siblings.sort_by(|a, b| key(a).cmp(key(b)));
             self.pending.push_back(Batch {
                 siblings,
                 context,
