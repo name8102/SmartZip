@@ -143,3 +143,42 @@ fn document_code_pages_keep_the_editor_and_title_in_agreement() {
         }
     }
 }
+
+#[test]
+fn document_marks_and_escape_sequences_are_not_filename_evidence() {
+    for (encoding, data) in [
+        ("UTF-32LE", [0xff, 0xfe, 0, 0, 0x00, 0xf6, 0x01, 0]),
+        ("UTF-32BE", [0, 0, 0xfe, 0xff, 0, 0x01, 0xf6, 0x00]),
+    ] {
+        let probe = probe_document(&data, Extent::Complete);
+        assert_eq!((probe.encoding, probe.bom_bytes), (encoding, 4));
+        assert_eq!(
+            decode_document(&data, Extent::Complete, &[]).unwrap().text,
+            "😀"
+        );
+        assert_eq!(
+            decode_document(&data[..7], Extent::Prefix, &[])
+                .unwrap()
+                .text,
+            ""
+        );
+        assert!(decode_document(&data[..7], Extent::Complete, &["latin1"]).is_none());
+    }
+    assert!(decode_as(&[0, 0, 0xd8, 0], "UTF-32BE", Extent::Complete).is_none());
+    let raw = b"\x1b$BF|K\\8l\x1b(B";
+    assert_eq!(
+        probe_document(raw, Extent::Complete).encoding,
+        "ISO-2022-JP"
+    );
+    assert_eq!(
+        decode_document(raw, Extent::Complete, &["ISO-2022-JP"])
+            .unwrap()
+            .text,
+        "日本語"
+    );
+    assert_eq!(detect(raw).encoding, "UTF-8");
+    assert_eq!(
+        probe_document("价格".as_bytes().split_last().unwrap().1, Extent::Prefix).encoding,
+        "UTF-8"
+    );
+}

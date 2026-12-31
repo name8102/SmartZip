@@ -8,7 +8,9 @@ use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 mod text;
 pub use analysis::detect;
 pub use repair::{diagnose, repair_candidates, Damage, Search};
-pub use text::{decode_as, decode_document, Document, Extent};
+pub use text::{
+    decode_as, decode_document, document_bom, probe_document, Document, DocumentProbe, Extent,
+};
 
 pub const CANDIDATES: &[&str] = &[
     "UTF-8",
@@ -25,7 +27,11 @@ pub const CANDIDATES: &[&str] = &[
 ];
 
 fn guess(bytes: &[u8], complete: bool) -> &'static str {
-    let mut detector = EncodingDetector::new(Iso2022JpDetection::Deny);
+    guess_with(bytes, complete, Iso2022JpDetection::Deny)
+}
+
+fn guess_with(bytes: &[u8], complete: bool, escapes: Iso2022JpDetection) -> &'static str {
+    let mut detector = EncodingDetector::new(escapes);
     detector.feed(bytes, complete);
     match detector.guess(None, Utf8Detection::Allow).name() {
         "GBK" => "GB18030",
