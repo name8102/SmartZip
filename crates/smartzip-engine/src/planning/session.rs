@@ -118,7 +118,7 @@ impl ExtractionPlan {
         for ((row, entry), (action, path)) in self
             .paths
             .iter()
-            .zip(&session.listing().entries)
+            .zip(session.listing().entries.iter())
             .zip(&self.session_decisions)
         {
             if row.action != *action

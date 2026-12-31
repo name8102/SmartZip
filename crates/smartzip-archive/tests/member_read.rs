@@ -187,7 +187,7 @@ async fn duplicate_names_are_independently_readable_and_safely_materialized() {
     let b = backend();
     let list = listing(&b, &path).await;
     let mut same = std::collections::BTreeMap::<_, Vec<_>>::new();
-    for e in &list.entries {
+    for e in list.entries.iter() {
         same.entry(e.path.clone()).or_default().push(e);
     }
     let duplicate = same

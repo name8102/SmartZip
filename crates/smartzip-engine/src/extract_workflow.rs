@@ -1609,15 +1609,8 @@ impl Lane<'_, '_> {
         let encrypted = |index| {
             listing
                 .entries
-                .binary_search_by_key(&index, |e| {
-                    e.native.as_ref().map_or(u32::MAX, |n| n.reference.index)
-                })
-                .is_ok_and(|i| {
-                    listing.entries[i]
-                        .native
-                        .as_ref()
-                        .is_some_and(|n| n.encrypted == Some(true))
-                })
+                .native(index)
+                .is_some_and(|n| n.encrypted == Some(true))
         };
         let mut pending: HashSet<_> = listing
             .entries

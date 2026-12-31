@@ -349,7 +349,7 @@ pub(super) fn print_list_result(
             if result.used_password { "yes" } else { "no" },
             result.task_id,
         );
-        for entry in &result.entries {
+        for entry in result.entries.iter() {
             let suffix = if entry.is_dir {
                 "/"
             } else {

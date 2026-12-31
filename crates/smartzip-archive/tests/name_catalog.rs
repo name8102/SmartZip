@@ -171,6 +171,15 @@ async fn corrections_apply_to_views_previews_staging_and_real_publication_includ
         let expected = catalog.names(&repair()).unwrap();
         let corrected = session.with_name_rules(repair()).unwrap();
         assert!(Arc::ptr_eq(&catalog, &corrected.name_catalog().unwrap()));
+        assert!(std::ptr::eq(
+            &session.listing().entries[0],
+            &corrected.listing().entries[0]
+        ));
+        let reverted = corrected.with_name_rules(NameRules::default()).unwrap();
+        assert!(std::ptr::eq(
+            &session.listing().entries[5],
+            &reverted.listing().entries[5]
+        ));
         assert_eq!(session.listing().entries[5].path, raw);
         assert_ne!(raw, Path::new(RECOVERED));
         assert_eq!(corrected.name_rules(), repair());

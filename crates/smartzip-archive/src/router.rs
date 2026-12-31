@@ -1126,7 +1126,7 @@ mod tests {
                 header_password_verified: false,
                 physical: Default::default(),
                 format: request.format,
-                entries: Vec::new(),
+                entries: Default::default(),
             })
         }
 

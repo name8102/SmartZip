@@ -251,7 +251,8 @@ impl ArchiveAdapter for UnrarBackend {
                 uncompressed_size: None,
                 is_dir: line.ends_with('/') || line.ends_with('\\'),
             })
-            .collect();
+            .collect::<Vec<_>>()
+            .into();
         Ok(ArchiveListing {
             header_password_verified: false,
             physical: Default::default(),

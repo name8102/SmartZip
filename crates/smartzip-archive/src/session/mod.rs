@@ -306,15 +306,29 @@ impl ArchiveSession {
         catalog.check(&rules)?;
         let previous = self.name_rules();
         let mut listing = (*self.listing).clone();
-        for (i, entry) in listing.entries.iter_mut().enumerate() {
-            let index = i as u32;
-            if self.options.encoding != EncodingMode::Auto
-                && previous.default == rules.default
-                && rules.overrides.get(&index) == previous.overrides.get(&index)
-            {
-                continue;
+        let mut apply = |index: u32| -> Result<()> {
+            listing
+                .entries
+                .rename(index as usize, catalog.name(index, &rules)?.into());
+            Ok(())
+        };
+        if self.options.encoding == EncodingMode::Auto || previous.default != rules.default {
+            // Switching from the backend's native view or replacing the global
+            // codec can affect all records, including those without overrides.
+            for index in 0..catalog.len() as u32 {
+                apply(index)?;
             }
-            entry.path = catalog.name(index, &rules)?.into();
+        } else {
+            for (&index, rule) in &rules.overrides {
+                if previous.overrides.get(&index) != Some(rule) {
+                    apply(index)?;
+                }
+            }
+            for &index in previous.overrides.keys() {
+                if !rules.overrides.contains_key(&index) {
+                    apply(index)?;
+                }
+            }
         }
         let mut options = self.options.clone();
         options.encoding = EncodingMode::PerMember(rules);

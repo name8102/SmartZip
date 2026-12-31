@@ -67,7 +67,7 @@ pub struct ListArchiveResult {
     pub task_id: TaskId,
     pub path: PathBuf,
     pub detected_format: Option<ArchiveFormat>,
-    pub entries: Vec<smartzip_archive::ArchiveEntry>,
+    pub entries: smartzip_archive::ArchiveEntries,
     pub encrypted: Option<bool>,
     pub encoding: String,
     #[serde(default)]

@@ -73,7 +73,7 @@ impl Selection {
         patterns.extend(options.clean_patterns.iter().cloned());
         let exclude = filters(&patterns).map_err(|e| SmartZipError::io(None, e))?;
         let mut ids = HashSet::new();
-        for entry in &listing.entries {
+        for entry in listing.entries.iter() {
             let Some(native) = entry.native.as_ref() else {
                 continue;
             };

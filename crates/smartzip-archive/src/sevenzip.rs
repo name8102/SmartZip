@@ -915,7 +915,7 @@ fn zip_names(
             detail: "per-member encoding rules require a ZIP archive".into(),
         });
     }
-    if *format != ArchiveFormat::Zip || *encoding == EncodingMode::Auto {
+    if *format != ArchiveFormat::Zip || (*encoding == EncodingMode::Auto && names.is_none()) {
         return Ok(None);
     }
     let catalog = match names {
@@ -937,7 +937,7 @@ fn zip_names(
     }
     let override_rules;
     let rules = match encoding {
-        EncodingMode::Auto => unreachable!(),
+        EncodingMode::Auto => return Ok(None),
         EncodingMode::Override(codec) => {
             override_rules = smartzip_core::NameRules {
                 default: Some(codec.clone()),
@@ -1220,7 +1220,7 @@ impl ArchiveAdapter for SevenZipBackend {
             header_password_verified: v.header_password_verified,
             physical: v.physical,
             format: v.format,
-            entries: v.entries,
+            entries: v.entries.into(),
         })
     }
     async fn test_with_context(
