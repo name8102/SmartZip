@@ -29,7 +29,7 @@ direnv exec . just mutants crates/smartzip-engine/src/container.rs
 direnv exec . bash -c 'export SMARTZIP_ARCHIVE_WORKER="$CARGO_TARGET_DIR/debug/smartzip-archive-worker"; just mutants crates/smartzip-engine/src/container.rs --re "replace classify_zip_listing .* with None" --cargo-test-arg=--test --cargo-test-arg=embedded_integration'
 ```
 
-`verify-sdk-mutants` 要求“跳过选区核对”和“把迟到的暂停确认当作当前确认”两种改动都被测试发现；空匹配不算成功。`just mutants` 默认只列候选；最后一条在 `verify-native` 后运行，检查错误展开文档容器是否会被实际落盘测试发现。使用独立构建目录，避免污染正常测试产物。
+`verify-sdk-mutants` 要求“绕过共享的 `Archive::verify_selection`，放行缺失或越权的成员”和“把迟到的暂停确认当作当前确认”两种改动都被测试发现；空匹配不算成功。`just mutants` 默认只列候选；最后一条在 `verify-native` 后运行，检查错误展开文档容器是否会被实际落盘测试发现。使用独立构建目录，避免污染正常测试产物。
 
 Verus 直接验证生产区间函数的非空、有界、全体有序不重叠和端点溢出；无需再为同一不等式逐个添加整数样例。仍要验证调用方如何排序、映射来源，及使用前如何核对实际文件。
 
