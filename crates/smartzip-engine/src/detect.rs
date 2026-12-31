@@ -60,9 +60,18 @@ pub fn classify_by_header(
 const HEADER_READ_SIZE: usize = 8 * 1024;
 
 pub fn probe_file_header(path: &Path) -> std::io::Result<Option<(ArchiveFormat, u64)>> {
-    let mut file = File::open(path)?;
+    let file = File::open(path)?;
+    let size = file.metadata()?.len();
+    probe_header(file, size)
+}
+
+pub(crate) fn probe_header(
+    mut file: impl Read,
+    size: u64,
+) -> std::io::Result<Option<(ArchiveFormat, u64)>> {
     let mut buf = [0u8; HEADER_READ_SIZE];
-    let n = file.read(&mut buf)?;
+    let n = size.min(HEADER_READ_SIZE as u64) as usize;
+    file.read_exact(&mut buf[..n])?;
     Ok(detect_archive_header(&buf[..n]))
 }
 

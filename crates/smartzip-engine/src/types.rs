@@ -40,6 +40,7 @@ pub struct ListArchiveRequest {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FileAwareDetectResult {
+    pub scan_coverage: Option<smartzip_sdk::ScanCoverage>,
     pub payloads: Vec<smartzip_core::PayloadRef>,
     pub task_id: TaskId,
     pub path: PathBuf,

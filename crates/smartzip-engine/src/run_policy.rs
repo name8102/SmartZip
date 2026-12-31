@@ -35,6 +35,7 @@ pub struct CompiledRunPolicy {
     resolved: config::ResolvedConfig,
     explicit_roots: bool,
     hit_actions: [Option<HitAction>; 2],
+    pub(crate) scan_read_limit: Option<u64>,
     pub(crate) charge_roots: bool,
     pub(crate) require_name_decision: bool,
 }
@@ -45,6 +46,7 @@ impl CompiledRunPolicy {
             resolved,
             explicit_roots: false,
             hit_actions: [None, None],
+            scan_read_limit: None,
             charge_roots: false,
             require_name_decision: false,
         })
@@ -152,6 +154,10 @@ impl CompiledRunPolicy {
             .map(std::path::absolute)
             .collect::<std::io::Result<Vec<_>>>()?;
         Ok(request)
+    }
+    pub fn with_scan_read_limit(mut self, limit: Option<u64>) -> Self {
+        self.scan_read_limit = limit;
+        self
     }
     pub fn with_hit_actions(mut self, root: Option<HitAction>, nested: Option<HitAction>) -> Self {
         self.hit_actions = [root, nested];

@@ -187,7 +187,17 @@ impl EmbeddedScanner {
     ) -> std::io::Result<Vec<EmbeddedArchiveFinding>> {
         let mut file = fs::File::open(path)?;
         let end = file.metadata()?.len();
-        self.scan_reader(&mut file, end, cancelled, file_scan::CHUNK)
+        self.scan_open(&mut file, end, cancelled)
+    }
+
+    /// Scan an already authorized, optionally metered reader.
+    pub fn scan_open(
+        &self,
+        reader: &mut (impl std::io::Read + std::io::Seek),
+        end: u64,
+        cancelled: &dyn Fn() -> bool,
+    ) -> std::io::Result<Vec<EmbeddedArchiveFinding>> {
+        self.scan_reader(reader, end, cancelled, file_scan::CHUNK)
     }
 
     /// Get file size without loading it.

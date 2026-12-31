@@ -4,6 +4,7 @@
 #[cfg(all(feature = "client", unix))]
 pub mod client;
 pub mod probe;
+pub mod scan;
 pub mod schedule;
 #[cfg(all(feature = "stream", unix))]
 pub mod stream;
@@ -92,6 +93,7 @@ pub struct Rules {
     pub encoding: Option<String>,
     pub max_files: Option<u64>,
     pub max_output_bytes: Option<u64>,
+    pub max_scan_read_bytes: Option<u64>,
     pub min_free_bytes: Option<u64>,
     pub max_nested_candidates: Option<usize>,
     pub keep_nested: Option<bool>,
@@ -192,6 +194,9 @@ impl Request {
         {
             return Err(invalid("conflicting scan scope, selection or hit action"));
         }
+        if r.max_scan_read_bytes.is_some() && !matches!(self.op, Detect | List | Extract) {
+            return Err(invalid("scan budget requires detect, list or extract"));
+        }
         if r.nested_layer
             && (!extract
                 || r.recursive
@@ -248,10 +253,23 @@ pub struct Usage {
     pub files: u64,
     pub bytes: u64,
     pub nested_candidates: usize,
+    pub scan_read_bytes: u64,
+}
+
+/// Completed hidden-signature search. None when skipped (e.g. a volume set).
+/// Extent is an authorized prefix, not bytes physically read or a guarantee
+/// that all possible archive formats are recognized.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScanCoverage {
+    pub input_bytes: u64,
+    pub extent_bytes: u64,
+    pub read_bytes: u64,
+    pub finding_limit_reached: bool,
 }
 
 #[derive(Deserialize)]
 pub struct Report {
+    pub scan_coverage: Option<ScanCoverage>,
     pub usage: Option<Usage>,
     pub output_groups: Option<Vec<OutputGroup>>,
     #[serde(default)]

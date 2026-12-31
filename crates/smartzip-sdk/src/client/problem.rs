@@ -44,7 +44,7 @@ pub(super) fn failure(category: &str) -> anyhow::Error {
     classify(category, Phase::Extracting, false)
 }
 
-fn classify(category: &str, operation: Phase, member: bool) -> anyhow::Error {
+pub(super) fn classify(category: &str, operation: Phase, member: bool) -> anyhow::Error {
     use NextStep::*;
     use Phase::*;
     use Scope::*;

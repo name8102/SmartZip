@@ -4,6 +4,7 @@ use super::*;
 use crate::{CatalogEntry, Payload};
 
 pub struct Discovery {
+    pub coverage: Option<crate::ScanCoverage>,
     pub evidence: Evidence,
     pub payloads: Vec<Payload>,
 }
@@ -151,6 +152,7 @@ impl Client {
         let mut request = group.request(Operation::List)?;
         request.payload = payload.map(|p| p.id.clone());
         request.rules.root_scan = scan(self.detection);
+        request.rules.max_scan_read_bytes = self.scan_remaining;
         request.rules.require_name_decision = self.require_name_decision;
         request.rules.encoding = self.encoding.clone();
         self.credential(&mut request, secret)?;

@@ -26,6 +26,7 @@ pub(crate) async fn scan_file(
     scan_with(
         path,
         std::sync::Arc::new(EmbeddedScanner::new(config)),
+        Default::default(),
         cancellation,
     )
     .await
@@ -34,13 +35,17 @@ pub(crate) async fn scan_file(
 pub(crate) async fn scan_with(
     path: &Path,
     scanner: std::sync::Arc<EmbeddedScanner>,
+    budget: std::sync::Arc<smartzip_sdk::scan::ReadBudget>,
     cancellation: tokio_util::sync::CancellationToken,
 ) -> smartzip_core::Result<Vec<EmbeddedArchiveFinding>> {
     let path = path.to_owned();
     let token = cancellation.child_token();
     let _cancel_on_drop = token.clone().drop_guard();
     let result = tokio::task::spawn_blocking(move || {
-        scanner.scan_path_cancellable(path, &|| token.is_cancelled())
+        let file = std::fs::File::open(path)?;
+        let end = file.metadata()?.len();
+        let mut reader = budget.reader(file);
+        scanner.scan_open(&mut reader, end, &|| token.is_cancelled())
     })
     .await
     .map_err(|e| smartzip_core::SmartZipError::io(None, std::io::Error::other(e)))?;
@@ -52,7 +57,7 @@ pub(crate) async fn scan_with(
     {
         return Err(smartzip_core::SmartZipError::Cancelled);
     }
-    result.map_err(|e| smartzip_core::SmartZipError::io(None, e))
+    result.map_err(crate::budget::scan_error)
 }
 
 pub(crate) fn prepare_resolved_archive(

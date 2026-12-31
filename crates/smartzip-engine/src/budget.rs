@@ -11,6 +11,8 @@ pub struct Usage {
     pub files: u64,
     pub bytes: u64,
     pub nested_candidates: usize,
+    #[serde(default)]
+    pub scan_read_bytes: u64,
 }
 
 impl Usage {
@@ -132,6 +134,17 @@ impl OutputBudget for AttemptOutputBudget {
     }
 }
 
+pub(crate) fn scan_error(error: std::io::Error) -> SmartZipError {
+    if error
+        .get_ref()
+        .is_some_and(|e| e.is::<smartzip_sdk::scan::Exhausted>())
+    {
+        exceeded("scan read limit exceeded")
+    } else {
+        SmartZipError::io(None, error)
+    }
+}
+
 pub(crate) fn exceeded(detail: impl Into<String>) -> SmartZipError {
     SmartZipError::ResourceLimit {
         detail: detail.into(),
@@ -207,7 +220,8 @@ mod tests {
             Some(Usage {
                 files: 3,
                 bytes: 100,
-                nested_candidates: 0
+                nested_candidates: 0,
+                scan_read_bytes: 0
             })
         );
         assert!(next.reserve(1, 0).is_err());

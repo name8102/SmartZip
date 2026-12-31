@@ -191,7 +191,12 @@ pub(crate) async fn run(
     let options = &engine.plan_options;
     let mut stems = HashSet::new();
     let names = crate::member_output::Names::new(&base);
-    let ordered = request.limits.max_output_bytes == 0
+    let serial_budget = request.limits.max_output_bytes != 0
+        || engine
+            .run_policy
+            .as_ref()
+            .is_some_and(|p| p.scan_read_limit.is_some());
+    let ordered = !serial_budget
         && groups.len() > 1
         && (options.destination != crate::planning::DestinationIntent::Parent
             || options.flatten
@@ -236,12 +241,15 @@ pub(crate) async fn run(
         task: &task,
         engine,
         scanner,
+        scan_budget: Arc::new(smartzip_sdk::scan::ReadBudget::new(
+            engine.run_policy.as_ref().and_then(|p| p.scan_read_limit),
+        )),
         patterns: Arc::new(patterns),
     };
     // A byte cap is cumulative, not a pool of refundable scratch space.
     // Interleaving chunks from several roots could otherwise exhaust it
     // without completing even the first archive that would fit on its own.
-    let concurrency = if request.limits.max_output_bytes != 0 {
+    let concurrency = if serial_budget {
         1
     } else {
         groups.len().max(1)
@@ -311,6 +319,9 @@ pub(crate) async fn run(
         result.archive_results.extend(lane);
     }
     result.usage = batch.budget.usage(&request.limits);
+    if let Some(usage) = &mut result.usage {
+        usage.scan_read_bytes = batch.scan_budget.used();
+    }
     for archive in &result.archive_results {
         match archive.status.as_str() {
             "extracted" if archive.written > 0 => result.processed.push(archive.candidate.clone()),
@@ -443,6 +454,7 @@ struct Batch<'a, 'db> {
     task: &'a TaskId,
     engine: &'a SmartZipEngine,
     scanner: Arc<smartzip_scanner::EmbeddedScanner>,
+    scan_budget: Arc<smartzip_sdk::scan::ReadBudget>,
     patterns: Arc<Vec<Vec<u8>>>,
 }
 
@@ -782,8 +794,10 @@ impl Lane<'_, '_> {
                 .map(|result| vec![result]);
         }
         let requested = self.batch.engine.payload.as_deref().filter(|_| root);
-        let header = crate::detect::probe_file_header(&candidate.path)
-            .map_err(|e| io_at(&candidate.path, e))?;
+        let file = fs::File::open(&candidate.path).map_err(|e| io_at(&candidate.path, e))?;
+        let header =
+            crate::detect::probe_header(self.batch.scan_budget.reader(file), metadata.len())
+                .map_err(crate::budget::scan_error)?;
         if let Some((format, 0)) = &header {
             candidate.detected_format = Some(format.clone());
         }
@@ -955,6 +969,7 @@ impl Lane<'_, '_> {
                     Discovery::scan(
                         &candidate.path,
                         self.batch.scanner.clone(),
+                        self.batch.scan_budget.clone(),
                         self.control.token.clone(),
                     ),
                 )

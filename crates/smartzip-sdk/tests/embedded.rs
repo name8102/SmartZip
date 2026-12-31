@@ -408,7 +408,7 @@ fn branching_selection_is_breadth_first_and_charged_as_one_tree() -> anyhow::Res
                     }
                 } else {
                     let host = host?;
-                    assert!(host.files.iter().all(|f| &*f.sources == [0]));
+                    assert!(host.files.iter().all(|f| *f.sources == [0]));
                     let mut actual = host
                         .files
                         .iter()
@@ -491,6 +491,93 @@ fn peeling_releases_verified_staging_but_not_decoded_work() -> anyhow::Result<()
                         error.downcast_ref::<ServiceFailure>().unwrap().category,
                         "resource_limit"
                     );
+                }
+                assert_eq!(fs::read_dir(&stage)?.count(), 0);
+            }
+            Ok(())
+        })
+}
+
+#[test]
+#[ignore = "set SMARTZIP to the matching CLI built alongside its native worker"]
+fn scan_extent_and_read_allowance_are_not_interchangeable() -> anyhow::Result<()> {
+    use smartzip_sdk::probe::Detection;
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().canonicalize()?;
+    let stage = dir.join("stage");
+    fs::create_dir(&stage)?;
+    fs::write(dir.join("leaf"), b"payload")?;
+    pack(&dir, "leaf", "a.zip")?;
+    pack(&dir, "a.zip", "b.zip")?;
+    let root = dir.join("b.zip");
+    let size = fs::metadata(&root)?.len();
+    let both = size + fs::metadata(dir.join("a.zip"))?.len();
+    let client = Client::new(dir.join("state")).with_detection(Detection::Skip);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let groups = client.groups(&[root]).await?;
+            let group = &groups[0];
+            let coverage = client.discover(group).await?.coverage.unwrap();
+            assert_eq!((coverage.input_bytes, coverage.extent_bytes), (size, size));
+            assert!(coverage.read_bytes >= size);
+            assert!(!coverage.finding_limit_reached);
+            let error = client
+                .clone()
+                .with_scan_read_limit(coverage.read_bytes - 1)
+                .discover(group)
+                .await
+                .err()
+                .unwrap();
+            assert_eq!(
+                error.downcast_ref::<ServiceFailure>().unwrap().category,
+                "resource_limit"
+            );
+            for limit in [both - 1, both] {
+                let client = client
+                    .clone()
+                    .with_limits(Limits {
+                        depth: 1,
+                        ..Default::default()
+                    })
+                    .with_scan_read_limit(limit);
+                let fixed = client
+                    .extract(
+                        group,
+                        &stage,
+                        None,
+                        Extraction {
+                            traversal: Traversal::Recursive,
+                            ..Default::default()
+                        },
+                    )
+                    .await;
+                let host = client
+                    .expand(
+                        Selection::Identified(group),
+                        &stage,
+                        None,
+                        async { Ok(None) },
+                        |layer| {
+                            Ok(if layer.depth == 1 {
+                                Decision::Open
+                            } else {
+                                Decision::Keep
+                            })
+                        },
+                    )
+                    .await;
+                if limit == both {
+                    assert_eq!(fs::read(&fixed?.files[0].0)?, b"payload");
+                    assert_eq!(fs::read(&host?.files[0].path)?, b"payload");
+                } else {
+                    for error in [fixed.err().unwrap(), host.err().unwrap()] {
+                        assert_eq!(
+                            error.downcast_ref::<ServiceFailure>().unwrap().category,
+                            "resource_limit"
+                        );
+                    }
                 }
                 assert_eq!(fs::read_dir(&stage)?.count(), 0);
             }

@@ -118,10 +118,11 @@ impl Discovery {
     pub async fn scan(
         path: &Path,
         scanner: Arc<EmbeddedScanner>,
+        budget: Arc<smartzip_sdk::scan::ReadBudget>,
         cancel: CancellationToken,
     ) -> Result<Self> {
         let version = stamp(path)?;
-        let mut findings = scan_with(path, scanner, cancel).await?;
+        let mut findings = scan_with(path, scanner, budget, cancel).await?;
         let payloads = describe(path, &version, &findings)?;
         for (finding, payload) in findings.iter_mut().zip(&payloads) {
             finding.size = payload.size;
@@ -221,7 +222,8 @@ pub async fn open_session(
     };
     let scanner =
         EmbeddedScanner::new(crate::policy::full_root_scanner_config(&Default::default()));
-    let discovery = Discovery::scan(&path, Arc::new(scanner), cancel.clone()).await?;
+    let discovery =
+        Discovery::scan(&path, Arc::new(scanner), Default::default(), cancel.clone()).await?;
     if version != stamp(&path)? {
         return Err(SmartZipError::StaleCatalog);
     }

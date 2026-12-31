@@ -248,6 +248,7 @@ pub struct Client {
     nested_action: Option<HitAction>,
     limits: Limits,
     stage_remaining: Option<u64>,
+    scan_remaining: Option<u64>,
     temporary_password: bool,
     require_name_decision: bool,
     encoding: Option<String>,
@@ -277,6 +278,7 @@ impl Client {
             nested_action: None,
             limits: Limits::default(),
             stage_remaining: None,
+            scan_remaining: None,
             temporary_password: false,
             require_name_decision: false,
             encoding: None,
@@ -340,9 +342,29 @@ impl Client {
         self
     }
 
+    /// Per invocation, including repeated reads and failed attempts.
+    /// Decoder, history, and volume-resolution reads are separate.
+    pub fn with_scan_read_limit(mut self, bytes: u64) -> Self {
+        self.scan_remaining = Some(bytes);
+        self
+    }
+
+    fn charge_scan(&mut self, bytes: u64) -> Result<()> {
+        if let Some(remaining) = &mut self.scan_remaining {
+            *remaining = remaining
+                .checked_sub(bytes)
+                .ok_or_else(|| failure("resource_limit"))?;
+        }
+        Ok(())
+    }
+
     /// For domain importers that already ruled out a finished product.
     /// Named archives and volume sets go straight to the actual decoder.
     pub async fn inspect(&self, group: &Group) -> Result<Evidence> {
+        self.clone().inspect_metered(group).await
+    }
+
+    async fn inspect_metered(&mut self, group: &Group) -> Result<Evidence> {
         self.checkpoint().await?;
         if let Some(issue) = &group.category {
             return Err(failure(issue));
@@ -356,16 +378,35 @@ impl Client {
         }
         let path = group.paths()[0].clone();
         let policy = self.detection;
-        let evidence = tokio::task::spawn_blocking(move || {
-            let mut file = fs::File::open(path)?;
+        let limit = self.scan_remaining;
+        let (evidence, read) = tokio::task::spawn_blocking(move || -> Result<_> {
+            let file = fs::File::open(path)?;
             let size = file.metadata()?.len();
-            probe::probe(&mut file, size, policy)
+            let meter = crate::scan::ReadBudget::new(limit);
+            let evidence = probe::probe(&mut meter.reader(file), size, policy).map_err(|e| {
+                if e.get_ref()
+                    .is_some_and(|e| e.is::<crate::scan::Exhausted>())
+                {
+                    problem::classify("resource_limit", Phase::Detecting, false)
+                } else {
+                    e.into()
+                }
+            })?;
+            Ok((evidence, meter.used()))
         })
         .await??;
+        self.charge_scan(read)?;
         match evidence {
             Probe::NoHint => Ok(Evidence::NoHint),
             Probe::Direct => Ok(Evidence::Header),
-            Probe::Inspect => Ok(self.discover(group).await?.evidence),
+            Probe::Inspect => {
+                let discovery = self.discover(group).await?;
+                let coverage = discovery
+                    .coverage
+                    .ok_or_else(|| failure("protocol_mismatch"))?;
+                self.charge_scan(coverage.read_bytes)?;
+                Ok(discovery.evidence)
+            }
         }
     }
 
@@ -600,9 +641,11 @@ impl Client {
         self.phase(Phase::Detecting);
         let mut request = group.request(Operation::Detect)?;
         request.rules.root_scan = Some(ScanScope::Deep);
+        request.rules.max_scan_read_bytes = self.scan_remaining;
         let (success, report) = self.call(request).await?;
         if success && report.status == "not_found" {
             return Ok(Discovery {
+                coverage: report.scan_coverage,
                 evidence: Evidence::NotDetected,
                 payloads: vec![],
             });
@@ -621,6 +664,7 @@ impl Client {
             Evidence::Detected
         };
         Ok(Discovery {
+            coverage: report.scan_coverage,
             evidence,
             payloads: report.payloads,
         })
@@ -687,6 +731,7 @@ impl Client {
             },
             recursive,
             max_files: Some(self.limits.files),
+            max_scan_read_bytes: self.scan_remaining,
             max_depth: recursive.then_some(self.limits.depth),
             max_output_bytes: self
                 .limits
@@ -726,6 +771,7 @@ impl Client {
                 usage.nested_candidates >= opened,
                 "解包候选用量少于已打开数量"
             );
+            self.charge_scan(usage.scan_read_bytes)?;
             self.limits.charge(usage)?;
         } else if success
             || report

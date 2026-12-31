@@ -105,6 +105,7 @@ pub(crate) async fn inspect_file_with_listener(
     let control = RootControl::new(task_context.cancellation_token());
     let ResolvedRoot {
         preparation,
+        scan_coverage,
         discovery: Discovery {
             findings, payloads, ..
         },
@@ -246,6 +247,7 @@ pub(crate) async fn inspect_file_with_listener(
 
     completion.complete();
     Ok(FileAwareDetectResult {
+        scan_coverage,
         payloads,
         task_id,
         path: request.path,
@@ -472,6 +474,7 @@ enum RootUse<'a> {
 }
 
 struct ResolvedRoot {
+    scan_coverage: Option<smartzip_sdk::ScanCoverage>,
     preparation: crate::volumes::VolumePreparation,
     discovery: Discovery,
     selected: Option<smartzip_core::PayloadRef>,
@@ -481,6 +484,7 @@ impl ResolvedRoot {
     fn volumes(preparation: crate::volumes::VolumePreparation) -> Self {
         Self {
             preparation,
+            scan_coverage: None,
             discovery: Discovery::default(),
             selected: None,
         }
@@ -521,22 +525,37 @@ async fn discover_root(
         }
         return Ok(ResolvedRoot::volumes(preparation));
     }
+    let budget = std::sync::Arc::new(smartzip_sdk::scan::ReadBudget::new(
+        run_policy.and_then(|p| p.scan_read_limit),
+    ));
+    let mut scan_coverage = None;
     let discovery = if run_policy
         .is_none_or(|p| p.values().extraction.embedded.root != smartzip_config::RootScan::Off)
     {
         let mut probe = StorageProbe::new();
         let storage = IoPlan::read(|path| probe.probe(path), [path]);
         storage.report(events, task_id, "scan", path);
-        storage
+        let found = storage
             .run(
                 control,
                 Discovery::scan(
                     path,
                     std::sync::Arc::new(EmbeddedScanner::new(full_root_scanner_config(scanner))),
+                    budget.clone(),
                     control.token.clone(),
                 ),
             )
-            .await?
+            .await?;
+        scan_coverage = Some(smartzip_sdk::ScanCoverage {
+            input_bytes: found.length,
+            extent_bytes: scanner
+                .max_scan_bytes
+                .unwrap_or(found.length)
+                .min(found.length),
+            read_bytes: budget.used(),
+            finding_limit_reached: found.findings.len() >= scanner.max_findings,
+        });
+        found
     } else {
         Discovery::default()
     };
@@ -606,6 +625,7 @@ async fn discover_root(
             .or_else(|| crate::nested::format_from_extension(path));
     }
     Ok(ResolvedRoot {
+        scan_coverage,
         preparation: VolumePreparation::Single(root),
         selected: selected.cloned(),
         discovery,

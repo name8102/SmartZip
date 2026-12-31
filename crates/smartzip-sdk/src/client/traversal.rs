@@ -107,7 +107,12 @@ impl<F: Future<Output = Result<Option<String>>>> Walk<F> {
         }
     }
 
-    async fn should_open(&self, group: &Group, decision: Decision, depth: usize) -> Result<bool> {
+    async fn should_open(
+        &mut self,
+        group: &Group,
+        decision: Decision,
+        depth: usize,
+    ) -> Result<bool> {
         self.client.checkpoint().await?;
         let mut probe = self.client.clone();
         probe.depth = depth;
@@ -118,7 +123,9 @@ impl<F: Future<Output = Result<Option<String>>>> Walk<F> {
             Decision::Probe if depth > 0 => probe.nested_detection,
             Decision::Probe => probe.detection,
         };
-        Ok(probe.inspect(group).await?.should_open())
+        let evidence = probe.inspect_metered(group).await?;
+        self.client.scan_remaining = probe.scan_remaining;
+        Ok(evidence.should_open())
     }
 
     /// Only retry the challenged group. Completed siblings and parent layers
@@ -167,6 +174,7 @@ impl<F: Future<Output = Result<Option<String>>>> Walk<F> {
         };
         self.client.limits = layer.limits;
         self.client.stage_remaining = layer.stage_remaining;
+        self.client.scan_remaining = layer.scan_remaining;
         Ok(delivery)
     }
 }

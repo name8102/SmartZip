@@ -592,6 +592,7 @@ async fn run(
         return Ok(session::run().await?);
     }
     let mut require_name_decision = false;
+    let mut scan_limit = None;
     let mut hit_actions = (None, None);
     let mut nested_layer = false;
     let mut selected_only = false;
@@ -613,6 +614,7 @@ async fn run(
             return service::groups(request);
         }
         require_name_decision = request.rules.require_name_decision;
+        scan_limit = request.rules.max_scan_read_bytes;
         hit_actions = (request.rules.root_action, request.rules.nested_action);
         nested_layer = request.rules.nested_layer;
         selected_only = request.inputs_mode != smartzip_sdk::InputMode::Discover;
@@ -653,7 +655,8 @@ async fn run(
         pipes::configure(&cli, &mut resolved)?;
     }
     let mut policy = smartzip_engine::CompiledRunPolicy::compile(resolved)?
-        .with_hit_actions(hit_actions.0, hit_actions.1);
+        .with_hit_actions(hit_actions.0, hit_actions.1)
+        .with_scan_read_limit(scan_limit);
     if require_name_decision {
         policy = policy.require_name_decision();
     }
