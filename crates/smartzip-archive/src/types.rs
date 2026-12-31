@@ -10,8 +10,10 @@ pub struct ArchiveProbe {
     pub supported: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone)]
 pub struct ListRequest {
+    /// Optional, local-only ZIP directory prepared before prompting.
+    pub names: Option<std::sync::Arc<crate::zip_names::NameCatalog>>,
     pub archive: PathBuf,
     pub format: Option<ArchiveFormat>,
     pub password: Option<String>,

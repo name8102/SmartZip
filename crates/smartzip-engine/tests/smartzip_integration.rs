@@ -274,6 +274,7 @@ async fn native_indices_paths_and_published_bytes_agree(
     let listing = backend
         .list_with_context(
             ListRequest {
+                names: None,
                 archive: archive.clone(),
                 format: None,
                 password: None,

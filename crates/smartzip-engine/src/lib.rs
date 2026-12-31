@@ -22,7 +22,6 @@ mod access;
 mod backend_util;
 pub mod budget;
 mod encoding_flow;
-pub use encoding_flow::assess_zip_names;
 mod events;
 mod extract_workflow;
 pub mod interactive;

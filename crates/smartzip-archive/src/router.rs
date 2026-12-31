@@ -1325,6 +1325,7 @@ mod tests {
                 registration(second, 10),
             ]);
             let request = ListRequest {
+                names: None,
                 archive: PathBuf::from("fixture.7z"),
                 format: Some(ArchiveFormat::SevenZip),
                 password: Some("secret".into()),

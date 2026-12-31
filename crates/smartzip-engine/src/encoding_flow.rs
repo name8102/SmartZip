@@ -38,7 +38,7 @@ pub(crate) async fn resolve_encoding_mode(
         && prepared.zip_encoding_assessment.is_none()
         && prepared.candidate.detected_format == Some(smartzip_core::ArchiveFormat::Zip)
     {
-        assess_zip_encoding(&prepared.input)
+        assess_zip_encoding(prepared)
     } else {
         None
     };
@@ -79,18 +79,21 @@ pub(crate) async fn resolve_encoding_mode(
 }
 
 pub(crate) fn assess_zip_encoding(
-    input: &smartzip_core::ArchiveInput,
+    prepared: &crate::types::PreparedArchive,
 ) -> Option<EncodingConfirmationContext> {
-    assess_zip_names(&smartzip_archive::zip_names::read(input).ok()?)
-}
-
-pub fn assess_zip_names(
-    entries: &[smartzip_archive::zip_names::ZipName],
-) -> Option<EncodingConfirmationContext> {
-    if entries.is_empty() {
+    let catalog = prepared
+        .zip_names
+        .get_or_init(|| {
+            smartzip_archive::zip_names::NameCatalog::open(&prepared.input)
+                .ok()
+                .map(std::sync::Arc::new)
+        })
+        .as_ref()?;
+    if catalog.is_empty() {
         return None;
     }
-    let (analysis, indices) = smartzip_archive::zip_names::assess(entries, 6);
+    let analysis = catalog.analysis();
+    let indices = catalog.representative(6);
     let native_names = analysis.counts.is_empty();
     let mixed = analysis.counts.len() > 1 || analysis.has_mixed_paths();
     let selected = if mixed {
@@ -108,16 +111,7 @@ pub fn assess_zip_names(
     };
     let preview_names: Vec<_> = indices
         .iter()
-        .filter_map(|&index| {
-            let i = index as usize;
-            analysis.decode(
-                i,
-                smartzip_encoding::NameInput {
-                    raw: &entries[i].raw_name,
-                    native: entries[i].native_name(),
-                },
-            )
-        })
+        .filter_map(|&index| catalog.automatic(index).ok())
         .collect();
     let mut suspicious_reasons = Vec::new();
     if mixed {
@@ -160,7 +154,7 @@ pub fn assess_zip_names(
         for &label in smartzip_encoding::CANDIDATES {
             let Some(names) = indices
                 .iter()
-                .map(|&i| entries[i as usize].decode(label).map(|v| v.into_owned()))
+                .map(|&i| catalog.entry(i)?.decode(label).map(|v| v.into_owned()))
                 .collect::<Option<Vec<_>>>()
             else {
                 continue;

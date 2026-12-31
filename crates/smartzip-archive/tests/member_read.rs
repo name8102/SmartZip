@@ -24,6 +24,7 @@ async fn listing(backend: &SevenZipBackend, path: &std::path::Path) -> ArchiveLi
     backend
         .list_with_context(
             ListRequest {
+                names: None,
                 archive: path.into(),
                 format: None,
                 password: None,
@@ -132,6 +133,7 @@ async fn indexed_read_prefix_selection_snapshot_and_embedded_source() {
     let embedded = b
         .list_with_context(
             ListRequest {
+                names: None,
                 archive: carrier.clone(),
                 format: None,
                 password: None,
@@ -277,6 +279,7 @@ async fn write_budget_precedes_disk_output_and_cancel_returns_without_writers() 
     let result = b
         .list_with_context(
             ListRequest {
+                names: None,
                 archive: path,
                 format: None,
                 password: None,

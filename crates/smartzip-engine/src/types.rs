@@ -79,6 +79,8 @@ pub struct ListArchiveResult {
 }
 
 pub(crate) struct PreparedArchive {
+    pub(crate) zip_names:
+        std::sync::OnceLock<Option<Arc<smartzip_archive::zip_names::NameCatalog>>>,
     pub(crate) candidate: ExtractionCandidate,
     pub(crate) archive_path: PathBuf,
     pub(crate) input: smartzip_core::ArchiveInput,

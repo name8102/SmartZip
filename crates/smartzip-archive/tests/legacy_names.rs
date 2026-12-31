@@ -48,6 +48,7 @@ async fn legacy_zip_names_and_contents_match_for_plain_and_encrypted_entries() {
         let listing = backend
             .list_with_context(
                 ListRequest {
+                    names: None,
                     archive: archive.clone(),
                     format: Some(ArchiveFormat::Zip),
                     password: password.clone(),

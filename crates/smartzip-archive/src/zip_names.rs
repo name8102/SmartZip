@@ -1,6 +1,6 @@
 //! ZIP central-directory names only; payload decoding belongs to the native library.
 mod catalog;
-pub use catalog::{assess, NameCatalog, NamePreview};
+pub use catalog::{NameCatalog, NamePreview};
 use smartzip_core::{ArchiveInput, Result, SmartZipError};
 use std::io::{BufReader, Read, Seek, SeekFrom};
 
@@ -19,6 +19,7 @@ struct Stored {
     crc: u32,
     end: u64,
     flags: u16,
+    verified_offset: std::sync::OnceLock<u64>,
 }
 
 impl ZipName {
@@ -34,6 +35,9 @@ impl ZipName {
         let info = self.stored.as_ref()?;
         if info.size != size || info.crc != crc {
             return None;
+        }
+        if let Some(offset) = info.verified_offset.get() {
+            return Some(*offset);
         }
         reader.seek(SeekFrom::Start(info.local)).ok()?;
         let mut header = [0; 30];
@@ -55,7 +59,10 @@ impl ZipName {
         let mut name = vec![0; self.raw_name.len()];
         reader.read_exact(&mut name).ok()?;
         let offset = info.local + 30 + name.len() as u64 + u16v(&header[28..]) as u64;
-        (name == self.raw_name && offset.checked_add(size)? <= info.end).then_some(offset)
+        if name != self.raw_name || offset.checked_add(size)? > info.end {
+            return None;
+        }
+        Some(*info.verified_offset.get_or_init(|| offset))
     }
 
     /// A Unicode extra field or UTF-8 flag takes precedence over any requested
@@ -78,22 +85,29 @@ impl ZipName {
     }
 }
 
-pub fn read(input: &ArchiveInput) -> Result<Vec<ZipName>> {
-    read_index(input).map(|(rows, _)| rows)
+fn stamps(input: &ArchiveInput) -> Result<Vec<crate::write::Version>> {
+    std::iter::once(&input.path)
+        .chain(input.volumes.values().filter(|p| *p != &input.path))
+        .map(|path| {
+            std::fs::metadata(path)
+                .and_then(|m| crate::write::Version::from_metadata(&m))
+                .map_err(|e| SmartZipError::io(Some(path.clone()), e))
+        })
+        .collect()
 }
 
-fn read_index(input: &ArchiveInput) -> Result<(Vec<ZipName>, String)> {
+fn read_index(
+    input: &ArchiveInput,
+    stamps: &[crate::write::Version],
+) -> Result<(Vec<ZipName>, String)> {
     let parse = || -> std::io::Result<(Vec<ZipName>, String)> {
         // Saved index rules are local to one ordered source snapshot. The
         // same whole ZIP may be opened with an explicit or implicit length.
         let mut version = blake3::Hasher::new();
         version.update(b"zip-name-view-v1");
         version.update(&input.offset.to_le_bytes());
-        for path in
-            std::iter::once(&input.path).chain(input.volumes.values().filter(|p| *p != &input.path))
-        {
-            let stamp = crate::write::Version::from_metadata(&std::fs::metadata(path)?)?;
-            version.update(&serde_json::to_vec(&stamp)?);
+        for stamp in stamps {
+            version.update(&serde_json::to_vec(stamp)?);
         }
 
         let mut reader =
@@ -196,6 +210,7 @@ fn read_index(input: &ArchiveInput) -> Result<(Vec<ZipName>, String)> {
                     crc: u32v(&header[16..]),
                     end: cd_offset,
                     flags,
+                    verified_offset: Default::default(),
                 });
             entries.push(ZipName {
                 stored,
@@ -224,195 +239,54 @@ fn u64v(bytes: &[u8]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs::File;
     use std::io::Write;
-    use std::path::{Path, PathBuf};
     use zip::write::SimpleFileOptions;
     use zip::ZipWriter;
 
-    fn create_minimal_zip() -> Vec<u8> {
-        let mut buf = std::io::Cursor::new(Vec::new());
-        {
-            let mut writer = ZipWriter::new(&mut buf);
-            let options =
-                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-            writer.start_file("test.txt", options).unwrap();
-            writer.write_all(b"hello").unwrap();
-            writer.finish().unwrap();
+    #[test]
+    fn snapshot_preserves_invalid_bytes_and_scoped_rules_require_the_authorized_source() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = ArchiveInput {
+            path: dir.path().join("catalog.zip"),
+            offset: 0,
+            length: None,
+            volumes: Default::default(),
+        };
+        let mut writer = ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let opts = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        writer.start_file("bad", opts).unwrap();
+        writer.write_all(b"a").unwrap();
+        writer.add_directory("dir/", opts).unwrap();
+        writer.start_file("例子.txt", opts).unwrap();
+        let mut bytes = writer.finish().unwrap().into_inner();
+        let offsets: Vec<_> = bytes
+            .windows(3)
+            .enumerate()
+            .filter_map(|(i, b)| (b == b"bad").then_some(i))
+            .collect();
+        assert_eq!(offsets.len(), 2);
+        for i in offsets {
+            bytes[i..i + 3].copy_from_slice(b"\xff\xfe\xfd");
         }
-        buf.into_inner()
-    }
-
-    fn create_raw_zip_with_encoding(path: &Path, entries: &[(&[u8], &[u8])]) {
-        use std::io::Seek;
-        let mut f = File::create(path).unwrap();
-        let mut offsets = Vec::new();
-
-        for (fname, content) in entries {
-            offsets.push(f.stream_position().unwrap());
-            f.write_all(b"PK\x03\x04").unwrap();
-            let flags: u16 = 0;
-            let method: u16 = 0;
-            let crc = crc32fast::hash(content);
-            f.write_all(&20u16.to_le_bytes()).unwrap();
-            f.write_all(&flags.to_le_bytes()).unwrap();
-            f.write_all(&method.to_le_bytes()).unwrap();
-            f.write_all(&0u16.to_le_bytes()).unwrap();
-            f.write_all(&0u16.to_le_bytes()).unwrap();
-            f.write_all(&crc.to_le_bytes()).unwrap();
-            f.write_all(&(content.len() as u32).to_le_bytes()).unwrap();
-            f.write_all(&(content.len() as u32).to_le_bytes()).unwrap();
-            f.write_all(&(fname.len() as u16).to_le_bytes()).unwrap();
-            f.write_all(&0u16.to_le_bytes()).unwrap();
-            f.write_all(fname).unwrap();
-            f.write_all(content).unwrap();
-        }
-
-        let cd_offset = f.stream_position().unwrap();
-        for (i, (fname, content)) in entries.iter().enumerate() {
-            f.write_all(b"PK\x01\x02").unwrap();
-            let crc = crc32fast::hash(content);
-            f.write_all(&20u16.to_le_bytes()).unwrap();
-            f.write_all(&20u16.to_le_bytes()).unwrap();
-            f.write_all(&0u16.to_le_bytes()).unwrap();
-            f.write_all(&0u16.to_le_bytes()).unwrap();
-            f.write_all(&0u16.to_le_bytes()).unwrap();
-            f.write_all(&0u16.to_le_bytes()).unwrap();
-            f.write_all(&crc.to_le_bytes()).unwrap();
-            f.write_all(&(content.len() as u32).to_le_bytes()).unwrap();
-            f.write_all(&(content.len() as u32).to_le_bytes()).unwrap();
-            f.write_all(&(fname.len() as u16).to_le_bytes()).unwrap();
-            f.write_all(&0u16.to_le_bytes()).unwrap();
-            f.write_all(&0u16.to_le_bytes()).unwrap();
-            f.write_all(&0u16.to_le_bytes()).unwrap();
-            f.write_all(&0u16.to_le_bytes()).unwrap();
-            f.write_all(&0u32.to_le_bytes()).unwrap();
-            f.write_all(&(offsets[i] as u32).to_le_bytes()).unwrap();
-            f.write_all(fname).unwrap();
-        }
-
-        let cd_size = (f.stream_position().unwrap() - cd_offset) as u32;
-        f.write_all(b"PK\x05\x06").unwrap();
-        f.write_all(&0u16.to_le_bytes()).unwrap();
-        f.write_all(&0u16.to_le_bytes()).unwrap();
-        f.write_all(&(entries.len() as u16).to_le_bytes()).unwrap();
-        f.write_all(&(entries.len() as u16).to_le_bytes()).unwrap();
-        f.write_all(&cd_size.to_le_bytes()).unwrap();
-        f.write_all(&(cd_offset as u32).to_le_bytes()).unwrap();
-        f.write_all(&0u16.to_le_bytes()).unwrap();
-    }
-
-    #[test]
-    fn raw_entries_preserves_gbk_bytes_exactly() {
-        let temp = tempfile::tempdir().unwrap();
-        let archive = temp.path().join("gbk.zip");
-        let gbk_name = b"\xb2\xe2\xca\xd4\xce\xc4\xbc\xfe.txt";
-        create_raw_zip_with_encoding(&archive, &[(gbk_name, b"hello")]);
-
-        let entries = read(&ArchiveInput {
-            path: archive,
-            offset: 0,
-            length: None,
-            volumes: Default::default(),
-        })
-        .unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].raw_name, gbk_name);
-        // Verify the bytes are exactly the central-directory bytes, not decoded.
-        let decoded = smartzip_encoding::decode_name(gbk_name, "gbk").unwrap();
-        assert_eq!(PathBuf::from(&decoded).to_string_lossy(), decoded.clone());
-    }
-
-    #[test]
-    fn raw_entries_preserves_shift_jis_bytes() {
-        let temp = tempfile::tempdir().unwrap();
-        let archive = temp.path().join("sjis.zip");
-        let sjis_name = b"\x83\x65\x83\x58\x83\x67.txt";
-        create_raw_zip_with_encoding(&archive, &[(sjis_name, b"hello")]);
-
-        let entries = read(&ArchiveInput {
-            path: archive,
-            offset: 0,
-            length: None,
-            volumes: Default::default(),
-        })
-        .unwrap();
-        assert_eq!(entries[0].raw_name, sjis_name);
-        let decoded = smartzip_encoding::decode_name(sjis_name, "shift_jis").unwrap();
-        assert_eq!(PathBuf::from(&decoded).to_string_lossy(), decoded.clone());
-    }
-
-    #[test]
-    fn raw_entries_handles_invalid_utf8_and_mixed_encodings() {
-        let temp = tempfile::tempdir().unwrap();
-        let archive = temp.path().join("mixed.zip");
-        let entry1 = b"\xff\xfe\xfd"; // invalid UTF-8
-        let entry2 = b"\xb2\xe2\xca\xd4"; // GBK for 测试
-        let entry3 = b"normal.txt"; // ASCII / UTF-8
-        create_raw_zip_with_encoding(&archive, &[(entry1, b"a"), (entry2, b"b"), (entry3, b"c")]);
-
-        let entries = read(&ArchiveInput {
-            path: archive,
-            offset: 0,
-            length: None,
-            volumes: Default::default(),
-        })
-        .unwrap();
-        assert_eq!(entries.len(), 3);
-        assert_eq!(entries[0].raw_name, entry1);
-        assert_eq!(entries[1].raw_name, entry2);
-        assert_eq!(entries[2].raw_name, entry3);
-        // Ensure invalid UTF-8 is preserved byte-for-byte.
-        assert!(String::from_utf8(entries[0].raw_name.clone()).is_err());
-    }
-
-    #[test]
-    fn raw_entries_preserves_utf8_flag_entry() {
-        // ZIP crate sets UTF-8 bit (0x800) when given valid UTF-8; ensure we
-        // still get the raw bytes unchanged.
-        let temp = tempfile::tempdir().unwrap();
-        let archive = temp.path().join("utf8.zip");
-        std::fs::write(&archive, create_minimal_zip()).unwrap();
-
-        let entries = read(&ArchiveInput {
-            path: archive,
-            offset: 0,
-            length: None,
-            volumes: Default::default(),
-        })
-        .unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].raw_name, b"test.txt");
-    }
-
-    #[test]
-    fn raw_entries_preserves_directory_order() {
-        let temp = tempfile::tempdir().unwrap();
-        let archive = temp.path().join("ordered.zip");
-        let mut buf = std::io::Cursor::new(Vec::new());
-        {
-            let mut writer = ZipWriter::new(&mut buf);
-            let opts =
-                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-            writer.start_file("a.txt", opts).unwrap();
-            writer.write_all(b"a").unwrap();
-            writer.add_directory("dir/", opts).unwrap();
-            writer.start_file("b.txt", opts).unwrap();
-            writer.write_all(b"b").unwrap();
-            writer.finish().unwrap();
-        }
-        std::fs::write(&archive, buf.into_inner()).unwrap();
-
-        let entries = read(&ArchiveInput {
-            path: archive,
-            offset: 0,
-            length: None,
-            volumes: Default::default(),
-        })
-        .unwrap();
-        assert_eq!(entries.len(), 3);
-        assert_eq!(entries[0].raw_name, b"a.txt");
-        assert_eq!(entries[1].raw_name, b"dir/");
-        assert_eq!(entries[2].raw_name, b"b.txt");
+        std::fs::write(&input.path, &bytes).unwrap();
+        let catalog = NameCatalog::open(&input).unwrap();
+        assert_eq!(catalog.len(), 3);
+        assert_eq!(catalog.raw(0).unwrap(), b"\xff\xfe\xfd");
+        assert_eq!(catalog.raw(1).unwrap(), b"dir/");
+        assert_eq!(catalog.entry(2).unwrap().native_name(), Some("例子.txt"));
+        let different_range = ArchiveInput {
+            offset: 1,
+            ..input.clone()
+        };
+        assert!(matches!(
+            catalog.validate(&different_range),
+            Err(SmartZipError::StaleCatalog)
+        ));
+        bytes.push(0);
+        std::fs::write(&input.path, bytes).unwrap();
+        assert!(matches!(
+            catalog.validate(&input),
+            Err(SmartZipError::StaleCatalog)
+        ));
     }
 }

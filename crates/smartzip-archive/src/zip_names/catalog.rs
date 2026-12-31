@@ -6,6 +6,8 @@ use smartzip_encoding::{Analysis, Choice, NameInput, NameTransform};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub struct NameCatalog {
+    input: ArchiveInput,
+    versions: Vec<crate::write::Version>,
     entries: Vec<ZipName>,
     analysis: std::sync::OnceLock<Analysis>,
     id: String,
@@ -48,12 +50,26 @@ fn analyze(entries: &[ZipName]) -> Analysis {
 
 impl NameCatalog {
     pub fn open(input: &ArchiveInput) -> Result<Self> {
-        let (entries, id) = read_index(input)?;
-        Ok(Self {
+        let versions = stamps(input)?;
+        let (entries, id) = read_index(input, &versions)?;
+        let catalog = Self {
+            input: input.clone(),
+            versions,
             entries,
             analysis: Default::default(),
             id,
-        })
+        };
+        catalog.validate(input)?;
+        Ok(catalog)
+    }
+
+    /// A caller's catalog is reusable only on its original authorized slice.
+    /// Check this again after an interactive decision or credential retry.
+    pub(crate) fn validate(&self, input: &ArchiveInput) -> Result<()> {
+        if self.input != *input || self.versions != stamps(input)? {
+            return Err(SmartZipError::StaleCatalog);
+        }
+        Ok(())
     }
     pub fn id(&self) -> &str {
         &self.id
@@ -61,7 +77,7 @@ impl NameCatalog {
     pub fn analysis(&self) -> &Analysis {
         self.analysis.get_or_init(|| analyze(&self.entries))
     }
-    pub(crate) fn entry(&self, index: u32) -> Option<&ZipName> {
+    pub fn entry(&self, index: u32) -> Option<&ZipName> {
         self.entries.get(index as usize)
     }
     pub fn check(&self, rules: &NameRules) -> Result<()> {
@@ -201,11 +217,6 @@ impl NameCatalog {
     }
 }
 
-pub fn assess(entries: &[ZipName], limit: usize) -> (Analysis, Vec<u32>) {
-    let analysis = analyze(entries);
-    let indices = representative(entries, &analysis, limit);
-    (analysis, indices)
-}
 fn representative(entries: &[ZipName], analysis: &Analysis, limit: usize) -> Vec<u32> {
     if limit == 0 || entries.is_empty() {
         return Vec::new();

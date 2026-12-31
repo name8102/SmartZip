@@ -959,7 +959,7 @@ async fn preview_encodings(
         lock: control.clone(),
     };
     let listing = engine
-        .list_archive_with_listener_interactive(
+        .open_archive(
             backend,
             &services.passwords,
             ListArchiveRequest {
@@ -971,10 +971,12 @@ async fn preview_encodings(
                     include_empty: true,
                 },
             },
-            control
-                .interactive
-                .then_some(&prompt as &dyn InteractivePasswordPrompter),
-            None,
+            smartzip_engine::ExtractInteraction {
+                password: control
+                    .interactive
+                    .then_some(&prompt as &dyn InteractivePasswordPrompter),
+                ..Default::default()
+            },
             task_listener(json, verbose_routing, policy),
             services
                 .has_stores()
@@ -984,7 +986,7 @@ async fn preview_encodings(
     if cancellation.is_cancelled() {
         return Err(smartzip_core::SmartZipError::Cancelled.into());
     }
-    preview.render(&listing, json)
+    preview.render(&listing.catalog, json)
 }
 
 fn password(db: &SmartZipDb, cmd: PasswordCmd) -> Result<(), Box<dyn std::error::Error>> {

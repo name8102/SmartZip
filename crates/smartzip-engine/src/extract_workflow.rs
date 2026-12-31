@@ -1752,6 +1752,7 @@ impl Lane<'_, '_> {
                 },
             );
             let request = ListRequest {
+                names: prepared.zip_names.get().cloned().flatten(),
                 archive: prepared.archive_path.clone(),
                 format: format.clone(),
                 encoding: encoding.clone(),
@@ -1764,7 +1765,7 @@ impl Lane<'_, '_> {
                     &self.control,
                     self.batch
                         .backend
-                        .list_with_context(request.clone(), context.clone()),
+                        .list_with_context(request, context.clone()),
                 )
                 .await;
             match result {

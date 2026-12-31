@@ -1,5 +1,4 @@
 //! CLI spelling only. The actual previews and corrections are SDK operations.
-use smartzip_archive::zip_names::NameCatalog;
 use smartzip_core::EncodingMode;
 use smartzip_core::NameRules;
 use smartzip_encoding::NameTransform;
@@ -127,10 +126,11 @@ impl Preview {
 
     pub(super) fn render(
         &self,
-        result: &smartzip_engine::ListArchiveResult,
+        opened: &smartzip_archive::session::OpenCatalog,
         json: bool,
     ) -> Result<()> {
-        if result.detected_format != Some(smartzip_core::ArchiveFormat::Zip) {
+        let result = opened.listing();
+        if result.format != Some(smartzip_core::ArchiveFormat::Zip) {
             if !self.changes.empty() || self.encoding.is_some() || self.save_name_rules.is_some() {
                 return Err("name rules require ZIP metadata".into());
             }
@@ -165,10 +165,10 @@ impl Preview {
             }
             return Ok(());
         }
-        let catalog = NameCatalog::open(&result.input)?;
-        if result.entries.len() != catalog.len() {
-            return Err("ZIP metadata and native index count differ".into());
-        }
+        let catalog = opened
+            .session()
+            .ok_or("ZIP metadata requires a native session")?
+            .name_catalog()?;
         let mut rules = self.changes.rules(
             self.encoding
                 .clone()

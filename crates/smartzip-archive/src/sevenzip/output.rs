@@ -10,7 +10,7 @@ use std::{
 };
 
 pub(super) enum Target {
-    None,
+    Inspect(Option<Arc<crate::zip_names::NameCatalog>>),
     Extract {
         root: PathBuf,
         selection: Option<Vec<EntryRef>>,
@@ -31,7 +31,7 @@ impl Target {
             Self::Batch { entries, .. } => entries.as_slice(),
             Self::Read { entry, .. } => std::slice::from_ref(entry),
             Self::Extract { selection, .. } => selection.as_deref().unwrap_or_default(),
-            Self::None => &[],
+            Self::Inspect(_) => &[],
         };
         if refs.iter().any(|entry| entry.catalog_id != id) {
             return Err(SmartZipError::BackendProtocolError {
@@ -140,7 +140,7 @@ impl ControlledOutput {
         name: impl Fn(&Entry) -> Result<String>,
     ) -> Result<()> {
         let root = match &self.target {
-            Target::None => return Ok(()),
+            Target::Inspect(_) => return Ok(()),
             Target::Batch { .. } | Target::Read { .. } => {
                 if entries.iter().any(|entry| {
                     entry.is_dir || is_link(entry) || is_special(entry) || entry.special
@@ -245,7 +245,7 @@ impl ControlledOutput {
 
     pub(super) fn write(&mut self, index: u32, bytes: &[u8]) -> Result<bool> {
         match &self.target {
-            Target::None => return Err(protocol("unexpected payload in inspect/test")),
+            Target::Inspect(_) => return Err(protocol("unexpected payload in inspect/test")),
             Target::Batch { entries, limit } => {
                 if entries.binary_search_by_key(&index, |e| e.index).is_err() {
                     return Err(protocol("unexpected member in preview batch"));

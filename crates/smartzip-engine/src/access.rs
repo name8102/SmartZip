@@ -93,14 +93,7 @@ pub(crate) fn prepare_resolved_archive(
     };
     // Historical confirmation is a hint, not an override for the current directory.
     let encoding_mode = requested_encoding;
-    let mut zip_encoding_assessment = None;
-    if run_policy.is_none_or(|p| p.values().extraction.encoding.mode == "auto")
-        && encoding_mode == EncodingMode::Auto
-        && candidate.detected_format == Some(ArchiveFormat::Zip)
-    {
-        zip_encoding_assessment = assess_zip_encoding(&input);
-    }
-    Ok(PreparedArchive {
+    let mut prepared = PreparedArchive {
         candidate: candidate.clone(),
         archive_path,
         input,
@@ -108,8 +101,16 @@ pub(crate) fn prepare_resolved_archive(
         sample_size,
         known_hit,
         encoding_mode,
-        zip_encoding_assessment,
-    })
+        zip_names: Default::default(),
+        zip_encoding_assessment: None,
+    };
+    if run_policy.is_none_or(|p| p.values().extraction.encoding.mode == "auto")
+        && prepared.encoding_mode == EncodingMode::Auto
+        && candidate.detected_format == Some(ArchiveFormat::Zip)
+    {
+        prepared.zip_encoding_assessment = assess_zip_encoding(&prepared);
+    }
+    Ok(prepared)
 }
 
 pub(crate) async fn access_archive_with_password(
@@ -161,6 +162,7 @@ pub(crate) async fn access_archive_with_password(
                 &resolved.archive_path,
                 backend.list_with_context(
                     ListRequest {
+                        names: resolved.zip_names.get().cloned().flatten(),
                         archive: resolved.archive_path.clone(),
                         format: resolved.candidate.detected_format.clone(),
                         password,

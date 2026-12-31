@@ -223,7 +223,7 @@ impl SevenZipBackend {
                     indices: Some(indices),
                 },
                 context,
-                Target::None,
+                Target::Inspect(None),
             )
             .await?;
         if let Some(error) = result.open_error {
@@ -364,6 +364,10 @@ impl SevenZipBackend {
         };
         if active.catalog.as_deref() != Some(catalog_id.as_str()) {
             active.names = None;
+        }
+        if let Target::Inspect(Some(names)) = &target {
+            names.validate(&input)?;
+            active.names = Some(names.clone());
         }
         let NativeWorker {
             stdin,
@@ -1168,7 +1172,7 @@ impl ArchiveAdapter for SevenZipBackend {
                 &EncodingMode::Auto,
                 Operation::Probe,
                 context,
-                Target::None,
+                Target::Inspect(None),
             )
             .await
         {
@@ -1209,7 +1213,7 @@ impl ArchiveAdapter for SevenZipBackend {
                 &r.encoding,
                 Operation::List,
                 c,
-                Target::None,
+                Target::Inspect(r.names),
             )
             .await?;
         Ok(ArchiveListing {
@@ -1235,7 +1239,7 @@ impl ArchiveAdapter for SevenZipBackend {
                 &r.encoding,
                 Operation::Verify { indices: None },
                 c.clone(),
-                Target::None,
+                Target::Inspect(None),
             )
             .await?;
         if let Some(error) = v.open_error {

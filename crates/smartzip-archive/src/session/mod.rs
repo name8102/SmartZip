@@ -194,6 +194,7 @@ impl ArchiveSession {
         let listing = backend
             .list_with_context(
                 ListRequest {
+                    names: None,
                     archive: options.input.path.clone(),
                     format: options.format.clone(),
                     password: options.password.clone(),
