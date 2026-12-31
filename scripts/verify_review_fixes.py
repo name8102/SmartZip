@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Real backend regressions for history reuse, credential evidence and CLI prompts."""
 import argparse
+import errno
 import io
 import json
 import os
@@ -220,7 +221,12 @@ def main():
                     if select.select([master], [], [], 0.1)[0]:
                         try:
                             chunk = os.read(master, 65536)
-                        except OSError:
+                        except OSError as exc:
+                            if exc.errno != errno.EIO:
+                                raise
+                            # Linux reports EIO at PTY hangup; other systems return EOF.
+                            break
+                        if not chunk:
                             break
                         transcript.extend(chunk)
                         # English CLI password prompt ends in ': ' and does not echo secrets.
@@ -233,9 +239,16 @@ def main():
                                 os.write(master, replies[sent].encode() + b'\n')
                                 sent += 1
                                 transcript.clear()
-                assert process.poll() is not None, ('prompt timeout', bytes(transcript))
-                stdout = process.stdout.read().decode()
-                return process.returncode, stdout, sent
+                # The slave can close before the child becomes waitable. Drain stdout
+                # and reap it within the original deadline, without logging PTY input.
+                try:
+                    stdout, _ = process.communicate(timeout=max(0, deadline - time.monotonic()))
+                except subprocess.TimeoutExpired:
+                    raise AssertionError(('prompt timeout', command[0], 'replies sent', sent,
+                                          'pending PTY bytes', len(transcript))) from None
+                for reply in replies:
+                    assert reply.encode() not in stdout, ('credential on stdout', command[0])
+                return process.returncode, stdout.decode(), sent
             finally:
                 if process.poll() is None:
                     process.kill()
