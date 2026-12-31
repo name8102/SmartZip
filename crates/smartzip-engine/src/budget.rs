@@ -10,6 +10,7 @@ pub use smartzip_config::ExtractionLimits;
 pub struct Usage {
     pub files: u64,
     pub bytes: u64,
+    pub nested_candidates: usize,
 }
 
 impl Usage {
@@ -34,19 +35,17 @@ impl Usage {
                 limits.max_output_bytes
             )));
         }
-        Ok(Self { files, bytes })
+        Ok(Self {
+            files,
+            bytes,
+            ..self
+        })
     }
 }
 
 #[derive(Debug, Default)]
-struct TaskBudgetState {
-    charged: Usage,
-    nested_candidates: usize,
-}
-
-#[derive(Debug, Default)]
 pub(crate) struct TaskBudget {
-    state: Mutex<TaskBudgetState>,
+    state: Mutex<Usage>,
 }
 
 pub(crate) fn metered(limits: &ExtractionLimits) -> bool {
@@ -55,7 +54,7 @@ pub(crate) fn metered(limits: &ExtractionLimits) -> bool {
 
 impl TaskBudget {
     pub(crate) fn usage(&self, limits: &ExtractionLimits) -> Option<Usage> {
-        metered(limits).then(|| self.state.lock().unwrap().charged)
+        metered(limits).then(|| *self.state.lock().unwrap())
     }
 
     pub(crate) fn output_budget(
@@ -102,12 +101,9 @@ impl TaskBudget {
         }
         check_free_space(parent, limits).map_err(std::io::Error::other)?;
         let mut state = self.state.lock().unwrap();
-        let next = state
-            .charged
-            .plus(1, 0, limits)
-            .map_err(std::io::Error::other)?;
+        let next = state.plus(1, 0, limits).map_err(std::io::Error::other)?;
         create()?;
-        state.charged = next;
+        *state = next;
         Ok(())
     }
 
@@ -131,7 +127,7 @@ impl OutputBudget for AttemptOutputBudget {
     fn reserve(&self, files: u64, bytes: u64) -> Result<()> {
         check_free_space(&self.path, &self.limits)?;
         let mut state = self.budget.state.lock().unwrap();
-        state.charged = state.charged.plus(files, bytes, &self.limits)?;
+        *state = state.plus(files, bytes, &self.limits)?;
         Ok(())
     }
 }
@@ -210,7 +206,8 @@ mod tests {
             ledger.usage(&limits),
             Some(Usage {
                 files: 3,
-                bytes: 100
+                bytes: 100,
+                nested_candidates: 0
             })
         );
         assert!(next.reserve(1, 0).is_err());

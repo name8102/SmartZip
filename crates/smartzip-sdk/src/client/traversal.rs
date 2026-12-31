@@ -131,14 +131,7 @@ impl<F: Future<Output = Result<Option<String>>>> Walk<F> {
         regroup: bool,
         decision: Decision,
     ) -> Result<Delivery> {
-        let remaining = &mut self.client.limits;
-        ensure!(depth < remaining.depth, "超出归档层数限制");
-        if depth > 0 {
-            remaining.nested = remaining
-                .nested
-                .checked_sub(1)
-                .context("超出嵌套归档数量限制")?;
-        }
+        ensure!(depth <= self.client.limits.depth, "超出归档层数限制");
         let mut layer = self.client.clone();
         layer.depth = depth;
         if let Decision::ProbeWith(policy) = decision {
@@ -172,16 +165,7 @@ impl<F: Future<Output = Result<Option<String>>>> Walk<F> {
                 Err(error) => return Err(error),
             }
         };
-        let remaining = &mut self.client.limits;
-        remaining.files = remaining
-            .files
-            .checked_sub(delivery.usage.entries)
-            .context("超出解包成员限制")?;
-        if let Some(bytes) = &mut remaining.bytes {
-            *bytes = bytes
-                .checked_sub(delivery.usage.bytes)
-                .context("超出解包总大小限制")?;
-        }
+        self.client.limits = layer.limits;
         Ok(delivery)
     }
 }
@@ -253,7 +237,9 @@ impl Client {
                     positions.into()
                 }
             };
-            let decision = if depth == 0 && identified {
+            let decision = if depth > self.limits.depth {
+                Decision::Keep
+            } else if depth == 0 && identified {
                 Decision::Open
             } else {
                 decide(Layer {
@@ -384,7 +370,7 @@ impl Client {
             let first = delivery.files[0].0.parent();
             let same_parent = delivery.files.iter().all(|(p, _)| p.parent() == first);
             previous = Some(delivery);
-            if !same_parent {
+            if !same_parent || depth == self.limits.depth {
                 break;
             }
             depth += 1;

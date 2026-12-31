@@ -592,6 +592,7 @@ async fn run(
         return Ok(session::run().await?);
     }
     let mut require_name_decision = false;
+    let mut nested_layer = false;
     let mut selected_only = false;
     let controlled = matches!(cli.command, Command::Service { controlled: true });
     let (mut cli, service_config) = if matches!(cli.command, Command::Service { .. }) {
@@ -611,6 +612,7 @@ async fn run(
             return service::groups(request);
         }
         require_name_decision = request.rules.require_name_decision;
+        nested_layer = request.rules.nested_layer;
         selected_only = request.inputs_mode != smartzip_sdk::InputMode::Discover;
         let (cli, config) = service::prepare(cli, request)?;
         (cli, Some(config))
@@ -651,6 +653,9 @@ async fn run(
     let mut policy = smartzip_engine::CompiledRunPolicy::compile(resolved)?;
     if require_name_decision {
         policy = policy.require_name_decision();
+    }
+    if nested_layer {
+        policy = policy.charge_root_candidates();
     }
     if selected_only {
         policy = policy.without_root_discovery();

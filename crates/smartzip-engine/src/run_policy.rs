@@ -9,6 +9,7 @@ use smartzip_config as config;
 pub struct CompiledRunPolicy {
     resolved: config::ResolvedConfig,
     explicit_roots: bool,
+    pub(crate) charge_roots: bool,
     pub(crate) require_name_decision: bool,
 }
 impl CompiledRunPolicy {
@@ -17,6 +18,7 @@ impl CompiledRunPolicy {
         Ok(Self {
             resolved,
             explicit_roots: false,
+            charge_roots: false,
             require_name_decision: false,
         })
     }
@@ -25,6 +27,13 @@ impl CompiledRunPolicy {
     /// the task's own output tree is unaffected.
     pub fn without_root_discovery(mut self) -> Self {
         self.explicit_roots = true;
+        self
+    }
+
+    /// A host-driven nested layer is a fresh service process. Charge its
+    /// roots without changing their source identity or cleanup authority.
+    pub fn charge_root_candidates(mut self) -> Self {
+        self.charge_roots = true;
         self
     }
 

@@ -1159,7 +1159,13 @@ impl Lane<'_, '_> {
             }
             _ => unreachable!(),
         };
-        if !root
+        if (!root
+            || self
+                .batch
+                .engine
+                .run_policy
+                .as_ref()
+                .is_some_and(|policy| policy.charge_roots))
             && !self
                 .batch
                 .budget

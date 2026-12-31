@@ -60,6 +60,8 @@ pub struct Rules {
     pub require_name_decision: bool,
     /// Return same-layer volume groups by written-member position.
     pub group_outputs: bool,
+    /// Charge each opened root to the host traversal's nested budget.
+    pub nested_layer: bool,
     pub recursive: bool,
     pub max_depth: Option<usize>,
     pub keep_extensions: Vec<String>,
@@ -161,6 +163,17 @@ impl Request {
         if r.root_scan.as_deref() == Some("ask") || r.nested_scan.as_deref() == Some("ask") {
             return Err(invalid("service cannot prompt for an embedded archive"));
         }
+        if r.nested_layer
+            && (!extract
+                || r.recursive
+                || self.inputs_mode != InputMode::Authorized
+                || r.max_nested_candidates.unwrap_or(0) == 0
+                || r.max_files.unwrap_or(0) == 0)
+        {
+            return Err(invalid(
+                "nested layers require a metered, authorized single-layer extraction",
+            ));
+        }
         if !extract
             && (r.destination.is_some()
                 || r.recursive
@@ -200,8 +213,17 @@ pub struct OutputGroup {
     pub category: Option<String>,
 }
 
+/// Metered writes across attempts, not just the final published tree.
+#[derive(Deserialize, Clone, Copy, Debug, Default)]
+pub struct Usage {
+    pub files: u64,
+    pub bytes: u64,
+    pub nested_candidates: usize,
+}
+
 #[derive(Deserialize)]
 pub struct Report {
+    pub usage: Option<Usage>,
     pub output_groups: Option<Vec<OutputGroup>>,
     #[serde(default)]
     pub payloads: Vec<Payload>,

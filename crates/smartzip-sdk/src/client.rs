@@ -6,7 +6,7 @@ mod control;
 pub use catalog::{Catalog, Discovery, Target};
 mod traversal;
 use crate::probe::{self, Detection, Probe};
-use crate::{Archive, Group, Operation, Report, Request, Rules};
+use crate::{Archive, Group, Operation, Report, Request, Rules, Usage};
 use anyhow::{ensure, Context, Result};
 pub use control::{Control, State};
 use std::{
@@ -171,6 +171,7 @@ pub struct Extraction<'a> {
 pub struct Limits {
     pub files: u64,
     pub bytes: Option<u64>,
+    /// Deepest archive to open. Depth zero opens only the root.
     pub depth: usize,
     pub nested: usize,
 }
@@ -185,11 +186,38 @@ impl Default for Limits {
     }
 }
 
+impl Limits {
+    // Zero means unlimited on the wire, so never submit an exhausted budget.
+    fn check(self, charge_nested: bool) -> Result<()> {
+        ensure!(
+            self.files > 0 && self.bytes != Some(0) && (!charge_nested || self.nested > 0),
+            failure("resource_limit")
+        );
+        Ok(())
+    }
+
+    fn charge(&mut self, usage: Usage) -> Result<()> {
+        self.nested = self
+            .nested
+            .checked_sub(usage.nested_candidates)
+            .ok_or_else(|| failure("resource_limit"))?;
+        self.files = self
+            .files
+            .checked_sub(usage.files)
+            .ok_or_else(|| failure("resource_limit"))?;
+        if let Some(bytes) = &mut self.bytes {
+            *bytes = bytes
+                .checked_sub(usage.bytes)
+                .ok_or_else(|| failure("resource_limit"))?;
+        }
+        Ok(())
+    }
+}
+
 #[must_use = "Retain the delivery only after publication succeeds"]
 pub struct Delivery {
     stage: tempfile::TempDir,
     groups: Option<Vec<Group>>,
-    usage: Usage,
     pub task: String,
     /// A single raw layer uses its own directory. Independent embedded
     /// archives retain separate subdirectories below this common root.
@@ -622,11 +650,13 @@ impl Client {
         secret: Option<&str>,
         options: Extraction<'_>,
     ) -> Result<Delivery> {
-        self.decode(group, parent, secret, options, false).await
+        self.clone()
+            .decode(group, parent, secret, options, false)
+            .await
     }
 
     async fn decode(
-        &self,
+        &mut self,
         group: &Group,
         parent: &Path,
         secret: Option<&str>,
@@ -638,13 +668,9 @@ impl Client {
             recursive || (options.keep_extensions.is_empty() && !options.keep_nested),
             "单层解包不接受递归保留策略"
         );
-        ensure!(
-            self.limits.files > 0
-                && self.limits.bytes != Some(0)
-                && self.limits.depth > 0
-                && (!recursive || self.limits.nested > 0),
-            "解包预算已用完"
-        );
+        let nested_layer = self.depth != 0;
+        let charge_nested = nested_layer || (recursive && self.limits.depth > 0);
+        self.limits.check(charge_nested)?;
         let mut request = group.request(Operation::Extract)?;
         options.target.bind(&mut request)?;
         ensure!(
@@ -671,7 +697,8 @@ impl Client {
             max_files: Some(self.limits.files),
             max_depth: recursive.then_some(self.limits.depth),
             max_output_bytes: self.limits.bytes,
-            max_nested_candidates: recursive.then_some(self.limits.nested),
+            nested_layer,
+            max_nested_candidates: charge_nested.then_some(self.limits.nested),
             layout: Some(
                 match options.layout {
                     Layout::Raw => "raw",
@@ -690,6 +717,26 @@ impl Client {
         request.events = self.observer.is_some() || self.control.is_some();
         self.phase(Phase::Detecting);
         let (success, report) = self.call(request).await?;
+        // Charge *before* returning a password challenge. The abandoned
+        // attempt may already have produced some unencrypted members.
+        if let Some(usage) = report.usage {
+            let opened = report
+                .archive_results
+                .iter()
+                .filter(|a| (nested_layer || a.candidate.depth > 0) && a.status == "extracted")
+                .count();
+            ensure!(
+                usage.nested_candidates >= opened,
+                "解包候选用量少于已打开数量"
+            );
+            self.limits.charge(usage)?;
+        } else if success
+            || report
+                .categories()
+                .any(|c| ArchivePassword::category(c).is_some())
+        {
+            return Err(failure("protocol_mismatch"));
+        }
         check(&report, success, "completed")?;
         self.phase(Phase::Verifying);
         options.target.verify(&report)?;
@@ -697,13 +744,13 @@ impl Client {
             report.output_groups.is_some() == group_outputs,
             "SmartZip 分组回执不完整"
         );
+        let deepest = if recursive { self.limits.depth } else { 0 };
         ensure!(
-            recursive
-                || report
-                    .archive_results
-                    .iter()
-                    .all(|archive| archive.candidate.depth == 0),
-            "需要恰好一层归档"
+            report
+                .archive_results
+                .iter()
+                .all(|archive| archive.candidate.depth <= deepest),
+            "解包结果超过指定层数"
         );
         let raw = !recursive && options.layout == Layout::Raw;
         let inputs = group.inputs.clone();
@@ -935,7 +982,13 @@ fn manifest(
         ensure!(written == archive.written, "SmartZip 成员清单不完整");
     }
     ensure!(!files.is_empty(), "没有可交付的解压结果");
-    let usage = verify_tree(target, expected)?;
+    let actual = verify_tree(target, expected)?;
+    if let Some(usage) = report.usage {
+        ensure!(
+            usage.files >= actual.files && usage.bytes >= actual.bytes,
+            "解包用量少于实际产物"
+        );
+    }
     let groups = report
         .output_groups
         .map(|groups| traversal::resolve_groups(groups, &files))
@@ -943,17 +996,10 @@ fn manifest(
     Ok(Delivery {
         stage,
         groups,
-        usage,
         task,
         root,
         files,
     })
-}
-
-#[derive(Default)]
-struct Usage {
-    entries: u64,
-    bytes: u64,
 }
 
 fn verify_tree(target: &Path, mut expected: HashSet<PathBuf>) -> Result<Usage> {
@@ -964,7 +1010,7 @@ fn verify_tree(target: &Path, mut expected: HashSet<PathBuf>) -> Result<Usage> {
             let entry = item?;
             let path = entry.path();
             let meta = path.symlink_metadata()?;
-            usage.entries = usage.entries.checked_add(1).context("成员数溢出")?;
+            usage.files = usage.files.checked_add(1).context("成员数溢出")?;
             if meta.is_dir() {
                 stack.push(path);
             } else {
