@@ -1,6 +1,6 @@
 # SmartZip 测试夹具
 
-测试直接读取仓库中的小型归档，不需要先生成。载体偏移、内包、伪后缀和文档边界由 [embedded_integration](../../crates/smartzip-engine/tests/embedded_integration.rs) 在临时目录构造。真实内容、目录、编码和密码对照见 [smartzip_integration](../../crates/smartzip-engine/tests/smartzip_integration.rs)。
+外部编码、密码、7z 和 TAR 格式对照使用仓库中的小型归档，不需要先生成。多层 ZIP、同名父子与 TAR 的 ZIP 包装直接在临时目录构造。载体偏移、内包、伪后缀和文档边界由 [embedded_integration](../../crates/smartzip-engine/tests/embedded_integration.rs) 在临时目录构造。真实内容、目录、编码和密码对照见 [smartzip_integration](../../crates/smartzip-engine/tests/smartzip_integration.rs)。
 
 在仓库根目录运行：
 

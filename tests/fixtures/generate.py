@@ -63,21 +63,14 @@ def tar_gz(name, leaf, data):
 
 
 def nested():
-    save('nested_zip_in_zip.zip', zip_bytes({'inner.zip': zip_bytes({'hello.txt': b'Hello from inner zip!\n'})}))
     save('nested_7z_in_zip.zip', zip_bytes({'inner.7z': seven('data.txt', b'Data in 7z archive\n')}))
-    third = zip_bytes({'deep.txt': b'This is really deep!\n'})
-    save('nested_multi_level.zip', zip_bytes({'L2.zip': zip_bytes({'L3.zip': third})}))
     save('nested_mixed_formats.zip', zip_bytes({
         'a.zip': zip_bytes({'a_inside.txt': b'Inside a.zip\n'}),
         'b.7z': seven('b_inside.txt', b'Inside b.7z\n'),
         'c.tar.gz': tar_gz('c', 'c_inside.txt', b'Inside c.tar.gz\n'),
     }))
-    # A published archive path cannot also be its child's output directory.
     inner = tar_gz('real_tar', 'leaf_rt.txt', b'leaf content from real_tar\n')
     save('real_tar.tar.gz', inner)
-    save('zip_containing_real_tar_gz.zip', zip_bytes({'real_tar.tar.gz': inner}))
-    leaf = zip_bytes({'zip_inner_leaf.txt': b'leaf from inner zip\n'})
-    save('zip_inner_zip.zip', zip_bytes({'zip_inner_zip.zip': leaf}))
 
 
 def encodings():

@@ -1,4 +1,4 @@
-//! Real native archive flows. The corpus is tracked; see tests/fixtures/README.md.
+//! Real native archive flows with local ZIPs and a small external corpus; see tests/fixtures/README.md.
 
 use async_trait::async_trait;
 use rstest::*;
@@ -26,6 +26,30 @@ fn fixture_path(name: &str) -> PathBuf {
         .join(name)
         .canonicalize()
         .unwrap_or_else(|err| panic!("fixture {name}: {err}"))
+}
+
+mod support;
+use support::zip;
+
+fn nested_fixture(root: &Path, name: &str) -> PathBuf {
+    let bytes = match name {
+        "nested_multi_level.zip" => zip(&[(
+            "L2.zip",
+            &zip(&[("L3.zip", &zip(&[("deep.txt", b"This is really deep!\n")]))]),
+        )]),
+        "zip_inner_zip.zip" => zip(&[(
+            name,
+            &zip(&[("zip_inner_leaf.txt", b"leaf from inner zip\n")]),
+        )]),
+        "zip_containing_real_tar_gz.zip" => zip(&[(
+            "real_tar.tar.gz",
+            &std::fs::read(fixture_path("real_tar.tar.gz")).unwrap(),
+        )]),
+        _ => return fixture_path(name),
+    };
+    let path = root.join(name);
+    std::fs::write(&path, bytes).unwrap();
+    path
 }
 
 fn backend() -> BackendRouter {
@@ -343,7 +367,6 @@ async fn test_archive_integrity_check(#[case] fixture_name: &str, #[case] passwo
 /// A child archive can have the same stem as a parent or its output directory.
 /// Compare the actual tree, ancestry and disposal ledger separately.
 #[rstest]
-#[case::zip("nested_zip_in_zip.zip", &[("inner.zip", 0)], &[("nested_zip_in_zip/inner/hello.txt", "Hello from inner zip!\n")])]
 #[case::seven("nested_7z_in_zip.zip", &[("inner.7z", 0)], &[("nested_7z_in_zip/inner/data.txt", "Data in 7z archive\n")])]
 #[case::mixed("nested_mixed_formats.zip", &[("a.zip",0), ("b.7z",0), ("c.tar.gz",0), ("c.tar",3)], &[
     ("nested_mixed_formats/a/a_inside.txt","Inside a.zip\n"),
@@ -360,7 +383,8 @@ async fn recursive_extraction_preserves_leaf_sets_and_recycles_only_children(
     #[case] children: &[(&str, usize)],
     #[case] expected: &[(&str, &str)],
 ) {
-    let archive = fixture_path(fixture);
+    let root = TempDir::new().unwrap();
+    let archive = nested_fixture(root.path(), fixture);
     let findings = EmbeddedScanner::new(ScannerConfig::default())
         .scan_path(&archive)
         .unwrap();
@@ -899,7 +923,8 @@ async fn test_router_prompts_for_split_encrypted_zip_password_when_missing() {
 
 #[tokio::test]
 async fn test_engine_respects_recursion_limit() {
-    let archive = fixture_path("nested_multi_level.zip");
+    let root = TempDir::new().unwrap();
+    let archive = nested_fixture(root.path(), "nested_multi_level.zip");
 
     let backend = backend();
     let db = SmartZipDb::in_memory().unwrap();
