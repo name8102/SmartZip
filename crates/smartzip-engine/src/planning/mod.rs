@@ -171,7 +171,6 @@ pub struct ExtractionPlan {
     pub options: PlanOptions,
     #[serde(skip)]
     pub(crate) base: PathBuf,
-    #[serde(skip)]
     catalog_id: Option<String>,
     #[serde(skip)]
     session_decisions: Vec<(PlanAction, Option<PathBuf>)>,
@@ -406,6 +405,7 @@ impl SmartZipEngine {
                 Placement::Root,
             )?;
             let mut plan = planner.calculate(&reserved, &protected, &BTreeMap::new(), false)?;
+            plan.catalog_id = result.catalog_id;
             if request.recursion_limit == Some(0) {
                 for row in &mut plan.paths {
                     row.nested_pending = false;
