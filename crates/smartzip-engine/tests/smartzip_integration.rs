@@ -1,9 +1,4 @@
-//! SmartZip integration tests using archive fixtures.
-//!
-//! Requires `7z` or `7zz` in PATH. Generate fixtures first:
-//!   cd tests/fixtures && python3 generate.py && cd ../..
-//! Run:
-//!   cargo test -p smartzip-engine --test smartzip_integration -- --test-threads=1
+//! Real native archive flows. The corpus is tracked; see tests/fixtures/README.md.
 
 use async_trait::async_trait;
 use rstest::*;
@@ -25,25 +20,17 @@ use tempfile::TempDir;
 
 // ── Helpers ───────────────────────────────────────────────────────────────
 
-/// Resolve path to the workspace-level `tests/fixtures/` directory.
-fn fixture_dir() -> PathBuf {
-    // CARGO_MANIFEST_DIR is .../SmartZip/crates/smartzip-engine
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent() // crates/
-        .unwrap()
-        .parent() // project root
-        .unwrap()
-        .join("tests")
-        .join("fixtures")
-}
-
 fn fixture_path(name: &str) -> PathBuf {
-    fixture_dir().join(name)
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../tests/fixtures")
+        .join(name)
+        .canonicalize()
+        .unwrap_or_else(|err| panic!("fixture {name}: {err}"))
 }
 
 fn backend() -> BackendRouter {
     let seven_zip = SevenZipBackend::locate(&SevenZipLocator::default())
-        .expect("7z/7zz must be available in PATH to run integration tests");
+        .expect("a native 7-Zip library is required");
     BackendRouter::from_adapters(vec![AdapterRegistration::from_adapter(seven_zip, 10)])
 }
 
@@ -171,134 +158,63 @@ async fn test_extract_aes_zip_from_video_carrier_with_trailing_data() {
     );
 }
 
-// ── Basic extraction (no password) ────────────────────────────────────────
-
 #[rstest]
-#[case::utf8_zip("enc_utf8.zip")]
-#[case::nested_zip_in_zip("nested_zip_in_zip.zip")]
-#[case::nested_7z_in_zip("nested_7z_in_zip.zip")]
-#[case::nested_mixed_formats("nested_mixed_formats.zip")]
+#[case::cn(
+    "pass_cn.zip",
+    "中文密码123",
+    "文档.txt",
+    "这是中文密码保护的 zip 文件内容。\n"
+)]
+#[case::kr(
+    "pass_kr.zip",
+    "한국어비밀번호",
+    "문서.txt",
+    "한국어 비밀번호로 보호된 zip 파일.\n"
+)]
+#[case::emoji(
+    "pass_emoji.zip",
+    "🔒Secret!密码",
+    "readme.txt",
+    "Emoji + mixed language password!\n"
+)]
+#[case::rtl(
+    "pass_rtl.zip",
+    "עברית-123",
+    "readme.txt",
+    "Right-to-left password archive.\n"
+)]
+#[case::jp(
+    "pass_jp.7z",
+    "日本語パスワード",
+    "ファイル.txt",
+    "日本語のパスワードで保護された7zです。\n"
+)]
 #[tokio::test]
-async fn test_extract_archive_no_password(#[case] fixture_name: &str) {
-    let archive = fixture_path(fixture_name);
-    assert!(archive.exists(), "fixture missing: {fixture_name}");
-
-    let backend = backend();
+async fn unicode_passwords_unlock_the_expected_bytes(
+    #[case] fixture: &str,
+    #[case] password: &str,
+    #[case] name: &str,
+    #[case] expected: &str,
+) {
     let output = TempDir::new().unwrap();
-
-    backend
+    backend()
         .extract_with_facts_and_context(
             ExtractArchiveRequest {
                 selection: None,
-                archive: archive.clone(),
+                archive: fixture_path(fixture),
                 format: None,
-                output_dir: output.path().to_path_buf(),
-                password: None,
+                output_dir: output.path().to_owned(),
+                password: Some(password.into()),
                 encoding: EncodingMode::Auto,
             },
             &smartzip_core::ArchiveFacts::default(),
-            std::sync::Arc::new(smartzip_core::TaskExecutionContext::detached()),
+            Arc::new(smartzip_core::TaskExecutionContext::detached()),
         )
         .await
-        .expect("extract should succeed");
-
-    // Verify output is non-empty (at least one file/dir extracted)
-    let entries: Vec<_> = std::fs::read_dir(output.path())
-        .unwrap()
-        .filter_map(|e| e.ok())
-        .collect();
-    assert!(
-        !entries.is_empty(),
-        "extracted directory should contain files"
-    );
-}
-
-// ── Password-protected extraction ─────────────────────────────────────────
-
-#[rstest]
-#[case::cn("pass_cn.zip", "中文密码123", "文档.txt")]
-#[case::kr("pass_kr.zip", "한국어비밀번호", "문서.txt")]
-#[case::emoji("pass_emoji.zip", "🔒Secret!密码", "readme.txt")]
-#[case::rtl("pass_rtl.zip", "עברית-123", "readme.txt")]
-#[tokio::test]
-async fn test_extract_with_unicode_password(
-    #[case] fixture_name: &str,
-    #[case] password: &str,
-    #[case] expected_file: &str,
-) {
-    let archive = fixture_path(fixture_name);
-    assert!(archive.exists(), "fixture missing: {fixture_name}");
-
-    let backend = backend();
-    let output = TempDir::new().unwrap();
-
-    let result = backend
-        .extract_with_facts_and_context(
-            ExtractArchiveRequest {
-                selection: None,
-                archive: archive.clone(),
-                format: None,
-                output_dir: output.path().to_path_buf(),
-                password: Some(password.to_string()),
-                encoding: EncodingMode::Auto,
-            },
-            &smartzip_core::ArchiveFacts::default(),
-            std::sync::Arc::new(smartzip_core::TaskExecutionContext::detached()),
-        )
-        .await;
-
-    assert!(
-        result.is_ok(),
-        "extract with password '{password}' failed: {result:?}"
-    );
-
-    let file_path = find_file(output.path(), expected_file);
-    assert!(
-        file_path.is_some(),
-        "expected file '{expected_file}' not found in {:?}",
-        output.path()
-    );
-}
-
-#[rstest]
-#[case::jp("pass_jp.7z", "日本語パスワード", "ファイル.txt")]
-#[tokio::test]
-async fn test_extract_7z_unicode_password(
-    #[case] fixture_name: &str,
-    #[case] password: &str,
-    #[case] expected_file: &str,
-) {
-    let archive = fixture_path(fixture_name);
-    assert!(archive.exists(), "fixture missing: {fixture_name}");
-
-    let backend = backend();
-    let output = TempDir::new().unwrap();
-
-    let result = backend
-        .extract_with_facts_and_context(
-            ExtractArchiveRequest {
-                selection: None,
-                archive: archive.clone(),
-                format: None,
-                output_dir: output.path().to_path_buf(),
-                password: Some(password.to_string()),
-                encoding: EncodingMode::Auto,
-            },
-            &smartzip_core::ArchiveFacts::default(),
-            std::sync::Arc::new(smartzip_core::TaskExecutionContext::detached()),
-        )
-        .await;
-
-    assert!(
-        result.is_ok(),
-        "extract of 7z with password '{password}' failed: {result:?}"
-    );
-
-    let file_path = find_file(output.path(), expected_file);
-    assert!(
-        file_path.is_some(),
-        "expected file '{expected_file}' not found in {:?}",
-        output.path()
+        .unwrap();
+    assert_eq!(
+        std::fs::read(output.path().join(name)).unwrap(),
+        expected.as_bytes()
     );
 }
 
@@ -313,7 +229,6 @@ async fn test_extract_wrong_password_fails(
     #[case] wrong_password: &str,
 ) {
     let archive = fixture_path(fixture_name);
-    assert!(archive.exists(), "fixture missing: {fixture_name}");
 
     let backend = backend();
     let output = TempDir::new().unwrap();
@@ -339,19 +254,22 @@ async fn test_extract_wrong_password_fails(
     );
 }
 
-// ── Archive listing ───────────────────────────────────────────────────────
-
 #[rstest]
-#[case::utf8("enc_utf8.zip", &["中文文件名测试.txt", "日本語テスト.txt", "한국어테스트.txt", "English_File.txt"])]
-#[case::nested_zip("nested_zip_in_zip.zip", &["inner.zip"])]
+#[case::utf8("enc_utf8.zip", None, &[("中文文件名测试.txt","UTF-8 ZIP\n"),("日本語テスト.txt","UTF-8 ZIP\n"),("한국어테스트.txt","UTF-8 ZIP\n"),("English_File.txt","Normal English\n")])]
+#[case::gbk("enc_gbk.zip", Some("gbk"), &[("中文文件名测试.txt","GBK ZIP content\n"),("压缩包说明文档.doc","GBK doc\n")])]
+#[case::sjis("enc_sjis.zip", Some("Shift_JIS"), &[("日本語ファイル名テスト.txt","Shift_JIS ZIP\n"),("資料/会議メモ.docx","Shift_JIS doc\n")])]
+#[case::euckr("enc_euckr.zip", Some("euc-kr"), &[("한글파일이름.txt","EUC-KR ZIP\n"),("보고서_2024.hwp","EUC-KR doc\n")])]
+#[case::big5("enc_big5.zip", Some("Big5"), &[("繁體中文檔案名稱.txt","Big5 ZIP\n"),("會議記錄.doc","Big5 doc\n")])]
 #[tokio::test]
-async fn test_list_archive_entries(
-    #[case] fixture_name: &str,
-    #[case] expected_filenames: &[&str],
+async fn native_indices_paths_and_published_bytes_agree(
+    #[case] fixture: &str,
+    #[case] codec: Option<&str>,
+    #[case] expected: &[(&str, &str)],
 ) {
-    let archive = fixture_path(fixture_name);
-    assert!(archive.exists(), "fixture missing: {fixture_name}");
-
+    let archive = fixture_path(fixture);
+    let encoding = codec.map_or(EncodingMode::Auto, |label| {
+        EncodingMode::Override(label.into())
+    });
     let backend = backend();
     let listing = backend
         .list_with_context(
@@ -359,71 +277,40 @@ async fn test_list_archive_entries(
                 archive: archive.clone(),
                 format: None,
                 password: None,
-                encoding: EncodingMode::Auto,
+                encoding: encoding.clone(),
             },
-            std::sync::Arc::new(smartzip_core::TaskExecutionContext::detached()),
+            Arc::new(smartzip_core::TaskExecutionContext::detached()),
         )
         .await
-        .expect("list should succeed");
-
-    for expected in expected_filenames {
-        let found = listing
-            .entries
-            .iter()
-            .any(|entry| entry.path.file_name().map_or(false, |n| n == *expected));
-        assert!(
-            found,
-            "expected entry '{}' not found; entries: {:?}",
-            expected,
-            listing
-                .entries
-                .iter()
-                .map(|e| e.path.display().to_string())
-                .collect::<Vec<_>>()
-        );
-    }
-}
-
-#[rstest]
-#[case::gbk("enc_gbk.zip", "gbk", &["中文文件名测试.txt", "压缩包说明文档.doc"])]
-#[case::sjis("enc_sjis.zip", "Shift_JIS", &["日本語ファイル名テスト.txt", "資料/会議メモ.docx"])]
-#[case::euckr("enc_euckr.zip", "euc-kr", &["한글파일이름.txt", "보고서_2024.hwp"])]
-#[case::big5("enc_big5.zip", "Big5", &["繁體中文檔案名稱.txt", "會議記錄.doc"])]
-#[tokio::test]
-async fn test_list_archive_entries_with_explicit_encoding_override(
-    #[case] fixture_name: &str,
-    #[case] encoding: &str,
-    #[case] expected_filenames: &[&str],
-) {
-    let archive = fixture_path(fixture_name);
-    assert!(archive.exists(), "fixture missing: {fixture_name}");
-
-    let backend = backend();
-    let listing = backend
-        .list_with_context(
-            ListRequest {
+        .unwrap();
+    let output = TempDir::new().unwrap();
+    backend
+        .extract_with_facts_and_context(
+            ExtractArchiveRequest {
+                selection: None,
                 archive,
                 format: None,
+                output_dir: output.path().to_owned(),
                 password: None,
-                encoding: EncodingMode::Override(encoding.to_string()),
+                encoding,
             },
-            std::sync::Arc::new(smartzip_core::TaskExecutionContext::detached()),
+            &smartzip_core::ArchiveFacts::default(),
+            Arc::new(smartzip_core::TaskExecutionContext::detached()),
         )
         .await
-        .expect("list with explicit encoding override should succeed");
-
-    assert_eq!(
-        listing.entries.len(),
-        expected_filenames.len(),
-        "explicit encoding override should keep the archive listable"
-    );
-    assert!(
-        listing
-            .entries
-            .iter()
-            .all(|entry| !entry.path.as_os_str().is_empty()),
-        "explicit encoding override should still return non-empty entry paths"
-    );
+        .unwrap();
+    assert_eq!(listing.entries.len(), expected.len());
+    for (index, (entry, (path, contents))) in listing.entries.iter().zip(expected).enumerate() {
+        assert_eq!(
+            entry.native.as_ref().unwrap().reference.index as usize,
+            index
+        );
+        assert_eq!(entry.path, Path::new(path));
+        assert_eq!(
+            std::fs::read(output.path().join(path)).unwrap(),
+            contents.as_bytes()
+        );
+    }
 }
 
 // ── Archive testing (integrity check) ─────────────────────────────────────
@@ -434,7 +321,6 @@ async fn test_list_archive_entries_with_explicit_encoding_override(
 #[tokio::test]
 async fn test_archive_integrity_check(#[case] fixture_name: &str, #[case] password: Option<&str>) {
     let archive = fixture_path(fixture_name);
-    assert!(archive.exists(), "fixture missing: {fixture_name}");
 
     let backend = backend();
     let result = backend
@@ -453,352 +339,108 @@ async fn test_archive_integrity_check(#[case] fixture_name: &str, #[case] passwo
     assert!(result.unwrap().ok);
 }
 
-// ── Nested archive detection via scanner ──────────────────────────────────
-
+/// A child archive can have the same stem as a parent or its output directory.
+/// Compare the actual tree, ancestry and disposal ledger separately.
 #[rstest]
-#[case("nested_zip_in_zip.zip")]
-#[case("nested_7z_in_zip.zip")]
-#[case("nested_mixed_formats.zip")]
-fn test_scanner_does_not_panic_on_archive_fixtures(#[case] fixture_name: &str) {
-    let archive = fixture_path(fixture_name);
-    assert!(archive.exists(), "fixture missing: {fixture_name}");
-
-    let scanner_config = ScannerConfig {
-        min_confidence: smartzip_scanner::Confidence::Low,
-        ..ScannerConfig::default()
-    };
-    let scanner = EmbeddedScanner::new(scanner_config);
-    let result = scanner.scan_path(&archive);
-
-    // Scanner should not error on these fixtures
-    assert!(
-        result.is_ok(),
-        "scanner panicked on {fixture_name}: {result:?}"
-    );
-}
-
-// ── Nested archive path collision (TDD: red before P0-2 fix) ──────────────
-
-/// TDD regression: `.tar.gz -> .tar -> leaf` path collision.
-///
-/// Current failure (P0-1): when `CommitSingleFileAsInnerName` commits the
-/// extracted `.tar` as a single file, `candidate.relative_path` is updated to
-/// the file path.  The nested tar candidate then uses that file path as a
-/// directory prefix → `create_dir_all` fails with `File exists`.
-///
-/// Regression fixed by P0-2 nested output-root separation.
+#[case::zip("nested_zip_in_zip.zip", &[("inner.zip", 0)], &[("nested_zip_in_zip/inner/hello.txt", "Hello from inner zip!\n")])]
+#[case::seven("nested_7z_in_zip.zip", &[("inner.7z", 0)], &[("nested_7z_in_zip/inner/data.txt", "Data in 7z archive\n")])]
+#[case::mixed("nested_mixed_formats.zip", &[("a.zip",0), ("b.7z",0), ("c.tar.gz",0), ("c.tar",3)], &[
+    ("nested_mixed_formats/a/a_inside.txt","Inside a.zip\n"),
+    ("nested_mixed_formats/b/b_inside.txt","Inside b.7z\n"),
+    ("nested_mixed_formats/c/c/c_inside.txt","Inside c.tar.gz\n"),
+])]
+#[case::three("nested_multi_level.zip", &[("L2.zip",0),("L3.zip",1)], &[("nested_multi_level/L2/L3/deep.txt","This is really deep!\n")])]
+#[case::gzip("real_tar.tar.gz", &[("real_tar.tar",0)], &[("real_tar/real_tar/leaf_rt.txt","leaf content from real_tar\n")])]
+#[case::nested_gzip("zip_containing_real_tar_gz.zip", &[("real_tar.tar.gz",0),("real_tar.tar",1)], &[("zip_containing_real_tar_gz/real_tar/real_tar/leaf_rt.txt","leaf content from real_tar\n")])]
+#[case::same_name("zip_inner_zip.zip", &[("zip_inner_zip.zip",0)], &[("zip_inner_zip/zip_inner_zip/zip_inner_leaf.txt","leaf from inner zip\n")])]
 #[tokio::test]
-#[allow(non_snake_case)]
-async fn test_TDD_tar_gz_name_equivalent_to_inner_tar_collision() {
-    // `real_tar.tar.gz`: gzip → `real_tar.tar` → `leaf_rt.txt`
-    // archive_stem("real_tar.tar.gz") = "real_tar"
-    // inner file name = "real_tar.tar" → Equivalent similarity
-    // → CommitSingleFileAsInnerName → file path used as dir prefix → collision
-    let archive = fixture_path("real_tar.tar.gz");
-    assert!(archive.exists(), "fixture missing: real_tar.tar.gz");
+async fn recursive_extraction_preserves_leaf_sets_and_recycles_only_children(
+    #[case] fixture: &str,
+    #[case] children: &[(&str, usize)],
+    #[case] expected: &[(&str, &str)],
+) {
+    let archive = fixture_path(fixture);
+    let findings = EmbeddedScanner::new(ScannerConfig::default())
+        .scan_path(&archive)
+        .unwrap();
+    assert_eq!(findings.len(), 1, "only the outer archive is a root");
+    assert_eq!(findings[0].offset, 0);
 
-    let backend = backend();
     let db = SmartZipDb::in_memory().unwrap();
     let service = PasswordService::new(PasswordRepository::new(db.connection()));
     let (engine, recycled) = engine_with_test_recycler();
     let output = TempDir::new().unwrap();
-
     let result = engine
+        .with_manifest(true)
         .extract(
-            &backend,
+            &backend(),
             &service,
             ExtractWorkflowRequest {
                 inputs: vec![archive.clone()],
-                output_dir: output.path().to_path_buf(),
-                recursion_limit: Some(2),
-                encoding_mode: EncodingMode::Auto,
-                scanner: ScannerConfig::default(),
-                password_candidates: PasswordCandidateRequest::default(),
-                layout_policy: Default::default(),
-                single_root_name_policy: Default::default(),
-                embedded_scan_mode: smartzip_core::EmbeddedScanMode::default(),
-                force: false,
-                limits: Default::default(),
-            },
-            smartzip_engine::ExtractInteraction {
-                duplicate: None,
-                password: None,
-                output: None,
-                ..Default::default()
-            },
-            smartzip_engine::ExtractObserver {
-                ..Default::default()
-            },
-        )
-        .await;
-
-    // Target behavior (post-fix): extraction succeeds, leaf is found
-    assert!(
-        result.is_ok(),
-        "tar.gz -> tar -> leaf extraction failed (expected after P0-2 fix): {:?}",
-        result
-    );
-    let workflow = result.unwrap();
-
-    // Both gzip and tar levels should be processed
-    assert!(
-        workflow.processed.len() >= 2,
-        "expected >=2 processed (gzip + tar), got {:?}",
-        workflow
-            .processed
-            .iter()
-            .map(|c| c.path.display().to_string())
-            .collect::<Vec<_>>()
-    );
-
-    assert!(
-        find_file(output.path(), "leaf_rt.txt").is_some(),
-        "expected leaf_rt.txt in {:?}",
-        output.path()
-    );
-    assert!(
-        recycled
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|path| path.file_name().and_then(|name| name.to_str()) == Some("real_tar.tar")),
-        "processed inner tar should be recycled; processed={:?}, recycled={:?}",
-        workflow.processed,
-        recycled.lock().unwrap()
-    );
-}
-
-/// TDD regression: `zip -> tar.gz -> tar -> leaf` three-level path collision.
-///
-/// The outermost zip extraction discovers `real_tar.tar.gz` as a nested
-/// archive.  The gzip→tar step hits the same `CommitSingleFileAsInnerName`
-/// path collision described above.
-///
-/// Regression fixed by P0-2 nested output-root separation.
-#[tokio::test]
-#[allow(non_snake_case)]
-async fn test_TDD_zip_containing_tar_gz_three_level_collision() {
-    let archive = fixture_path("zip_containing_real_tar_gz.zip");
-    assert!(archive.exists(), "fixture missing");
-
-    let backend = backend();
-    let db = SmartZipDb::in_memory().unwrap();
-    let service = PasswordService::new(PasswordRepository::new(db.connection()));
-    let (engine, recycled) = engine_with_test_recycler();
-    let output = TempDir::new().unwrap();
-
-    let result = engine
-        .extract(
-            &backend,
-            &service,
-            ExtractWorkflowRequest {
-                inputs: vec![archive.clone()],
-                output_dir: output.path().to_path_buf(),
+                output_dir: output.path().to_owned(),
                 recursion_limit: Some(3),
                 encoding_mode: EncodingMode::Auto,
-                scanner: ScannerConfig::default(),
-                password_candidates: PasswordCandidateRequest::default(),
+                scanner: Default::default(),
+                password_candidates: Default::default(),
                 layout_policy: Default::default(),
                 single_root_name_policy: Default::default(),
-                embedded_scan_mode: smartzip_core::EmbeddedScanMode::default(),
+                embedded_scan_mode: smartzip_core::EmbeddedScanMode::Auto,
                 force: false,
                 limits: Default::default(),
             },
-            smartzip_engine::ExtractInteraction {
-                duplicate: None,
-                password: None,
-                output: None,
-                ..Default::default()
-            },
-            smartzip_engine::ExtractObserver {
-                ..Default::default()
-            },
+            Default::default(),
+            Default::default(),
         )
-        .await;
-
-    // Target behavior (post-fix): leaf found at the end of zip→gzip→tar chain
-    assert!(
-        result.is_ok(),
-        "zip -> tar.gz -> tar extraction failed (expected after P0-2 fix): {:?}",
-        result
-    );
-    let workflow = result.unwrap();
-
-    assert!(
-        workflow.processed.len() >= 2,
-        "expected >=2 processed, got {:?}",
-        workflow.processed.len()
-    );
-
-    assert!(
-        find_file(output.path(), "leaf_rt.txt").is_some(),
-        "expected leaf_rt.txt from nested tar.gz chain in {:?}",
-        output.path()
-    );
-    let recycled_names = recycled
-        .lock()
-        .unwrap()
+        .await
+        .unwrap();
+    let rows = result.archive_results;
+    assert_eq!(rows.len(), 1 + children.len(), "{rows:?}");
+    assert!(rows.iter().all(|r| r.status == "extracted"), "{rows:?}");
+    assert!(result.skipped.is_empty());
+    assert!(!result
+        .events
         .iter()
-        .filter_map(|path| path.file_name().and_then(|name| name.to_str()))
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    assert!(recycled_names.iter().any(|name| name == "real_tar.tar.gz"));
-    assert!(recycled_names.iter().any(|name| name == "real_tar.tar"));
-}
+        .any(|e| matches!(e.kind, smartzip_core::TaskEventKind::Failed { .. })));
+    assert_eq!(rows[0].candidate.path, archive);
+    assert_eq!(rows[0].candidate.depth, 0);
+    assert!(rows[0].parent.is_none());
 
-/// TDD regression: `zip -> inner.zip -> leaf` path collision.
-///
-/// `zip_inner_zip.zip` extracts a single file named `zip_inner_zip.zip`, which
-/// is equivalent to the outer archive stem. That forces
-/// `CommitSingleFileAsInnerName` for an archive file; the nested inner-zip
-/// candidate must not treat that file path as a directory prefix.
-///
-/// Regression fixed by P0-2 nested output-root separation.
-#[tokio::test]
-#[allow(non_snake_case)]
-async fn test_TDD_zip_inner_zip_single_file_path_collision() {
-    let archive = fixture_path("zip_inner_zip.zip");
-    assert!(archive.exists(), "fixture missing: zip_inner_zip.zip");
-
-    let backend = backend();
-    let db = SmartZipDb::in_memory().unwrap();
-    let service = PasswordService::new(PasswordRepository::new(db.connection()));
-    let (engine, recycled) = engine_with_test_recycler();
-    let output = TempDir::new().unwrap();
-
-    let result = engine
-        .extract(
-            &backend,
-            &service,
-            ExtractWorkflowRequest {
-                inputs: vec![archive.clone()],
-                output_dir: output.path().to_path_buf(),
-                recursion_limit: Some(2),
-                encoding_mode: EncodingMode::Auto,
-                scanner: ScannerConfig::default(),
-                password_candidates: PasswordCandidateRequest::default(),
-                layout_policy: Default::default(),
-                single_root_name_policy: Default::default(),
-                embedded_scan_mode: smartzip_core::EmbeddedScanMode::default(),
-                force: false,
-                limits: Default::default(),
-            },
-            smartzip_engine::ExtractInteraction {
-                duplicate: None,
-                password: None,
-                output: None,
-                ..Default::default()
-            },
-            smartzip_engine::ExtractObserver {
-                ..Default::default()
-            },
-        )
-        .await;
-
-    assert!(
-        result.is_ok(),
-        "zip -> inner.zip extraction failed (expected after P0-2 fix): {:?}",
-        result
-    );
-    let workflow = result.unwrap();
-
-    assert!(
-        workflow.processed.len() >= 2,
-        "expected outer + inner zip processed, got {:?}",
-        workflow
-            .processed
+    let mut lineage = vec![&rows[0].candidate];
+    for &(name, parent_index) in children {
+        let parent = lineage[parent_index];
+        let row = rows
             .iter()
-            .map(|c| c.path.display().to_string())
-            .collect::<Vec<_>>()
-    );
+            .find(|r| r.parent.as_ref() == Some(&parent.path) && r.candidate.path.ends_with(name))
+            .unwrap_or_else(|| panic!("missing child {name} of {parent:?}: {rows:?}"));
+        assert_eq!(row.candidate.depth, parent.depth + 1);
+        assert!(row.candidate.path.starts_with(output.path()));
+        lineage.push(&row.candidate);
+    }
+    let recycled = recycled.lock().unwrap();
+    assert_eq!(recycled.len(), children.len());
+    for child in &lineage[1..] {
+        assert!(recycled.contains(&child.path));
+    }
 
-    assert!(
-        find_file(output.path(), "zip_inner_leaf.txt").is_some(),
-        "expected zip_inner_leaf.txt in {:?}",
-        output.path()
-    );
-    assert!(
-        recycled.lock().unwrap().iter().any(|path| {
-            path.file_name().and_then(|name| name.to_str()) == Some("zip_inner_zip.zip")
-        }),
-        "processed inner zip should be recycled"
-    );
-}
-
-/// TDD regression: alternate naming variant of the `.tar.gz` path collision.
-///
-/// `matching.tar.gz` → `matching.tar` → `leaf_m.txt`
-/// Same root cause as `real_tar.tar.gz` — different name confirms the
-/// trigger is the Equivalent similarity, not a specific name string.
-///
-/// Regression fixed by P0-2 nested output-root separation.
-#[tokio::test]
-#[allow(non_snake_case)]
-async fn test_TDD_tar_gz_name_equivalent_variant_collision() {
-    let archive = fixture_path("matching.tar.gz");
-    assert!(archive.exists(), "fixture missing: matching.tar.gz");
-
-    let backend = backend();
-    let db = SmartZipDb::in_memory().unwrap();
-    let service = PasswordService::new(PasswordRepository::new(db.connection()));
-    let (engine, recycled) = engine_with_test_recycler();
-    let output = TempDir::new().unwrap();
-
-    let result = engine
-        .extract(
-            &backend,
-            &service,
-            ExtractWorkflowRequest {
-                inputs: vec![archive.clone()],
-                output_dir: output.path().to_path_buf(),
-                recursion_limit: Some(2),
-                encoding_mode: EncodingMode::Auto,
-                scanner: ScannerConfig::default(),
-                password_candidates: PasswordCandidateRequest::default(),
-                layout_policy: Default::default(),
-                single_root_name_policy: Default::default(),
-                embedded_scan_mode: smartzip_core::EmbeddedScanMode::default(),
-                force: false,
-                limits: Default::default(),
-            },
-            smartzip_engine::ExtractInteraction {
-                duplicate: None,
-                password: None,
-                output: None,
-                ..Default::default()
-            },
-            smartzip_engine::ExtractObserver {
-                ..Default::default()
-            },
-        )
-        .await;
-
-    assert!(
-        result.is_ok(),
-        "matching.tar.gz extraction failed (expected after P0-2 fix): {:?}",
-        result
-    );
-    let workflow = result.unwrap();
-
-    assert!(
-        workflow.processed.len() >= 2,
-        "expected >=2 processed, got {:?}",
-        workflow.processed.len()
-    );
-
-    assert!(
-        find_file(output.path(), "leaf_m.txt").is_some(),
-        "expected leaf_m.txt in {:?}",
-        output.path()
-    );
-    assert!(
-        recycled
-            .lock()
-            .unwrap()
+    let disk: Vec<_> = walkdir::WalkDir::new(output.path())
+        .into_iter()
+        .map(Result::unwrap)
+        .filter(|e| !e.file_type().is_dir())
+        .collect();
+    assert_eq!(disk.len(), expected.len(), "{disk:?}");
+    let delivered: Vec<_> = rows
+        .iter()
+        .flat_map(|r| r.manifest.as_ref().unwrap())
+        .filter(|m| m.deliver)
+        .collect();
+    assert_eq!(delivered.len(), expected.len());
+    for &(path, contents) in expected {
+        let path = output.path().join(path);
+        assert!(delivered
             .iter()
-            .any(|path| path.file_name().and_then(|name| name.to_str()) == Some("matching.tar")),
-        "processed inner tar should be recycled"
-    );
+            .any(|m| m.present && m.output.as_ref() == Some(&path)));
+        assert_eq!(std::fs::read(path).unwrap(), contents.as_bytes());
+    }
 }
 
 #[tokio::test]
@@ -861,62 +503,9 @@ async fn test_nested_archive_recycle_failure_warns_and_preserves_success() {
     )));
 }
 
-// ── Engine: full extract_recursive ────────────────────────────────────────
-
-#[tokio::test]
-async fn test_engine_extract_simple_utf8() {
-    let archive = fixture_path("enc_utf8.zip");
-    assert!(archive.exists(), "fixture missing: enc_utf8.zip");
-
-    let backend = backend();
-    let db = SmartZipDb::in_memory().unwrap();
-    let service = PasswordService::new(PasswordRepository::new(db.connection()));
-    let engine = SmartZipEngine::default();
-    let output = TempDir::new().unwrap();
-
-    let result = engine
-        .extract(
-            &backend,
-            &service,
-            ExtractWorkflowRequest {
-                inputs: vec![archive.clone()],
-                output_dir: output.path().to_path_buf(),
-                recursion_limit: Some(1),
-                encoding_mode: EncodingMode::Auto,
-                scanner: ScannerConfig::default(),
-                password_candidates: PasswordCandidateRequest::default(),
-                layout_policy: smartzip_engine::layout::OutputLayoutPolicy::default(),
-                single_root_name_policy: smartzip_engine::layout::SingleRootNamePolicy::default(),
-                embedded_scan_mode: smartzip_core::EmbeddedScanMode::default(),
-                force: false,
-                limits: Default::default(),
-            },
-            smartzip_engine::ExtractInteraction {
-                duplicate: None,
-                password: None,
-                output: None,
-                ..Default::default()
-            },
-            smartzip_engine::ExtractObserver {
-                ..Default::default()
-            },
-        )
-        .await;
-
-    assert!(
-        result.is_ok(),
-        "engine extract_recursive failed: {result:?}"
-    );
-
-    let workflow_result = result.unwrap();
-    assert_eq!(workflow_result.processed.len(), 1);
-    assert!(workflow_result.processed.iter().any(|c| c.path == archive));
-}
-
 #[tokio::test]
 async fn test_engine_extract_password_archive() {
     let archive = fixture_path("pass_cn.zip");
-    assert!(archive.exists(), "fixture missing: pass_cn.zip");
 
     let backend = backend();
     let db = SmartZipDb::in_memory().unwrap();
@@ -959,7 +548,7 @@ async fn test_engine_extract_password_archive() {
 
     assert!(
         result.is_ok(),
-        "engine extract_recursive for password archive failed: {result:?}"
+        "engine extract for password archive failed: {result:?}"
     );
 
     let workflow_result = result.unwrap();
@@ -979,7 +568,6 @@ async fn test_engine_extract_password_archive() {
 #[tokio::test]
 async fn test_engine_wrong_manual_password_is_not_saved_to_database() {
     let archive = fixture_path("pass_cn.zip");
-    assert!(archive.exists(), "fixture missing: pass_cn.zip");
 
     let backend = backend();
     let db = SmartZipDb::in_memory().unwrap();
@@ -1030,7 +618,6 @@ async fn test_engine_wrong_manual_password_is_not_saved_to_database() {
 #[tokio::test]
 async fn test_engine_successful_manual_password_is_saved_to_database() {
     let archive = fixture_path("pass_cn.zip");
-    assert!(archive.exists(), "fixture missing: pass_cn.zip");
 
     let backend = backend();
     let db = SmartZipDb::in_memory().unwrap();
@@ -1108,7 +695,6 @@ impl InteractiveEmbeddedPrompter for ExtractEmbeddedPrompter {
 #[tokio::test]
 async fn test_engine_interactive_password_reuses_embedded_archive_stream() {
     let archive = fixture_path("video_7z_pass.mp4");
-    assert!(archive.exists(), "fixture missing: video_7z_pass.mp4");
 
     let backend = backend();
     let db = SmartZipDb::in_memory().unwrap();
@@ -1313,7 +899,6 @@ async fn test_router_prompts_for_split_encrypted_zip_password_when_missing() {
 #[tokio::test]
 async fn test_engine_respects_recursion_limit() {
     let archive = fixture_path("nested_multi_level.zip");
-    assert!(archive.exists(), "fixture missing: nested_multi_level.zip");
 
     let backend = backend();
     let db = SmartZipDb::in_memory().unwrap();
@@ -1352,7 +937,7 @@ async fn test_engine_respects_recursion_limit() {
 
     assert!(
         result.is_ok(),
-        "engine extract_recursive (multi-level) failed: {result:?}"
+        "engine extract (multi-level) failed: {result:?}"
     );
 
     let workflow_result = result.unwrap();
@@ -1369,79 +954,8 @@ async fn test_engine_respects_recursion_limit() {
 }
 
 #[tokio::test]
-async fn test_engine_extracts_nested_multi_level_without_path_collision() {
-    let archive = fixture_path("nested_multi_level.zip");
-    assert!(archive.exists(), "fixture missing: nested_multi_level.zip");
-
-    let backend = backend();
-    let db = SmartZipDb::in_memory().unwrap();
-    let service = PasswordService::new(PasswordRepository::new(db.connection()));
-    let (engine, recycled) = engine_with_test_recycler();
-    let output = TempDir::new().unwrap();
-
-    let result = engine
-        .extract(
-            &backend,
-            &service,
-            ExtractWorkflowRequest {
-                inputs: vec![archive.clone()],
-                output_dir: output.path().to_path_buf(),
-                recursion_limit: Some(3),
-                encoding_mode: EncodingMode::Auto,
-                scanner: ScannerConfig::default(),
-                password_candidates: PasswordCandidateRequest::default(),
-                layout_policy: smartzip_engine::layout::OutputLayoutPolicy::default(),
-                single_root_name_policy: smartzip_engine::layout::SingleRootNamePolicy::default(),
-                embedded_scan_mode: smartzip_core::EmbeddedScanMode::default(),
-                force: false,
-                limits: Default::default(),
-            },
-            smartzip_engine::ExtractInteraction {
-                duplicate: None,
-                password: None,
-                output: None,
-                ..Default::default()
-            },
-            smartzip_engine::ExtractObserver {
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(
-        result.processed.len(),
-        3,
-        "outer + L2 + L3 should all extract"
-    );
-    assert!(
-        result.skipped.is_empty(),
-        "no candidate should be skipped: {:?}",
-        result.skipped
-    );
-    assert!(
-        result
-            .events
-            .iter()
-            .all(|event| !matches!(event.kind, smartzip_core::TaskEventKind::Failed { .. })),
-        "unexpected failure events: {:?}",
-        result.events
-    );
-    assert!(
-        find_file(output.path(), "deep.txt").is_some(),
-        "expected deepest file to be extracted"
-    );
-    assert_eq!(
-        recycled.lock().unwrap().len(),
-        2,
-        "L2.zip and L3.zip should both be recycled after deeper discovery"
-    );
-}
-
-#[tokio::test]
 async fn test_engine_reports_wrong_password_as_failure() {
     let archive = fixture_path("pass_cn.zip");
-    assert!(archive.exists(), "fixture missing: pass_cn.zip");
 
     let backend = backend();
     let db = SmartZipDb::in_memory().unwrap();
@@ -1490,65 +1004,6 @@ async fn test_engine_reports_wrong_password_as_failure() {
         .any(|m| m.reason.contains("wrong password")));
 }
 
-#[tokio::test]
-async fn test_engine_preserves_nested_archive_paths() {
-    let archive = fixture_path("nested_zip_in_zip.zip");
-    assert!(archive.exists(), "fixture missing: nested_zip_in_zip.zip");
-
-    let backend = backend();
-    let db = SmartZipDb::in_memory().unwrap();
-    let service = PasswordService::new(PasswordRepository::new(db.connection()));
-    let (engine, _) = engine_with_test_recycler();
-    let output = TempDir::new().unwrap();
-
-    let result = engine
-        .extract(
-            &backend,
-            &service,
-            ExtractWorkflowRequest {
-                inputs: vec![archive.clone()],
-                output_dir: output.path().to_path_buf(),
-                recursion_limit: Some(2),
-                encoding_mode: EncodingMode::Auto,
-                scanner: ScannerConfig::default(),
-                password_candidates: PasswordCandidateRequest::default(),
-                layout_policy: smartzip_engine::layout::OutputLayoutPolicy::default(),
-                single_root_name_policy: smartzip_engine::layout::SingleRootNamePolicy::default(),
-                embedded_scan_mode: smartzip_core::EmbeddedScanMode::default(),
-                force: false,
-                limits: Default::default(),
-            },
-            smartzip_engine::ExtractInteraction {
-                duplicate: None,
-                password: None,
-                output: None,
-                ..Default::default()
-            },
-            smartzip_engine::ExtractObserver {
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(
-        result.processed.len(),
-        2,
-        "outer and inner archives should be processed"
-    );
-
-    let nested_file = output
-        .path()
-        .join("nested_zip_in_zip")
-        .join("inner")
-        .join("hello.txt");
-    assert!(
-        nested_file.exists(),
-        "expected nested output at {}",
-        nested_file.display()
-    );
-}
-
 // ── Format detection (rstest parametrized) ────────────────────────────────
 
 #[rstest]
@@ -1561,35 +1016,6 @@ async fn test_engine_preserves_nested_archive_paths() {
 #[case("archive", None)]
 fn test_format_from_extension(#[case] path: &str, #[case] expected: Option<ArchiveFormat>) {
     assert_eq!(format_from_extension(path), expected);
-}
-
-// ── Fixture file existence check ──────────────────────────────────────────
-
-#[rstest]
-#[case("enc_utf8.zip")]
-#[case("enc_gbk.zip")]
-#[case("enc_sjis.zip")]
-#[case("enc_euckr.zip")]
-#[case("enc_big5.zip")]
-#[case("pass_cn.zip")]
-#[case("pass_jp.7z")]
-#[case("pass_kr.zip")]
-#[case("pass_emoji.zip")]
-#[case("pass_rtl.zip")]
-#[case("nested_zip_in_zip.zip")]
-#[case("nested_7z_in_zip.zip")]
-#[case("nested_multi_level.zip")]
-#[case("nested_mixed_formats.zip")]
-#[case("real_tar.tar.gz")]
-#[case("matching.tar.gz")]
-#[case("zip_containing_real_tar_gz.zip")]
-#[case("zip_inner_zip.zip")]
-fn test_fixture_exists(#[case] name: &str) {
-    let path = fixture_path(name);
-    assert!(
-        path.exists(),
-        "fixture '{name}' not found. Run: cd tests/fixtures && python3 generate.py"
-    );
 }
 
 // ── Helper: find a file recursively ───────────────────────────────────────

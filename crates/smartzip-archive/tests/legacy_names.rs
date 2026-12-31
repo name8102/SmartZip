@@ -29,18 +29,16 @@ fn legacy_zip(path: &Path, name: &[u8], encrypted: bool) {
     std::fs::write(path, bytes).unwrap();
 }
 
-fn backend() -> Option<SevenZipBackend> {
+fn backend() -> SevenZipBackend {
     smartzip_archive::SevenZipLocator::default()
         .locate()
         .map(SevenZipBackend::new)
+        .expect("a native 7-Zip library is required")
 }
 
 #[tokio::test]
 async fn legacy_zip_names_and_contents_match_for_plain_and_encrypted_entries() {
-    let Some(backend) = backend() else {
-        eprintln!("requires real 7-Zip");
-        return;
-    };
+    let backend = backend();
     for encrypted in [false, true] {
         let root = tempfile::tempdir().unwrap();
         let archive = root.path().join("legacy.zip");
@@ -107,7 +105,7 @@ async fn legacy_zip_names_and_contents_match_for_plain_and_encrypted_entries() {
 
 #[tokio::test]
 async fn legacy_decoded_traversal_is_rejected_without_creating_output() {
-    let Some(backend) = backend() else { return };
+    let backend = backend();
     let root = tempfile::tempdir().unwrap();
     let archive = root.path().join("unsafe.zip");
     legacy_zip(&archive, b"../\xb2\xe2\xca\xd4.txt", false);

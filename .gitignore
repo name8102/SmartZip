@@ -36,9 +36,6 @@ smartzip-passwords.txt
 __pycache__/
 *.pyc
 
-# Generated test fixtures (rebuild with tests/fixtures/embedded/generate.py)
-tests/fixtures/embedded/root_embedded_zip_low_ratio.bin
-
 # Local libFuzzer runs; promote minimized regressions to tests explicitly.
 /fuzz/corpus/
 /fuzz/artifacts/
