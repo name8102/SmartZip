@@ -160,7 +160,7 @@ async fn handle(
     control: Option<&StageControl>,
 ) -> WireResult<Reply> {
     if let Request::Open {
-        protocol: smartzip_sdk::Protocol::V2,
+        protocol: smartzip_sdk::Protocol::V3,
         payload,
         inputs,
         password,
@@ -442,6 +442,9 @@ pub(super) async fn run() -> io::Result<()> {
                     | Request::ExtractPartialControlled { .. }),
                 ) => controlled(&mut state, request, &mut stdin, &mut pending, &mut stdout).await?,
                 Ok(request) => handle(&mut state, request, CancellationToken::new(), None).await,
+                Err(_) if state.is_none() && !super::service::current_protocol(&line) => {
+                    Err("protocol_mismatch")
+                }
                 Err(_) => Err("invalid_request"),
             }
         }

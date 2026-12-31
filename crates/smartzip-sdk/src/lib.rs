@@ -13,11 +13,11 @@ pub mod stream;
 use serde::{Deserialize, Serialize};
 use std::{io, path::PathBuf};
 
-/// Both directions fail closed: v1 rejected unknown fields and v2 requires this marker.
+/// Service requests and session opens must agree on metering and scan semantics.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Protocol {
-    #[serde(rename = "v2")]
-    V2,
+    #[serde(rename = "v3")]
+    V3,
 }
 
 pub const MAX_REQUEST: u64 = 4 * 1024 * 1024;
@@ -117,7 +117,7 @@ pub enum InputMode {
 impl Request {
     pub fn selected(op: Operation, inputs: Vec<PathBuf>) -> Self {
         Self {
-            protocol: Protocol::V2,
+            protocol: Protocol::V3,
             payload: None,
             catalog_id: None,
             op,

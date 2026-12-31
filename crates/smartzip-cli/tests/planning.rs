@@ -267,7 +267,7 @@ fn damaged_plaintext_isolated_only_for_a_user_extraction() {
                 .spawn()
                 .unwrap();
             let request =
-                serde_json::json!({"protocol":"v2","op":"extract","inputs":[archive],"output":out});
+                serde_json::json!({"protocol":"v3","op":"extract","inputs":[archive],"output":out});
             child
                 .stdin
                 .take()

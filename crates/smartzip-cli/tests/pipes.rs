@@ -367,7 +367,7 @@ fn session_park_cancel_resume_and_reuse_catalog() {
     writeln!(
         send,
         "{}",
-        json!({"protocol":"v2","op":"open","inputs":[path]})
+        json!({"protocol":"v3","op":"open","inputs":[path]})
     )
     .unwrap();
     assert_eq!(next(&mut reader)["ok"], true);

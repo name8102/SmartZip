@@ -6,6 +6,17 @@ use std::io::{BufRead, Read};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+/// Recheck only the version after a parse failure. Do not echo untrusted
+/// request fields or serde diagnostics, which may include a credential.
+pub(super) fn current_protocol(data: &[u8]) -> bool {
+    #[derive(serde::Deserialize)]
+    struct Header {
+        #[serde(rename = "protocol")]
+        _protocol: smartzip_sdk::Protocol,
+    }
+    serde_json::from_slice::<Header>(data).is_ok()
+}
+
 pub(super) fn read(controlled: bool) -> Result<Request> {
     let mut data = Vec::new();
     let mut input = std::io::stdin().lock().take(MAX_REQUEST + 1);
@@ -23,12 +34,7 @@ pub(super) fn read(controlled: bool) -> Result<Request> {
     // A serde error may include a supplied value. Never echo the request.
     let request: Request =
         serde_json::from_slice(&data).map_err(|_| -> Box<dyn std::error::Error> {
-            #[derive(serde::Deserialize)]
-            struct Header {
-                #[serde(rename = "protocol")]
-                _protocol: smartzip_sdk::Protocol,
-            }
-            if serde_json::from_slice::<Header>(&data).is_err() {
+            if !current_protocol(&data) {
                 smartzip_core::SmartZipError::IncompatibleProtocol.into()
             } else {
                 "invalid service request".into()
@@ -301,7 +307,7 @@ mod tests {
     use serde_json::json;
     #[test]
     fn selected_members_never_silently_turn_into_full_extraction() {
-        let mut req = json!({"protocol":"v2","inputs_mode":"selection","op":"extract","inputs":["/in"],"output":"/out","members":[]});
+        let mut req = json!({"protocol":"v3","inputs_mode":"selection","op":"extract","inputs":["/in"],"output":"/out","members":[]});
         let resolve = |req| {
             prepare(
                 Cli::parse_from(["sz", "--stateless", "service"]),

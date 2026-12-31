@@ -4,7 +4,7 @@
 
 ```json
 {
-  "protocol": "v2",
+  "protocol": "v3",
   "op": "extract",
   "inputs": ["/in/bundle.7z.001", "/in/bundle.7z.002"],
   "output": "/out/staging",
@@ -30,7 +30,7 @@ Rust 服务优先用与安装包同版本的 [smartzip-sdk](../crates/smartzip-s
 
 默认特性只有序列化契约，供自行监督进程的调用者使用 `Request::selected` 和 `Report`。直接嵌入时用 `smartzip_engine::root_inputs::group_selected_inputs`、`ExplicitVolumes` 和 `CompiledRunPolicy::without_root_discovery`。
 
-- `protocol: "v2"` 必填，版本不符时不能尝试整包回退。默认 `inputs_mode: "authorized"` 表示一个按物理顺序授权的卷组，即使单文件也不补读相邻文件。`groups` 对绝对规范路径分组，逐组检查 `category`。`selection` 用于一次处理多个来源，仅从选区配卷；只有受信任的本地调用才能指定 `discover` 从同目录补卷。
+- `protocol: "v3"` 必填，服务请求和会话首帧均拒绝旧版本。升级时同步更新调用方与服务端；旧请求缺少逐层计费语义，不能改写版本号重放或尝试整包回退。默认 `inputs_mode: "authorized"` 表示一个按物理顺序授权的卷组，即使单文件也不补读相邻文件。`groups` 对绝对规范路径分组，逐组检查 `category`。`selection` 用于一次处理多个来源，仅从选区配卷；只有受信任的本地调用才能指定 `discover` 从同目录补卷。
 - 用 `detect` 取得 `payloads`，探测的 `not_found` 表示没有归档证据，不等于文件损坏。一个载体有多个独立归档时，`list` 返回 `ambiguous_payload` 和候选，重试时传 `payload: 候选.id`。不要传偏移量。用 `test` 校验显式来源。
 - 成员选取必须把 `list` 的 `catalog_id` 和非空 `members` 一起传给 `extract`，索引来自 `entries[].native.reference.index`。选中目录会包含严格后代，不包含同名文件。选定了载荷，还需传相同 `payload`。收到 `stale_catalog` 后重新列出，请用户确认，不要重放旧索引。全选也可带目录版本。递归仅从选中的成员出发，索引不传给下一层。
 - 仅 `extract` 需要输出目录。使用新的私有目录，检查进程与 `status == "completed"`、`failed_count == 0`、根身份及 `archive_results[].manifest` 再发布。失败时可能已写入部分文件。使用 `category`、卷组的 `error_category` 和 `member_failures[].category`，不要解析自然语言。输出策略 `destination` 可选 `parent`、`exact`、`merge`，与 `layout` 分开设置。
@@ -53,7 +53,7 @@ Rust 服务优先用与安装包同版本的 [smartzip-sdk](../crates/smartzip-s
 
 ## 私有目录会话中的解压控制
 
-`smartzip session` 在同一进程保留调用方显式授权的卷和目录。首帧为 `{"protocol":"v2","op":"open","inputs":["/in/data.zip"]}`。若只返回 `payloads`，当前尚未打开目录；选择候选，在同一请求中加上 `payload` 后再打开。密码只随该请求传入，不读写历史库。普通 `read`、`extract` 和 `extract_partial` 不发控制事件。要在本次解压期间接收命令，将请求换为例如：
+`smartzip session` 在同一进程保留调用方显式授权的卷和目录。首帧为 `{"protocol":"v3","op":"open","inputs":["/in/data.zip"]}`。若只返回 `payloads`，当前尚未打开目录；选择候选，在同一请求中加上 `payload` 后再打开。密码只随该请求传入，不读写历史库。普通 `read`、`extract` 和 `extract_partial` 不发控制事件。要在本次解压期间接收命令，将请求换为例如：
 
 ```json
 {"op":"extract_partial_controlled","members":[0,1],"output":"/tmp/work"}

@@ -75,7 +75,7 @@ fn stable_ranges_across_session_plan_and_extract_but_not_replacement() {
             &dir,
             &["session"],
             Some(json!({
-                "protocol":"v2", "op":"open", "inputs":[path]
+                "protocol":"v3", "op":"open", "inputs":[path]
             })),
             true,
         );
@@ -146,7 +146,7 @@ fn multi_root_indices_and_name_rules_never_bind_an_implicit_root() {
         &dir,
         &["session"],
         Some(json!({
-            "protocol":"v2", "op":"open", "inputs":[path]
+            "protocol":"v3", "op":"open", "inputs":[path]
         })),
         true,
     );
@@ -180,7 +180,7 @@ fn multi_root_indices_and_name_rules_never_bind_an_implicit_root() {
             &dir,
             &["session"],
             Some(json!({
-                "protocol":"v2","op":"open","inputs":[path],"payload":id
+                "protocol":"v3","op":"open","inputs":[path],"payload":id
             })),
             true,
         );
@@ -236,7 +236,7 @@ fn off_retains_the_strict_name_gate_for_disguised_zip() {
     let path = dir.join("plain.bin");
     fs::write(&path, bytes).unwrap();
     for op in ["list", "extract"] {
-        let mut request = json!({"protocol":"v2","op":op,"inputs":[path],"inputs_mode":"authorized",
+        let mut request = json!({"protocol":"v3","op":op,"inputs":[path],"inputs_mode":"authorized",
             "rules":{"root_scan":"off","require_name_decision":true}});
         if op == "extract" {
             request["output"] = json!(dir.join("out"));
@@ -244,4 +244,32 @@ fn off_retains_the_strict_name_gate_for_disguised_zip() {
         let result = invoke(&dir, &["service"], Some(request), false);
         assert_eq!(result["category"], "needs_name_decision", "{result}");
     }
+}
+
+#[test]
+fn obsolete_service_and_session_requests_are_rejected_before_open() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let input = dir.join("missing.zip");
+    let output = dir.join("must-not-exist");
+    let result = invoke(
+        &dir,
+        &["service"],
+        Some(json!({
+            "protocol":"v2","op":"extract","inputs":[input],"output":output,
+            "rules":{"max_files":100,"max_output_bytes":65536}
+        })),
+        false,
+    );
+    assert_eq!(result["category"], "protocol_mismatch");
+    assert!(!output.exists());
+    let reply = invoke(
+        &dir,
+        &["session"],
+        Some(json!({
+            "protocol":"v2","op":"open","inputs":[input]
+        })),
+        true,
+    );
+    assert_eq!(reply, json!({"ok":false,"error":"protocol_mismatch"}));
 }
