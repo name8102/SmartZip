@@ -105,14 +105,14 @@ pub fn alias_stripped_name(path: &Path) -> Option<(String, AliasKind)> {
 
 /// For a given primary hypothesis prefix/suffix, collect alias candidates that would fill a slot.
 /// We consider each file in directory; if its alias_stripped_name matches a base that fits the hypothesis pattern, then its alias view is candidate for that slot.
-pub fn collect_alias_candidates(
-    dir_files: &[crate::volumes::directory::DirectoryFile],
+pub(super) fn collect_alias_candidates<'a>(
+    dir_files: &'a [crate::volumes::directory::DirectoryFile],
     hypothesis_prefix: &str,
     hypothesis_suffix: &str,
-) -> Vec<(crate::volumes::directory::DirectoryFile, String, AliasKind)> {
+) -> Vec<(&'a Path, String)> {
     let mut out = Vec::new();
     for f in dir_files {
-        if let Some((stripped, kind)) = alias_stripped_name(&f.path) {
+        if let Some((stripped, _)) = alias_stripped_name(&f.path) {
             let normalized_stripped: String = stripped.nfkc().collect();
             if normalized_stripped.len() < hypothesis_prefix.len() + hypothesis_suffix.len() {
                 continue;
@@ -124,7 +124,7 @@ pub fn collect_alias_candidates(
             }
             // If stripped matches pattern, then this file's alias view can be candidate.
             // We will later group by ordinal value derived from stripped middle.
-            out.push((f.clone(), normalized_stripped, kind));
+            out.push((f.path.as_path(), normalized_stripped));
         }
     }
     out

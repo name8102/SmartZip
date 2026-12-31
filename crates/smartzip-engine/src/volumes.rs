@@ -318,19 +318,21 @@ impl VolumeResolver {
         let mut incomplete_reasons = Vec::new();
         let mut ambiguous_hypotheses = Vec::new();
 
+        // One snapshot per resolution, never reused for a later open or write.
+        let mut probes = HashMap::from([(path.as_path(), probe.clone())]);
         for hyp in hypotheses {
-            let formats = collect_candidate_formats(&hyp, &probe);
-            // If no strong format evidence, try the hypothesis once with format inferred via first-hit (legacy) to avoid missing weak cases
-            let formats = if formats.is_empty() {
-                vec![None]
-            } else {
-                formats.into_iter().map(Some).collect()
-            };
-            for fmt_opt in formats {
-                let outcome = match fmt_opt {
-                    Some(fmt) => resolve_hypothesis_with_forced_format(&hyp, index, &probe, fmt),
-                    None => resolve_hypothesis(&hyp, index, &probe),
-                };
+            let formats = collect_candidate_formats(&hyp, &probe, &mut probes);
+            if formats.is_empty() {
+                continue;
+            }
+            let slots = candidate_slots(&hyp, index);
+            for &path in slots.values().flatten() {
+                probes
+                    .entry(path)
+                    .or_insert_with(|| probe_volume_structure(path));
+            }
+            for format in formats {
+                let outcome = resolve_hypothesis(&slots, hyp.has_gap, &probe, &probes, format);
                 match outcome {
                     HypothesisOutcome::Resolved { set, warnings } => {
                         resolved_hypotheses.push((set, warnings))
@@ -630,25 +632,15 @@ enum HypothesisOutcome {
     NotViable,
 }
 
-fn resolve_hypothesis(
-    hyp: &SequenceHypothesis<'_>,
-    index: &DirectoryVolumeIndex,
+type Slots<'a> = BTreeMap<u64, Vec<&'a Path>>;
+type Probes<'a> = HashMap<&'a Path, VolumeProbeResult>;
+
+fn collect_candidate_formats<'a>(
+    hyp: &SequenceHypothesis<'a>,
     seed_probe: &VolumeProbeResult,
-) -> HypothesisOutcome {
-    resolve_hypothesis_inner(hyp, index, seed_probe, None)
-}
-fn resolve_hypothesis_with_forced_format(
-    hyp: &SequenceHypothesis<'_>,
-    index: &DirectoryVolumeIndex,
-    seed_probe: &VolumeProbeResult,
-    forced: ArchiveFormat,
-) -> HypothesisOutcome {
-    resolve_hypothesis_inner(hyp, index, seed_probe, Some(forced))
-}
-fn collect_candidate_formats(
-    hyp: &SequenceHypothesis<'_>,
-    seed_probe: &VolumeProbeResult,
+    probes: &mut Probes<'a>,
 ) -> Vec<ArchiveFormat> {
+    let mut standalone = None;
     let mut formats: Vec<ArchiveFormat> = Vec::new();
     let mut seen: HashSet<ArchiveFormat> = HashSet::new();
     let mut add = |fmt: ArchiveFormat| {
@@ -665,75 +657,35 @@ fn collect_candidate_formats(
     }
     for files in hyp.groups.values() {
         for f in files {
-            match probe_volume_structure(&f.path) {
+            match probes
+                .entry(f.path.as_path())
+                .or_insert_with(|| probe_volume_structure(&f.path))
+            {
                 VolumeProbeResult::MultiVolume(s) | VolumeProbeResult::PossiblyMultiVolume(s) => {
                     add(s.format.clone())
+                }
+                VolumeProbeResult::Standalone(f) if standalone.is_none() => {
+                    standalone = Some(f.clone())
                 }
                 _ => {}
             }
         }
     }
+    if formats.is_empty() {
+        formats.extend(standalone);
+    }
     formats
 }
-fn resolve_hypothesis_inner(
-    hyp: &SequenceHypothesis<'_>,
-    index: &DirectoryVolumeIndex,
-    seed_probe: &VolumeProbeResult,
-    forced_format: Option<ArchiveFormat>,
-) -> HypothesisOutcome {
-    let format = if let Some(forced) = forced_format.clone() {
-        forced
-    } else {
-        match seed_probe {
-            VolumeProbeResult::Standalone(f) => f.clone(),
-            VolumeProbeResult::MultiVolume(s) | VolumeProbeResult::PossiblyMultiVolume(s) => {
-                s.format.clone()
-            }
-            VolumeProbeResult::NotApplicable => {
-                let mut inferred: Option<ArchiveFormat> = None;
-                for files in hyp.groups.values() {
-                    for f in files {
-                        match probe_volume_structure(&f.path) {
-                            VolumeProbeResult::MultiVolume(s)
-                            | VolumeProbeResult::PossiblyMultiVolume(s) => {
-                                inferred = Some(s.format);
-                                break;
-                            }
-                            VolumeProbeResult::Standalone(fmt) => {
-                                inferred = Some(fmt);
-                                break;
-                            }
-                            VolumeProbeResult::NotApplicable => continue,
-                        }
-                    }
-                    if inferred.is_some() {
-                        break;
-                    }
-                }
-                inferred.unwrap_or(ArchiveFormat::Unknown("unknown".into()))
-            }
-        }
-    };
-    if matches!(format, ArchiveFormat::Unknown(_)) {
-        // If we cannot determine format, treat as not viable (single)
-        return HypothesisOutcome::NotViable;
-    }
 
-    // Build filename ordinal -> candidates map with alias views added.
-    // Primary groups already include primary candidates.
-    // Now add alias candidates that fill gaps or add alternate views.
-    let mut slot_candidates: BTreeMap<u64, Vec<PathBuf>> = BTreeMap::new();
-    for (ord, files) in &hyp.groups {
-        let paths: Vec<PathBuf> = files.iter().map(|f| f.path.clone()).collect();
-        slot_candidates.insert(*ord, paths);
-    }
-    // Alias handling: for each file that has alias_stripped_name matching hypothesis pattern, compute its stripped ordinal value, and add as alternate candidate to that slot.
-    // Alias views may not independently prove set, but can fill gap.
-    // We only add alias candidate if its stripped ordinal corresponds to existing hypothesis ordinal range or gap implied?
-    // Simplify: For each file with alias, parse stripped normalized name's ordinal token value, and if that value lies within hypothesis interval (min..max) or adjacent, add.
-    let alias_cands = alias::collect_alias_candidates(&index.files, &hyp.prefix, &hyp.suffix);
-    for (file, stripped_norm, _kind) in alias_cands {
-        // Extract ordinal value from stripped_norm middle
+fn candidate_slots<'a>(hyp: &SequenceHypothesis<'a>, index: &'a DirectoryVolumeIndex) -> Slots<'a> {
+    let mut slots: Slots = hyp
+        .groups
+        .iter()
+        .map(|(&ord, files)| (ord, files.iter().map(|f| f.path.as_path()).collect()))
+        .collect();
+    for (path, stripped_norm) in
+        alias::collect_alias_candidates(&index.files, &hyp.prefix, &hyp.suffix)
+    {
         let mid_start = hyp.prefix.len();
         let mid_end = stripped_norm.len() - hyp.suffix.len();
         if mid_start > mid_end {
@@ -750,96 +702,65 @@ fn resolve_hypothesis_inner(
                 .ok()
         });
         let Some(v) = parsed else { continue };
-        // Only add if v is within hypothesis range or would fill a gap.
-        // Check if v is already in groups or is gap.
-        // We allow alias to add new slot only if it is implied by surrounding? For now allow if v between min and max inclusive (fill gap) or adjacent to max/min (extend?)
-        // But design says alias may fill a gap in primary hypothesis when surrounding hypothesis and structure provide anchor.
-        // So allow alias to fill gaps inside interval and also extend by 1 beyond edges? We'll allow inside interval or max+1/min-1.
-        let min_ord = *slot_candidates.keys().next().unwrap_or(&v);
-        let max_ord = *slot_candidates.keys().last().unwrap_or(&v);
-        let is_gap_or_existing = slot_candidates.contains_key(&v)
-            || (v >= min_ord && v <= max_ord)
-            || max_ord.checked_add(1) == Some(v)
-            || v.checked_add(1) == Some(min_ord);
-        if !is_gap_or_existing {
-            continue;
+        // Aliases can fill a gap or extend the current run by one, never create a distant slot.
+        let min = *slots.keys().next().unwrap_or(&v);
+        let max = *slots.keys().next_back().unwrap_or(&v);
+        if (min.saturating_sub(1)..=max.saturating_add(1)).contains(&v) {
+            let entry = slots.entry(v).or_default();
+            entry.push(path);
+            entry.sort();
+            entry.dedup();
         }
-        slot_candidates
-            .entry(v)
-            .or_default()
-            .push(file.path.clone());
-        // Deduplicate same path
-        let entry = slot_candidates.get_mut(&v).unwrap();
-        entry.sort();
-        entry.dedup();
     }
+    slots
+}
 
-    // Now we have slot candidates map (ordinal -> 0..N paths)
-    // Apply interval clipping using strong structural evidence before/after.
-    let (mut clip_prefix, mut clip_suffix) = match compute_clip_indices(&slot_candidates, &format) {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
-    // Extend clipping to exclude leading/trailing foreign definite MultiVolume (e.g., RAR prefix before 7z start)
-    let mut sorted_ordinals: Vec<u64> = slot_candidates.keys().cloned().collect();
-    sorted_ordinals.sort();
-    // Check for foreign at edges and extend clipping (only if entire slot is foreign)
-    for &ord in &sorted_ordinals {
-        let is_foreign = slot_candidates.get(&ord).map_or(false, |paths| {
-            !paths.is_empty() && paths.iter().all(|p| matches!(probe_volume_structure(p), VolumeProbeResult::MultiVolume(s) if s.format != format))
+fn resolve_hypothesis(
+    slots: &Slots<'_>,
+    has_gap: bool,
+    seed_probe: &VolumeProbeResult,
+    probes: &Probes<'_>,
+    format: ArchiveFormat,
+) -> HypothesisOutcome {
+    if matches!(format, ArchiveFormat::Unknown(_)) {
+        return HypothesisOutcome::NotViable;
+    }
+    let Some((mut start, mut end)) = compute_clip_indices(slots, probes, &format) else {
+        return HypothesisOutcome::Ambiguous(VolumeSetHypothesis {
+            trial_set: None,
+            format,
+            members: Vec::new(),
+            warnings: Vec::new(),
         });
-        if is_foreign {
-            // If this foreign ordinal is at the current edge, extend clip
-            if Some(ord) == sorted_ordinals.first().copied() || Some(ord) == clip_prefix {
-                clip_prefix = Some(
-                    sorted_ordinals
-                        .iter()
-                        .find(|&&o| o > ord)
+    };
+    let ordinals: Vec<_> = slots.keys().copied().collect();
+    let foreign = |path: &Path| matches!(&probes[path], VolumeProbeResult::MultiVolume(s) if s.format != format);
+    for (i, (&ord, paths)) in slots.iter().enumerate() {
+        if !paths.is_empty() && paths.iter().all(|p| foreign(p)) {
+            if i == 0 || start == Some(ord) {
+                start = Some(
+                    ordinals
+                        .get(i + 1)
                         .copied()
                         .unwrap_or_else(|| ord.saturating_add(1)),
                 );
             }
-            // Also check trailing
-            if Some(ord) == sorted_ordinals.last().copied() || Some(ord) == clip_suffix {
-                clip_suffix = Some(
-                    sorted_ordinals
-                        .iter()
-                        .rev()
-                        .find(|&&o| o < ord)
-                        .copied()
-                        .unwrap_or(ord - 1),
+            if i + 1 == ordinals.len() || end == Some(ord) {
+                end = Some(
+                    i.checked_sub(1)
+                        .map_or_else(|| ord.saturating_sub(1), |j| ordinals[j]),
                 );
-            }
-        } else {
-            // First non-foreign from start defines start, similarly for end
-            if clip_prefix.is_none() {
-                // No strong start, but we can at least not include leading foreign
-                // Already handled above by extending clip_prefix when foreign at start
             }
         }
     }
-    let mut clipped_ordinals = sorted_ordinals.clone();
-    if clip_prefix.is_some() || clip_suffix.is_some() {
-        let start = clip_prefix.unwrap_or(*sorted_ordinals.first().unwrap());
-        let end = clip_suffix.unwrap_or(*sorted_ordinals.last().unwrap());
-        clipped_ordinals.retain(|ord| *ord >= start && *ord <= end);
-        // Apply clipping warnings?
-    } else {
-        // No strong clipping, but we should also clip prefix/suffix if probe indicates start is not at min ordinal?
-        // For now keep all.
+    let prefix_clipped = ordinals.partition_point(|&o| start.is_some_and(|s| o < s));
+    let stop = ordinals.partition_point(|&o| end.is_none_or(|e| o <= e));
+    if prefix_clipped >= stop {
+        return HypothesisOutcome::NotViable;
     }
-    // If clipping removed members, generate warnings for clipped count
+    let clipped_ordinals = &ordinals[prefix_clipped..stop];
+    let suffix_clipped = ordinals.len() - stop;
     let mut warnings = Vec::new();
-    let prefix_clipped = sorted_ordinals
-        .iter()
-        .filter(|o| {
-            !clipped_ordinals.contains(o) && **o < *clipped_ordinals.first().unwrap_or(&u64::MAX)
-        })
-        .count();
-    let suffix_clipped = sorted_ordinals
-        .iter()
-        .filter(|o| !clipped_ordinals.contains(o) && **o > *clipped_ordinals.last().unwrap_or(&0))
-        .count();
     if prefix_clipped > 0 {
         warnings.push(VolumeWarning::PrefixClipped {
             clipped: prefix_clipped,
@@ -852,7 +773,7 @@ fn resolve_hypothesis_inner(
     }
 
     // Check for gaps -> warnings, not incomplete.
-    if hyp.has_gap {
+    if has_gap {
         // Determine gap ranges for warnings
         for w in clipped_ordinals.windows(2) {
             if w[1] != w[0] + 1 {
@@ -864,235 +785,142 @@ fn resolve_hypothesis_inner(
         }
     }
 
-    // Remove clipped ordinals from candidate map
-    let mut filtered_candidates: BTreeMap<u64, Vec<PathBuf>> = BTreeMap::new();
-    for ord in &clipped_ordinals {
-        if let Some(cands) = slot_candidates.get(ord) {
-            filtered_candidates.insert(*ord, cands.clone());
+    let mut filtered = Vec::with_capacity(clipped_ordinals.len());
+    for &ord in clipped_ordinals {
+        let paths = &slots[&ord];
+        if clipped_ordinals.len() > 1
+            && paths
+                .iter()
+                .any(|&p| matches!(probes[p], VolumeProbeResult::Standalone(_)))
+        {
+            return HypothesisOutcome::NotViable;
+        }
+        let candidates: Vec<_> = paths.iter().copied().filter(|p| !foreign(p)).collect();
+        if !candidates.is_empty() {
+            filtered.push((ord, candidates));
         }
     }
-    // If after clipping we have 0, not viable
-    if filtered_candidates.is_empty() {
+    if filtered.is_empty() {
         return HypothesisOutcome::NotViable;
     }
-    // P1-6: standalone inside clipped interval is strong counter-evidence for multivolume hypothesis
-    if filtered_candidates.len() > 1 {
-        for paths in filtered_candidates.values() {
-            for p in paths {
-                if matches!(probe_volume_structure(p), VolumeProbeResult::Standalone(_)) {
-                    return HypothesisOutcome::NotViable;
-                }
+    if format == ArchiveFormat::Rar && filtered.len() > 1 && filtered.iter().any(|(_, paths)| {
+        !paths.iter().any(|&p| matches!(&probes[p], VolumeProbeResult::MultiVolume(s) | VolumeProbeResult::PossiblyMultiVolume(s) if s.format == ArchiveFormat::Rar))
+    }) {
+        return HypothesisOutcome::NotViable;
+    }
+
+    let mut final_members = Vec::with_capacity(filtered.len());
+    let mut ambiguous = false;
+    for (ord, candidates) in filtered {
+        match eliminate_candidates(&candidates) {
+            CandidateElimination::Single(path) => {
+                let logical_index = match &probes[path] {
+                    VolumeProbeResult::MultiVolume(s) if s.format == format => {
+                        s.logical_volume_index
+                    }
+                    _ => None,
+                };
+                final_members.push(VolumeMember {
+                    path: path.to_owned(),
+                    filename_ordinal: Some(ord),
+                    logical_index,
+                });
             }
-        }
-    }
-    // Foreign definite MultiVolume inside interval: filter out foreign candidates per slot, keep valid ones
-    let mut to_remove: Vec<u64> = Vec::new();
-    for (ord, paths) in filtered_candidates.iter_mut() {
-        let orig_len = paths.len();
-        paths.retain(|p| !matches!(probe_volume_structure(p), VolumeProbeResult::MultiVolume(s) if s.format != format));
-        if paths.is_empty() {
-            // Entire slot was foreign -> slot becomes empty
-            to_remove.push(*ord);
-        } else if paths.len() < orig_len {
-            // Some foreign alternates removed, keep remaining (will be handled by elimination)
-        }
-    }
-    for ord in to_remove {
-        filtered_candidates.remove(&ord);
-    }
-    if filtered_candidates.is_empty() {
-        return HypothesisOutcome::NotViable;
-    }
-    // If any remaining slot still has no valid candidate after filtering, it was already handled via to_remove
-    // For RAR, each ordinal must have at least one candidate with RAR evidence
-    if format == ArchiveFormat::Rar && filtered_candidates.len() > 1 {
-        for paths in filtered_candidates.values() {
-            let has_valid = paths.iter().any(|p| matches!(probe_volume_structure(p), VolumeProbeResult::MultiVolume(s) | VolumeProbeResult::PossiblyMultiVolume(s) if s.format == ArchiveFormat::Rar));
-            if !has_valid {
-                return HypothesisOutcome::NotViable;
+            CandidateElimination::Ambiguous => ambiguous = true,
+            CandidateElimination::InvalidAll => {
+                return HypothesisOutcome::Incomplete(VolumeProblem {
+                    reason: format!("all candidates for slot {ord} invalid"),
+                    format: Some(format),
+                })
             }
         }
     }
 
-    // Candidate elimination per slot
-    let mut final_members: Vec<VolumeMember> = Vec::new();
-    let mut ambiguous_slots = Vec::new();
-    for (ord, cands) in filtered_candidates {
-        if cands.len() == 1 {
-            let path = cands.into_iter().next().unwrap();
-            let logical = probe_logical_index(&path, &format);
-            final_members.push(VolumeMember {
-                path,
-                filename_ordinal: Some(ord),
-                logical_index: logical,
-            });
-        } else {
-            // Multiple candidates for slot - apply elimination steps
-            match eliminate_candidates(&cands, &format, ord) {
-                CandidateElimination::Single(path) => {
-                    let logical = probe_logical_index(&path, &format);
-                    final_members.push(VolumeMember {
-                        path,
-                        filename_ordinal: Some(ord),
-                        logical_index: logical,
-                    });
+    let mut agg_expected_count = None;
+    let mut agg_expected_logical = None;
+    let evidence = final_members
+        .iter()
+        .map(|m| &probes[m.path.as_path()])
+        .chain(std::iter::once(seed_probe));
+    for probe in evidence {
+        if let VolumeProbeResult::MultiVolume(s) = probe {
+            if s.format == format {
+                if let Some(count) = s.expected_volume_count {
+                    ambiguous |= agg_expected_count
+                        .replace(count)
+                        .is_some_and(|old| old != count);
                 }
-                CandidateElimination::Duplicates(paths) => {
-                    let path = paths.into_iter().next().unwrap();
-                    let logical = probe_logical_index(&path, &format);
-                    final_members.push(VolumeMember {
-                        path,
-                        filename_ordinal: Some(ord),
-                        logical_index: logical,
-                    });
-                }
-                CandidateElimination::Ambiguous => {
-                    ambiguous_slots.push(ord);
-                }
-                CandidateElimination::InvalidAll => {
-                    // All candidates invalid? Should be incomplete
-                    return HypothesisOutcome::Incomplete(VolumeProblem {
-                        reason: format!("all candidates for slot {} invalid", ord),
-                        format: Some(format.clone()),
-                    });
+                if let Some(size) = s.expected_logical_size {
+                    ambiguous |= agg_expected_logical
+                        .replace(size)
+                        .is_some_and(|old| old != size);
                 }
             }
         }
     }
-    if !ambiguous_slots.is_empty() {
-        // Multiple distinct candidates remain plausible -> GroupingAmbiguous for this hypothesis
-        // Build hypothesis view for ambiguity reporting
-        let hypo = VolumeSetHypothesis {
-            trial_set: None,
-            format: format.clone(),
-            members: final_members.clone(),
-            warnings: warnings.clone(),
-        };
-        return HypothesisOutcome::Ambiguous(hypo);
-    }
-
-    // Aggregate strong structural evidence isolated by hypothesis format (seed may be any member).
-    let mut agg_expected_count: Option<u32> = None;
-    let mut agg_expected_logical: Option<u64> = None;
-    let mut evidence_conflict = false;
-    for m in &final_members {
-        if let VolumeProbeResult::MultiVolume(s) = probe_volume_structure(&m.path) {
-            if s.format != format {
-                continue;
-            }
-            if let Some(c) = s.expected_volume_count {
-                match agg_expected_count {
-                    None => agg_expected_count = Some(c),
-                    Some(prev) if prev == c => {}
-                    Some(_) => evidence_conflict = true,
-                }
-            }
-            if let Some(sz) = s.expected_logical_size {
-                match agg_expected_logical {
-                    None => agg_expected_logical = Some(sz),
-                    Some(prev) if prev == sz => {}
-                    Some(_) => evidence_conflict = true,
-                }
-            }
-        }
-    }
-    if let VolumeProbeResult::MultiVolume(s) = seed_probe {
-        if s.format == format {
-            if let Some(c) = s.expected_volume_count {
-                match agg_expected_count {
-                    None => agg_expected_count = Some(c),
-                    Some(prev) if prev == c => {}
-                    Some(_) => evidence_conflict = true,
-                }
-            }
-            if let Some(sz) = s.expected_logical_size {
-                match agg_expected_logical {
-                    None => agg_expected_logical = Some(sz),
-                    Some(prev) if prev == sz => {}
-                    Some(_) => evidence_conflict = true,
-                }
-            }
-        }
-    }
-    if evidence_conflict {
+    if ambiguous {
         return HypothesisOutcome::Ambiguous(VolumeSetHypothesis {
             trial_set: None,
-            format: format.clone(),
-            members: final_members.clone(),
-            warnings: warnings.clone(),
+            format,
+            members: final_members,
+            warnings,
         });
     }
     if let Some(exp) = agg_expected_count {
         if (final_members.len() as u32) < exp {
             return HypothesisOutcome::Incomplete(VolumeProblem {
                 reason: format!("expected {} volumes, found {}", exp, final_members.len()),
-                format: Some(format.clone()),
+                format: Some(format),
             });
         }
         if (final_members.len() as u32) > exp {
             // More members than expected -> possible overfull, treat as ambiguous if not exact
             return HypothesisOutcome::Ambiguous(VolumeSetHypothesis {
                 trial_set: None,
-                format: format.clone(),
-                members: final_members.clone(),
-                warnings: warnings.clone(),
+                format,
+                members: final_members,
+                warnings,
             });
         }
     }
-    // For ZIP: if any member probe indicates is_last_volume == Some(false) but we have no later members, that's incomplete.
-    // Check if any member is not last but we have no member beyond max ordinal that is last.
-    // Simplify: If any probe says is_last false and we don't have expected count, treat as incomplete only if we have strong evidence that count is known via EOCD? That's already handled.
-
-    // For RAR: if multivolume but no last volume closure? Hard.
-
-    // For 7z: if expected_logical_size exceeds sum of file sizes? Could check.
-    let expected_logical = agg_expected_logical;
-    if let Some(exp_size) = expected_logical {
+    if let Some(exp_size) = agg_expected_logical {
         if format == ArchiveFormat::SevenZip {
             // For 7z, expected is 32 + NextHeaderOffset + NextHeaderSize = logical archive size.
             // Sum of physical volume file sizes should equal expected when set is complete.
             // Use cumulative size to detect missing or to find strong end anchor.
-            final_members.sort_by_key(|m| m.filename_ordinal.unwrap_or(0));
             let mut cumulative: u64 = 0;
-            let mut end_anchor: Option<u64> = None;
-            let mut reached_exact = false;
-            for m in &final_members {
+            let mut keep = final_members.len();
+            for (i, m) in final_members.iter().enumerate() {
                 let sz = std::fs::metadata(&m.path).map(|md| md.len()).unwrap_or(0);
                 cumulative = cumulative.saturating_add(sz);
                 if cumulative == exp_size {
-                    end_anchor = m.filename_ordinal;
-                    reached_exact = true;
+                    keep = i + 1;
                     break;
                 } else if cumulative > exp_size {
                     return HypothesisOutcome::Ambiguous(VolumeSetHypothesis {
                         trial_set: None,
-                        format: format.clone(),
-                        members: final_members.clone(),
-                        warnings: warnings.clone(),
+                        format,
+                        members: final_members,
+                        warnings,
                     });
                 }
             }
-            if !reached_exact && cumulative < exp_size {
+            if cumulative < exp_size {
                 return HypothesisOutcome::Incomplete(VolumeProblem {
                     reason: format!(
                         "7z logical size {} > cumulative {} (missing volumes)",
                         exp_size, cumulative
                     ),
-                    format: Some(format.clone()),
+                    format: Some(format),
                 });
             }
-            if let Some(end_ord) = end_anchor {
-                // Strong end anchor: clip any members beyond end_ord
-                let orig_len = final_members.len();
-                final_members.retain(|m| m.filename_ordinal.unwrap_or(0) <= end_ord);
-                if final_members.len() < orig_len {
-                    warnings.push(VolumeWarning::SuffixClipped {
-                        clipped: orig_len - final_members.len(),
-                    });
-                }
+            if keep < final_members.len() {
+                warnings.push(VolumeWarning::SuffixClipped {
+                    clipped: final_members.len() - keep,
+                });
+                final_members.truncate(keep);
             }
         } else {
-            // For other formats, expected_logical_size not defined; ignore.
             let total_size: u64 = final_members
                 .iter()
                 .filter_map(|m| std::fs::metadata(&m.path).ok().map(|md| md.len()))
@@ -1103,7 +931,7 @@ fn resolve_hypothesis_inner(
                         "expected logical size {} > cumulative {}",
                         exp_size, total_size
                     ),
-                    format: Some(format.clone()),
+                    format: Some(format),
                 });
             }
         }
@@ -1116,7 +944,7 @@ fn resolve_hypothesis_inner(
             VolumeProbeResult::MultiVolume(s) if s.is_last_volume == Some(false) => {
                 return HypothesisOutcome::Incomplete(VolumeProblem {
                     reason: "single volume is not last, additional volumes required".into(),
-                    format: Some(format.clone()),
+                    format: Some(format),
                 });
             }
             _ => {}
@@ -1133,73 +961,39 @@ fn resolve_hypothesis_inner(
             if !seen.insert(m.logical_index.unwrap()) {
                 return HypothesisOutcome::Ambiguous(VolumeSetHypothesis {
                     trial_set: None,
-                    format: format.clone(),
-                    members: final_members.clone(),
-                    warnings: warnings.clone(),
+                    format,
+                    members: final_members,
+                    warnings,
                 });
             }
         }
-        // Check 0-based continuity and min==0
-        let mut logical_sorted: Vec<u32> = final_members
-            .iter()
-            .map(|m| m.logical_index.unwrap())
-            .collect();
-        logical_sorted.sort_unstable();
-        if logical_sorted[0] != 0 {
+        final_members.sort_unstable_by_key(|m| m.logical_index);
+        let first = final_members[0].logical_index.unwrap();
+        if first != 0 {
             return HypothesisOutcome::Incomplete(VolumeProblem {
-                reason: format!(
-                    "logical volume gap: missing volume 0 (found min {})",
-                    logical_sorted[0]
-                ),
-                format: Some(format.clone()),
+                reason: format!("logical volume gap: missing volume 0 (found min {first})"),
+                format: Some(format),
             });
         }
-        for w in logical_sorted.windows(2) {
-            if w[1] != w[0] + 1 {
+        for pair in final_members.windows(2) {
+            let [a, b] = [
+                pair[0].logical_index.unwrap(),
+                pair[1].logical_index.unwrap(),
+            ];
+            if b != a + 1 {
                 return HypothesisOutcome::Incomplete(VolumeProblem {
-                    reason: format!(
-                        "logical volume gap: missing {} between {} and {}",
-                        w[0] + 1,
-                        w[0],
-                        w[1]
-                    ),
-                    format: Some(format.clone()),
+                    reason: format!("logical volume gap: missing {} between {a} and {b}", a + 1),
+                    format: Some(format),
                 });
             }
         }
-        final_members.sort_by_key(|m| m.logical_index.unwrap());
-    } else {
-        final_members.sort_by_key(|m| m.filename_ordinal.unwrap_or(0));
     }
+    // Without complete logical indices the ordered slots already give filename order.
 
     // Determine ZIP split mechanism via structural evidence; raw requires cross-member logical closure.
     let zip_kind = if format == ArchiveFormat::Zip {
-        let mut has_spanned = false;
-        let mut has_strong_single = false;
-        for m in &final_members {
-            if let VolumeProbeResult::MultiVolume(s) = probe_volume_structure(&m.path) {
-                if s.format == ArchiveFormat::Zip
-                    && s.expected_volume_count.map_or(false, |c| c > 1)
-                {
-                    has_spanned = true;
-                }
-            }
-            if matches!(
-                probe_volume_structure(&m.path),
-                VolumeProbeResult::Standalone(_)
-            ) {
-                has_strong_single = true;
-            }
-        }
-        if has_spanned {
+        if final_members.iter().any(|m| matches!(&probes[m.path.as_path()], VolumeProbeResult::MultiVolume(s) if s.format == ArchiveFormat::Zip && s.expected_volume_count.is_some_and(|c| c > 1))) {
             Some(ZipSplitKind::Spanned)
-        } else if has_strong_single && final_members.len() > 1 {
-            // Single-disk EOCD but multiple physical files -> possible raw split, need cross-member verification
-            if is_zip_raw_logical_closure(&final_members) {
-                Some(ZipSplitKind::Raw)
-            } else {
-                Some(ZipSplitKind::Unknown)
-            }
         } else if is_zip_raw_logical_closure(&final_members) {
             Some(ZipSplitKind::Raw)
         } else {
@@ -1227,9 +1021,9 @@ fn resolve_hypothesis_inner(
     if zip_kind == Some(ZipSplitKind::Unknown) && final_members.len() > 1 {
         return HypothesisOutcome::Ambiguous(VolumeSetHypothesis {
             trial_set: None,
-            format: format.clone(),
-            members: final_members.clone(),
-            warnings: warnings.clone(),
+            format,
+            members: final_members,
+            warnings,
         });
     }
     // Determine entrypoint per format and split kind: ZIP spanned last is entry, ZIP raw first is entry, 7z/RAR first.
@@ -1261,101 +1055,34 @@ fn same_member_set(a: &VolumeSet, b: &VolumeSet) -> bool {
             .eq(b.members.iter().map(|m| &m.path))
 }
 
+// Two distinct strong anchors for the same boundary make the grouping ambiguous.
 fn compute_clip_indices(
-    candidates: &BTreeMap<u64, Vec<PathBuf>>,
+    slots: &Slots<'_>,
+    probes: &Probes<'_>,
     format: &ArchiveFormat,
-) -> Result<(Option<u64>, Option<u64>), HypothesisOutcome> {
-    let mut start: Option<u64> = None;
-    let mut end: Option<u64> = None;
-    for (ord, paths) in candidates {
-        for path in paths {
-            let probe = probe_volume_structure(path);
-            match &probe {
-                VolumeProbeResult::MultiVolume(s) => {
-                    if s.format != *format {
-                        // Foreign definite MultiVolume is not relevant for clipping; will be checked as contradiction after interval is determined
-                        continue;
-                    }
-                    if s.logical_volume_index == Some(0) {
-                        if let Some(prev) = start {
-                            if prev != *ord {
-                                return Err(HypothesisOutcome::Ambiguous(VolumeSetHypothesis {
-                                    trial_set: None,
-                                    format: format.clone(),
-                                    members: Vec::new(),
-                                    warnings: Vec::new(),
-                                }));
-                            }
-                        } else {
-                            start = Some(*ord);
-                        }
-                    }
-                    if s.is_last_volume == Some(true) {
-                        if let Some(prev) = end {
-                            if prev != *ord {
-                                return Err(HypothesisOutcome::Ambiguous(VolumeSetHypothesis {
-                                    trial_set: None,
-                                    format: format.clone(),
-                                    members: Vec::new(),
-                                    warnings: Vec::new(),
-                                }));
-                            }
-                        } else {
-                            end = Some(*ord);
-                        }
-                    }
-                }
-                VolumeProbeResult::PossiblyMultiVolume(s) if s.format != *format => {
-                    // Weak evidence of different format is not strong contradiction, just ignore for clipping
-                }
-                VolumeProbeResult::PossiblyMultiVolume(_) => {
-                    // Weak evidence: do not use as strong start/end anchor
-                }
-                VolumeProbeResult::Standalone(_) => {
-                    if format == &ArchiveFormat::Zip {
-                        if let Some(prev) = end {
-                            if prev != *ord {
-                                return Err(HypothesisOutcome::Ambiguous(VolumeSetHypothesis {
-                                    trial_set: None,
-                                    format: format.clone(),
-                                    members: Vec::new(),
-                                    warnings: Vec::new(),
-                                }));
-                            }
-                        } else {
-                            end = Some(*ord);
-                        }
-                    }
-                }
-                _ => {}
-            }
-            if format == &ArchiveFormat::SevenZip {
-                if let VolumeProbeResult::MultiVolume(_) = probe {
-                    if let Some(prev) = start {
-                        if prev != *ord {
-                            return Err(HypothesisOutcome::Ambiguous(VolumeSetHypothesis {
-                                trial_set: None,
-                                format: format.clone(),
-                                members: Vec::new(),
-                                warnings: Vec::new(),
-                            }));
-                        }
-                    } else {
-                        start = Some(*ord);
-                    }
-                }
+) -> Option<(Option<u64>, Option<u64>)> {
+    let mut start = None;
+    let mut end = None;
+    for (&ord, paths) in slots {
+        for &path in paths {
+            let (first, last) = match &probes[path] {
+                VolumeProbeResult::MultiVolume(s) if s.format == *format => (
+                    s.logical_volume_index == Some(0) || *format == ArchiveFormat::SevenZip,
+                    s.is_last_volume == Some(true),
+                ),
+                VolumeProbeResult::Standalone(_) if *format == ArchiveFormat::Zip => (false, true),
+                _ => continue,
+            };
+            if (first && start.replace(ord).is_some_and(|prev| prev != ord))
+                || (last && end.replace(ord).is_some_and(|prev| prev != ord))
+            {
+                return None;
             }
         }
     }
-    Ok((start, end))
+    Some((start, end))
 }
 
-fn probe_logical_index(path: &Path, expected_format: &ArchiveFormat) -> Option<u32> {
-    match probe_volume_structure(path) {
-        VolumeProbeResult::MultiVolume(s) if s.format == *expected_format => s.logical_volume_index,
-        _ => None,
-    }
-}
 fn is_zip_raw_logical_closure(members: &[VolumeMember]) -> bool {
     let Some(first) = members.first() else {
         return false;
@@ -1504,136 +1231,43 @@ fn split_base_ext(normalized: &str) -> Option<(&str, &str)> {
     Some((&normalized[..pos], &normalized[pos + 1..]))
 }
 
-enum CandidateElimination {
-    Single(PathBuf),
-    Duplicates(Vec<PathBuf>),
+enum CandidateElimination<'a> {
+    Single(&'a Path),
     Ambiguous,
     InvalidAll,
 }
 
-fn eliminate_candidates(
-    paths: &[PathBuf],
-    _format: &ArchiveFormat,
-    _ordinal: u64,
-) -> CandidateElimination {
-    if paths.len() == 1 {
-        return CandidateElimination::Single(paths[0].clone());
+fn eliminate_candidates<'a>(paths: &[&'a Path]) -> CandidateElimination<'a> {
+    use std::io::Read;
+    // A lone raw continuation can legitimately start with an ordinary file header.
+    if let [only] = paths {
+        return CandidateElimination::Single(only);
     }
-    // Steps:
-    // 1. Archive-internal metadata and definite truncation
-    // 2. Deterministic physical-size/logical-extent constraints
-    // 3. Exact file size
-    // 4. Bounded sampled BLAKE3 fingerprint for duplicate copies.
-
-    // 1. Use internal volume number: if format is RAR and probe gives logical index, prefer candidate whose logical index matches expected? But we don't have expected.
-    // For now, try to eliminate candidates that are definitively not valid volume (e.g., probe says NotApplicable but format demands multivolume? Or file is too small?)
-    let mut valid: Vec<PathBuf> = Vec::new();
-    for p in paths {
-        // If probe indicates NotApplicable for a format that should be volume, maybe still valid as continuation chunk (raw) – so not invalid.
-        // We'll consider probe Invalid only if file is ordinary (infer) – but that check already prevents volume candidates? Actually our candidate set only includes files that matched filename pattern, which may include ordinary files mis-grouped; those would be infer-ordinary and should be eliminated.
-        // Check if file is infer ordinary
-        let is_ordinary = std::fs::File::open(p)
-            .and_then(|mut f| {
-                use std::io::Read;
-                let mut buf = vec![0u8; 8192];
-                let n = f.read(&mut buf)?;
-                buf.truncate(n);
-                Ok(crate::detect::detect_non_archive_header(&buf))
-            })
-            .unwrap_or(false);
-        if is_ordinary {
-            // Strong negative evidence: eliminate this candidate
-            continue;
-        }
-        // Also if file size 0, eliminate
-        if let Ok(meta) = std::fs::metadata(p) {
-            if meta.len() == 0 {
-                continue;
-            }
-        }
-        valid.push(p.clone());
-    }
-    if valid.is_empty() {
+    let mut valid = paths.iter().copied().filter_map(|path| {
+        let mut header = [0; 8192];
+        let ordinary = std::fs::File::open(path)
+            .and_then(|mut f| f.read(&mut header))
+            .is_ok_and(|n| crate::detect::detect_non_archive_header(&header[..n]));
+        let size = std::fs::metadata(path).ok().map(|m| m.len());
+        (!ordinary && size != Some(0)).then_some((path, size))
+    });
+    let Some((first, size)) = valid.next() else {
         return CandidateElimination::InvalidAll;
-    }
-    if valid.len() == 1 {
-        return CandidateElimination::Single(valid.into_iter().next().unwrap());
-    }
-
-    // 2. Size constraints: if format provides expected_logical_size, we could check but not now.
-    // 3. Exact file size: not sufficient alone; we still keep multiple.
-
-    // 4. Sampled BLAKE3 for duplicate detection
-    // Group by fingerprint + size
-    let mut size_map: HashMap<PathBuf, u64> = HashMap::new();
-    for p in &valid {
-        let size = std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
-        size_map.insert(p.clone(), size);
-    }
-    // Group by size first: different sizes => not duplicates
-    let mut size_groups: HashMap<u64, Vec<PathBuf>> = HashMap::new();
-    for p in valid {
-        let sz = *size_map.get(&p).unwrap();
-        size_groups.entry(sz).or_default().push(p);
-    }
-    // For each size group with >1, compute fingerprint
-    let mut remaining_candidates: Vec<PathBuf> = Vec::new();
-    let mut duplicate_folded = Vec::new();
-    for group in size_groups.into_values() {
-        if group.len() == 1 {
-            remaining_candidates.push(group.into_iter().next().unwrap());
-        } else {
-            // Multiple same size -> compute fingerprints
-            let mut fp_groups: HashMap<blake3::Hash, Vec<PathBuf>> = HashMap::new();
-            for p in group {
-                match fingerprint::sampled_fingerprint(&p) {
-                    Ok(h) => {
-                        fp_groups.entry(h).or_default().push(p);
-                    }
-                    Err(_) => {
-                        remaining_candidates.push(p);
-                    }
-                }
-            }
-            // Each fingerprint group is duplicates
-            for (hash, dup_paths) in fp_groups {
-                if dup_paths.len() == 1 {
-                    remaining_candidates.push(dup_paths.into_iter().next().unwrap());
-                } else {
-                    // Fol as duplicate copies
-                    duplicate_folded.push((hash, dup_paths));
-                }
-            }
+    };
+    // There is only one usable outcome: every surviving copy agrees. Compare
+    // against the first lazily; distinct sizes never need a fingerprint.
+    let mut fingerprint = None;
+    for (path, other) in valid {
+        if size != other || size.is_none() {
+            return CandidateElimination::Ambiguous;
         }
-    }
-    // If we have folded duplicates and no remaining distinct candidates, pick one duplicate group as single (folded)
-    if remaining_candidates.is_empty() && !duplicate_folded.is_empty() {
-        // If multiple duplicate groups (different fingerprints) -> ambiguous
-        if duplicate_folded.len() == 1 {
-            let (_, paths) = duplicate_folded.into_iter().next().unwrap();
-            return CandidateElimination::Duplicates(paths);
-        } else {
+        let expected =
+            fingerprint.get_or_insert_with(|| fingerprint::sampled_fingerprint(first).ok());
+        if expected.is_none() || fingerprint::sampled_fingerprint(path).ok() != *expected {
             return CandidateElimination::Ambiguous;
         }
     }
-    if remaining_candidates.len() == 1 && duplicate_folded.is_empty() {
-        return CandidateElimination::Single(remaining_candidates.into_iter().next().unwrap());
-    }
-    if remaining_candidates.len() == 0 && duplicate_folded.len() > 1 {
-        return CandidateElimination::Ambiguous;
-    }
-    if remaining_candidates.len() > 1
-        || (!remaining_candidates.is_empty() && !duplicate_folded.is_empty())
-    {
-        // Multiple materially different candidates remain plausible -> GroupingAmbiguous
-        return CandidateElimination::Ambiguous;
-    }
-    // Single folded duplicate
-    if remaining_candidates.is_empty() && duplicate_folded.len() == 1 {
-        let (_, paths) = duplicate_folded.into_iter().next().unwrap();
-        return CandidateElimination::Duplicates(paths);
-    }
-    CandidateElimination::Ambiguous
+    CandidateElimination::Single(first)
 }
 
 #[cfg(test)]
@@ -1787,23 +1421,34 @@ mod tests {
     }
 
     #[test]
-    fn standard_rar_part_naming_resolves() {
-        let dir = TempDir::new().unwrap();
-        let p1 = dir.path().join("archive.part01.rar");
-        let p2 = dir.path().join("archive.part02.rar");
-        let p3 = dir.path().join("archive.part03.rar");
-        for p in &[&p1, &p2, &p3] {
-            create_fake_rar(p);
-        }
-        let mut resolver = VolumeResolver::new();
-        let cand = make_candidate(p1.clone());
-        match resolver.resolve(&cand) {
-            VolumeResolution::Resolved(set)
-            | VolumeResolution::ResolvedWithWarnings { set, .. } => {
-                assert_eq!(set.members.len(), 3);
-                assert_eq!(set.format, ArchiveFormat::Rar);
+    fn rar_numbering_resolves_the_same_order_from_every_seed() {
+        for names in [
+            [
+                "archive.part01.rar",
+                "archive.part02.rar",
+                "archive.part03.rar",
+            ],
+            ["file０1.dat", "file０2.dat", "file０3.dat"],
+            ["archive①.rar", "archive②.rar", "archive③.rar"],
+            ["第一卷.rar", "第二卷.rar", "第三卷.rar"],
+        ] {
+            let dir = TempDir::new().unwrap();
+            let paths = names.map(|name| dir.path().join(name));
+            for path in &paths {
+                create_fake_rar(path);
             }
-            other => panic!("expected resolved, got {:?}", other),
+            for seed in &paths {
+                let resolution = VolumeResolver::new().resolve(&make_candidate(seed.clone()));
+                let set = resolution
+                    .resolved_set()
+                    .unwrap_or_else(|| panic!("{seed:?}: {resolution:?}"));
+                assert_eq!(set.format, ArchiveFormat::Rar);
+                assert_eq!(set.entrypoint, paths[0]);
+                assert!(
+                    set.members.iter().map(|m| &m.path).eq(&paths),
+                    "{seed:?}: {set:?}"
+                );
+            }
         }
     }
     #[test]
@@ -1839,62 +1484,6 @@ mod tests {
         }
     }
     #[test]
-    fn unicode_fullwidth_and_circled_resolve() {
-        let dir = TempDir::new().unwrap();
-        // Full-width digits: ０１ etc. NFKC converts to ASCII
-        let p1 = dir.path().join("file\u{FF10}1.dat"); // file０1? Actually fullwidth 01
-        let p2 = dir.path().join("file\u{FF10}2.dat");
-        let p3 = dir.path().join("file\u{FF10}3.dat");
-        for p in &[&p1, &p2, &p3] {
-            create_fake_rar(p);
-        }
-        let mut resolver = VolumeResolver::new();
-        let cand = make_candidate(p2.clone());
-        match resolver.resolve(&cand) {
-            VolumeResolution::Resolved(set)
-            | VolumeResolution::ResolvedWithWarnings { set, .. } => {
-                assert_eq!(set.members.len(), 3)
-            }
-            other => panic!("fullwidth should resolve, got {:?}", other),
-        }
-        // Circled digits via direct file names with circled
-        let dir2 = TempDir::new().unwrap();
-        let c1 = dir2.path().join("archive\u{2460}.rar");
-        let c2 = dir2.path().join("archive\u{2461}.rar");
-        let c3 = dir2.path().join("archive\u{2462}.rar");
-        for p in &[&c1, &c2, &c3] {
-            create_fake_rar(p);
-        }
-        let mut resolver2 = VolumeResolver::new();
-        let cand2 = make_candidate(c2.clone());
-        match resolver2.resolve(&cand2) {
-            VolumeResolution::Resolved(set)
-            | VolumeResolution::ResolvedWithWarnings { set, .. } => {
-                assert_eq!(set.members.len(), 3)
-            }
-            other => panic!("circled should resolve, got {:?}", other),
-        }
-    }
-    #[test]
-    fn chinese_numeral_resolves() {
-        let dir = TempDir::new().unwrap();
-        let p1 = dir.path().join("\u{7b2c}\u{4e00}\u{5377}.rar"); // 第一卷
-        let p2 = dir.path().join("\u{7b2c}\u{4e8c}\u{5377}.rar");
-        let p3 = dir.path().join("\u{7b2c}\u{4e09}\u{5377}.rar");
-        for p in &[&p1, &p2, &p3] {
-            create_fake_rar(p);
-        }
-        let mut resolver = VolumeResolver::new();
-        let cand = make_candidate(p2.clone());
-        match resolver.resolve(&cand) {
-            VolumeResolution::Resolved(set)
-            | VolumeResolution::ResolvedWithWarnings { set, .. } => {
-                assert_eq!(set.members.len(), 3)
-            }
-            other => panic!("chinese should resolve, got {:?}", other),
-        }
-    }
-    #[test]
     fn gap_is_warning_not_incomplete() {
         let dir = TempDir::new().unwrap();
         let p1 = dir.path().join("file01.rar");
@@ -1920,87 +1509,35 @@ mod tests {
         }
     }
     #[test]
-    fn alternate_copy_03_1_resolves_with_valid() {
-        let dir = TempDir::new().unwrap();
-        let p1 = dir.path().join("file01.rar");
-        let p2 = dir.path().join("file02.rar");
-        let p3 = dir.path().join("file03.rar");
-        let p3_1 = dir.path().join("file03_1.rar");
-        let p4 = dir.path().join("file04.rar");
-        for p in &[&p1, &p2, &p3, &p4] {
-            create_fake_rar(p);
-        }
-        // 03_1 is duplicate copy of 03
-        fs::copy(&p3, &p3_1).unwrap();
-        let mut resolver = VolumeResolver::new();
-        let cand = make_candidate(p1.clone());
-        match resolver.resolve(&cand) {
-            VolumeResolution::Resolved(set)
-            | VolumeResolution::ResolvedWithWarnings { set, .. } => {
-                assert_eq!(set.members.len(), 4);
-                // Should have only one member for ordinal 3
-                let ord3 = set
-                    .members
-                    .iter()
-                    .filter(|m| m.filename_ordinal == Some(3))
-                    .count();
-                assert_eq!(ord3, 1);
+    fn alternate_copies_must_agree_after_invalid_files_are_discarded() {
+        for extension in ["rar", "dat"] {
+            let dir = TempDir::new().unwrap();
+            let paths = [1, 2, 3, 4].map(|i| dir.path().join(format!("file{i:02}.{extension}")));
+            for path in &paths {
+                create_fake_rar(path);
             }
-            other => panic!("alternate duplicate should resolve, got {:?}", other),
-        }
-    }
-    #[test]
-    fn duplicate_alternate_folds_via_fingerprint() {
-        let dir = TempDir::new().unwrap();
-        let p1 = dir.path().join("a01.dat");
-        let p2 = dir.path().join("a02.dat");
-        let p3 = dir.path().join("a03.dat");
-        let p3_dup = dir.path().join("a03_1.dat");
-        for p in &[&p1, &p2, &p3] {
-            create_fake_rar(p);
-        }
-        // Create duplicate with same content
-        let content = fs::read(&p3).unwrap();
-        fs::write(&p3_dup, content).unwrap();
-        let mut resolver = VolumeResolver::new();
-        let cand = make_candidate(p1.clone());
-        match resolver.resolve(&cand) {
-            VolumeResolution::Resolved(set)
-            | VolumeResolution::ResolvedWithWarnings { set, .. } => {
-                assert_eq!(set.members.len(), 3)
+            let copy = dir.path().join(format!("file03_1.{extension}"));
+            let other = dir.path().join(format!("file03_2.{extension}"));
+            fs::copy(&paths[2], &copy).unwrap();
+            let resolve = || VolumeResolver::new().resolve(&make_candidate(paths[0].clone()));
+            let mut bytes = fs::read(&copy).unwrap();
+            for invalid in [b"".as_slice(), b"\xFF\xD8\xFF\xE0abcdefghij"] {
+                fs::write(&other, invalid).unwrap();
+                let resolution = resolve();
+                let set = resolution
+                    .resolved_set()
+                    .unwrap_or_else(|| panic!("{resolution:?}"));
+                assert!(set.members.iter().map(|m| &m.path).eq(&paths), "{set:?}");
             }
-            other => panic!("duplicate should fold, got {:?}", other),
-        }
-    }
-    #[test]
-    fn truncated_alternate_eliminated() {
-        let dir = TempDir::new().unwrap();
-        let p1 = dir.path().join("b01.rar");
-        let p2 = dir.path().join("b02.rar");
-        let p3 = dir.path().join("b03.rar");
-        let p3_alt = dir.path().join("b03_1.rar");
-        for p in &[&p1, &p2, &p3] {
-            create_fake_rar(p);
-        }
-        // truncated copy: make it look like ordinary JPEG so infer eliminates it as non-archive
-        {
-            let mut f = fs::File::create(&p3_alt).unwrap();
-            f.write_all(b"\xFF\xD8\xFF\xE0").unwrap();
-            f.write_all(&vec![0u8; 10]).unwrap();
-        }
-        let mut resolver = VolumeResolver::new();
-        let cand = make_candidate(p1.clone());
-        // Should still resolve picking the valid 03 (size differs but fingerprint differs, but elimination should pick valid via size? Our elimination currently checks size + fingerprint; differing sizes will be different size groups, leading to ambiguous? But we also check ordinary etc.
-        // With different sizes, elimination will have two candidates with different sizes -> remaining_candidates len 2 -> ambiguous
-        // However spec says truncated alternate can be resolved when one is statically invalid. Our current logic may return ambiguous, but spec says it can be resolved when one is invalid.
-        // Our truncated file is small but still has RAR magic (we wrote short without magic), so it would be considered invalid via ordinary check? It has no RAR magic, so probe NotApplicable but is it considered invalid? For RAR, raw without magic might still be considered candidate, but size differs.
-        // To make test pass, we make truncated file have no RAR magic, so it will be eliminated as non-volume? That would leave single candidate.
-        match resolver.resolve(&cand) {
-            VolumeResolution::Resolved(set)
-            | VolumeResolution::ResolvedWithWarnings { set, .. } => {
-                assert_eq!(set.members.len(), 3)
+            // A group of identical copies must not outvote a distinct survivor.
+            *bytes.last_mut().unwrap() = 1;
+            for n in [bytes.len(), bytes.len() - 1] {
+                fs::write(&other, &bytes[..n]).unwrap();
+                assert!(matches!(
+                    resolve(),
+                    VolumeResolution::GroupingAmbiguous { .. }
+                ));
             }
-            other => panic!("truncated should be eliminated, got {:?}", other),
         }
     }
     #[test]
@@ -2030,36 +1567,6 @@ mod tests {
             }
             other => panic!("two-member should resolve, got {:?}", other),
         }
-    }
-    #[test]
-    fn middle_member_selection_resolves_same_set() {
-        let dir = TempDir::new().unwrap();
-        let p1 = dir.path().join("archive.part01.rar");
-        let p2 = dir.path().join("archive.part02.rar");
-        let p3 = dir.path().join("archive.part03.rar");
-        for p in &[&p1, &p2, &p3] {
-            create_fake_rar(p);
-        }
-        let mut resolver = VolumeResolver::new();
-        let cand_mid = make_candidate(p2.clone());
-        let set_mid = match resolver.resolve(&cand_mid) {
-            VolumeResolution::Resolved(s)
-            | VolumeResolution::ResolvedWithWarnings { set: s, .. } => s,
-            other => panic!("mid should resolve, got {:?}", other),
-        };
-        let mut resolver2 = VolumeResolver::new();
-        let cand_first = make_candidate(p1.clone());
-        let set_first = match resolver2.resolve(&cand_first) {
-            VolumeResolution::Resolved(s)
-            | VolumeResolution::ResolvedWithWarnings { set: s, .. } => s,
-            other => panic!("first should resolve, got {:?}", other),
-        };
-        assert_eq!(set_mid.members.len(), set_first.members.len());
-        let mid_paths: std::collections::HashSet<_> =
-            set_mid.members.iter().map(|m| &m.path).collect();
-        let first_paths: std::collections::HashSet<_> =
-            set_first.members.iter().map(|m| &m.path).collect();
-        assert_eq!(mid_paths, first_paths);
     }
     #[test]
     fn standard_seven_zip_split_resolves_from_every_member() {
