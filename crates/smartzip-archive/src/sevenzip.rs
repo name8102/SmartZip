@@ -1129,14 +1129,8 @@ fn check_report(
 }
 #[async_trait]
 impl ArchiveAdapter for SevenZipBackend {
-    fn native_reader(&self) -> Option<&Self> {
-        Some(self)
-    }
     fn id(&self) -> &str {
         &self.id
-    }
-    fn diagnostic_family(&self) -> Option<&'static str> {
-        Some("7z")
     }
     fn runtime_diagnostics(&self) -> serde_json::Value {
         serde_json::json!({"library":self.library,"runtime":self.info.as_ref().ok(),"error":self.info.as_ref().err()})
@@ -1411,8 +1405,8 @@ impl ArchiveAdapter for SevenZipBackend {
         })
     }
     fn capabilities(&self) -> AdapterCapabilities {
-        let mut caps = crate::router::seven_zip_capabilities();
-        caps.read_containers = self
+        use smartzip_core::ArchiveOperation::*;
+        let read_containers = self
             .info
             .as_ref()
             .map(|info| {
@@ -1434,6 +1428,11 @@ impl ArchiveAdapter for SevenZipBackend {
                     })
             })
             .unwrap_or_default();
-        caps
+        AdapterCapabilities {
+            operations: vec![Probe, List, Test, Extract],
+            read_containers,
+            supports_passwords: true,
+            supports_charset_override: true,
+        }
     }
 }

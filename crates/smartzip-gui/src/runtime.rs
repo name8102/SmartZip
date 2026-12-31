@@ -715,9 +715,8 @@ async fn run_job_inner(
     let recorder = services
         .has_stores()
         .then_some(&stores as &dyn TaskHistoryRecorder);
-    let backend = smartzip_archive::BackendRouter::from_config(&c.backends)?;
+    let backend = smartzip_archive::BackendRouter::native()?.with_rar_diagnostics();
     let mut warnings = policy.resolved().diagnostics.clone();
-    warnings.extend(backend.warnings().iter().cloned());
     let engine = SmartZipEngine::default()
         .with_cancellation_token(cancellation.clone())
         .with_task_manager(roots.clone())

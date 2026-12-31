@@ -15,7 +15,7 @@ smartzip test archive.7z.001 --json
 
 `list --json` 给出当前归档的成员索引和物理卷信息。`--member INDEX` 可重复；用于单个逻辑归档，选择目录会包括严格后代，不包括同名普通文件。默认继续展开选中的子包，限于本层时用 `--no-recursive`。选区提取不回收外部原件。跨命令选取时传入 `--catalog-id` 绑定目录版本，多个载荷时还应传入同一 `--payload`。`--manifest` 与 `--json` 或 `--events` 一起使用，返回成员结果（含被过滤项，按 `present` 核对在盘状态、按 `deliver` 识别成品）；普通任务历史不保存全量 manifest。
 
-`--db PATH`、`--config PATH`、`--backend ID` 可以指定运行环境。`--stateless` 不打开数据库。`--explain` 解释配置；`x --dry-run` [预览实际成员路径和冲突](extraction-planning.md)，不创建输出。旧版 v9 库首次可写打开时升级；可用 `history clear` 删除已完成任务记录，或用 `history clear --archives` 单独删除长期归档记忆，二者都不清空密码库。
+`--db PATH`、`--config PATH` 可以指定运行环境。`--stateless` 不打开数据库。`--explain` 解释配置；`x --dry-run` [预览实际成员路径和冲突](extraction-planning.md)，不创建输出。旧版 v9 库首次可写打开时升级；可用 `history clear` 删除已完成任务记录，或用 `history clear --archives` 单独删除长期归档记忆，二者都不清空密码库。
 
 ## 数据库备份与同机迁移
 

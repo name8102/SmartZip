@@ -13,11 +13,7 @@ struct Cli {
 impl Cli {
     fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
-        std::fs::write(
-            root.path().join("config.toml"),
-            "[backends]\nauto_discover = false\n",
-        )
-        .unwrap();
+        std::fs::write(root.path().join("config.toml"), "").unwrap();
         Self { root }
     }
 

@@ -59,12 +59,8 @@ async fn legacy_zip_names_and_contents_match_for_plain_and_encrypted_entries() {
             .await
             .unwrap();
         assert_eq!(listing.entries[0].path, Path::new("测试文件.txt"));
-        let router = smartzip_archive::BackendRouter::from_adapters(vec![
-            smartzip_archive::AdapterRegistration::from_adapter(backend.clone(), 10),
-        ]);
-        let preview = router
-            .read_member(
-                backend.id(),
+        let preview = backend
+            .read_member_with_context(
                 smartzip_archive::MemberReadRequest {
                     archive: archive.clone(),
                     entry: listing.entries[0]

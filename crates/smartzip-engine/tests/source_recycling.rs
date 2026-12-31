@@ -1,5 +1,5 @@
 //! Real backend acceptance. The injected recycler removes only generated test files.
-use smartzip_archive::{AdapterRegistration, BackendRouter, SevenZipBackend, SevenZipLocator};
+use smartzip_archive::BackendRouter;
 use smartzip_core::EncodingMode;
 use smartzip_db::{password::PasswordRepository, SmartZipDb};
 use smartzip_engine::{ExtractWorkflowRequest, SmartZipEngine};
@@ -18,7 +18,6 @@ async fn successful_source_recycling_handles_single_first_middle_and_all_volumes
                 .flat_map(|n| n.wrapping_mul(2654435761).to_le_bytes())
                 .collect();
             std::fs::write(temp.path().join("payload.bin"), &payload).unwrap();
-            let adapter = SevenZipBackend::locate(&SevenZipLocator::default()).unwrap();
             let mut command =
                 std::process::Command::new(if format == "split-zip" { "zip" } else { "7z" });
             command.current_dir(temp.path());
@@ -67,8 +66,7 @@ async fn successful_source_recycling_handles_single_first_middle_and_all_volumes
                 }));
             let db = SmartZipDb::in_memory().unwrap();
             let passwords = PasswordService::new(PasswordRepository::new(db.connection()));
-            let backend =
-                BackendRouter::from_adapters(vec![AdapterRegistration::from_adapter(adapter, 10)]);
+            let backend = BackendRouter::native().unwrap();
             let mut request = request(inputs, temp.path().join("out"));
             if format == "split-zip" {
                 request.encoding_mode = EncodingMode::Auto;
@@ -175,9 +173,7 @@ async fn discarded_volume_hypothesis_is_not_recycled() {
     std::fs::write(&good, tail).unwrap();
     let db = SmartZipDb::in_memory().unwrap();
     let passwords = PasswordService::new(PasswordRepository::new(db.connection()));
-    let adapter = SevenZipBackend::locate(&SevenZipLocator::default()).unwrap();
-    let backend =
-        BackendRouter::from_adapters(vec![AdapterRegistration::from_adapter(adapter, 10)]);
+    let backend = BackendRouter::native().unwrap();
     let engine = SmartZipEngine::default()
         .with_source_recycling(true)
         .with_archive_recycler(Arc::new(std::fs::remove_file));

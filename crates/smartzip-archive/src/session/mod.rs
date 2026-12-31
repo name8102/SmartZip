@@ -526,21 +526,15 @@ impl crate::BackendRouter {
             },
             None => None,
         };
-        for adapter in self.native_readers() {
-            let id = crate::source::catalog_id(&options.input, adapter.library())
-                .map_err(|_| changed())?;
-            if expected.is_some_and(|k| k != id) {
-                continue;
-            }
-            let backend = adapter.isolate(Some((&task, &id)));
-            let context = TaskExecutionContext::detached_for(task);
-            return Ok(OpenCatalog::Native(Arc::new(ArchiveSession::bind(
-                options, backend, context, listing, id,
-            )?)));
+        let id = crate::source::catalog_id(&options.input, self.native.library())
+            .map_err(|_| changed())?;
+        if expected.is_some_and(|k| k != id) {
+            return Err(changed());
         }
-        if expected.is_none() {
-            return Ok(OpenCatalog::Listing(listing));
-        }
-        Err(changed())
+        let backend = self.native.isolate(Some((&task, &id)));
+        let context = TaskExecutionContext::detached_for(task);
+        Ok(OpenCatalog::Native(Arc::new(ArchiveSession::bind(
+            options, backend, context, listing, id,
+        )?)))
     }
 }

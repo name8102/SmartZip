@@ -94,7 +94,7 @@ impl ResolvedConfig {
             {
                 patch.as_table_mut().unwrap().remove("defaults_version");
             }
-            // Resolve file paths before CLI patches. Bare backend names stay PATH lookups.
+            // Resolve file paths before CLI patches.
             for key in ["state.database", "extraction.output.directory"] {
                 if let Some(p) = value_at(&patch, key).and_then(toml::Value::as_str) {
                     if p.is_empty() {
@@ -109,30 +109,6 @@ impl ResolvedConfig {
                         &mut patch,
                         patch_at(key, resolved.to_string_lossy().into_owned().into()),
                     );
-                }
-            }
-            if let Some(items) = patch
-                .get_mut("backends")
-                .and_then(|v| v.get_mut("installations"))
-                .and_then(toml::Value::as_array_mut)
-            {
-                for item in items {
-                    if let Some(backend_path) = item.get_mut("path") {
-                        if let Some(p) = backend_path.as_str() {
-                            if p.is_empty() {
-                                return Err(invalid("backends.installations.path cannot be empty"));
-                            }
-                            if Path::new(p).is_relative() {
-                                *backend_path = path
-                                    .parent()
-                                    .unwrap()
-                                    .join(p)
-                                    .to_string_lossy()
-                                    .into_owned()
-                                    .into();
-                            }
-                        }
-                    }
                 }
             }
             record(
@@ -163,11 +139,7 @@ impl ResolvedConfig {
             if !seen.insert(key) {
                 return Err(invalid(format!("conflicting explicit overrides: {key}")));
             }
-            if key == "schema_version"
-                || key == "defaults_version"
-                || key == "backends"
-                || key.starts_with("backends.")
-            {
+            if key == "schema_version" || key == "defaults_version" {
                 return Err(invalid(format!("not a runtime override: {key}")));
             }
             let patch = patch_at(key, patch.clone());

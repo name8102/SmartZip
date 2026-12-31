@@ -4,7 +4,7 @@ use smartzip_archive::integrity::{
     BackendTestDiagnostics, Coverage, Integrity, PasswordStatus, TestFailure,
 };
 use smartzip_archive::*;
-use smartzip_core::{AdapterCapabilities, EncodingMode, Result, TaskEventKind};
+use smartzip_core::{EncodingMode, Result, TaskEventKind};
 use smartzip_db::{password::PasswordRepository, SmartZipDb};
 use smartzip_engine::{DiagnoseMode, SmartZipEngine, TestWorkflowRequest};
 use smartzip_passwords::{PasswordCandidateRequest, PasswordService};
@@ -27,25 +27,19 @@ struct Adapter {
     family: &'static str,
     behavior: Behavior,
     calls: Arc<Mutex<Vec<PathBuf>>>,
+    diagnostic: Option<Box<Adapter>>,
 }
 #[async_trait]
-impl ArchiveAdapter for Adapter {
-    fn id(&self) -> &str {
-        self.id
-    }
-    fn diagnostic_family(&self) -> Option<&'static str> {
-        Some(self.family)
-    }
-    fn capabilities(&self) -> AdapterCapabilities {
-        AdapterCapabilities {
-            operations: vec![smartzip_core::ArchiveOperation::Test],
-            read_containers: vec![
-                smartzip_core::ArchiveFormat::Zip,
-                smartzip_core::ArchiveFormat::Rar,
-                smartzip_core::ArchiveFormat::SevenZip,
-            ],
-            supports_passwords: true,
-            supports_charset_override: true,
+impl ArchiveExecutor for Adapter {
+    async fn diagnose_test_with_context(
+        &self,
+        request: TestRequest,
+        _: &BackendTestDiagnostics,
+        context: Arc<smartzip_core::TaskExecutionContext>,
+    ) -> Result<Option<TestResult>> {
+        match &self.diagnostic {
+            Some(other) => other.test_with_context(request, context).await.map(Some),
+            None => Ok(None),
         }
     }
     async fn probe_with_context(
@@ -62,9 +56,10 @@ impl ArchiveAdapter for Adapter {
     ) -> Result<ArchiveListing> {
         unreachable!()
     }
-    async fn extract_with_context(
+    async fn extract_with_facts_and_context(
         &self,
         _: ExtractArchiveRequest,
+        _: &smartzip_core::ArchiveFacts,
         _context: std::sync::Arc<smartzip_core::TaskExecutionContext>,
     ) -> Result<ExtractArchiveResult> {
         unreachable!()
@@ -121,19 +116,16 @@ fn adapter(
     id: &'static str,
     family: &'static str,
     behavior: Behavior,
-    priority: i32,
-) -> (AdapterRegistration, Arc<Mutex<Vec<PathBuf>>>) {
+) -> (Adapter, Arc<Mutex<Vec<PathBuf>>>) {
     let calls = Arc::new(Mutex::new(Vec::new()));
     (
-        AdapterRegistration::from_adapter(
-            Adapter {
-                id,
-                family,
-                behavior,
-                calls: calls.clone(),
-            },
-            priority,
-        ),
+        Adapter {
+            id,
+            family,
+            behavior,
+            calls: calls.clone(),
+            diagnostic: None,
+        },
         calls,
     )
 }
@@ -160,8 +152,7 @@ async fn arbitrary_member_deduplicates_one_group_and_history_stores_the_full_rep
     for p in [&first, &second] {
         std::fs::write(p, b"Rar!\x1a\x07\x01\x00").unwrap();
     }
-    let (registration, calls) = adapter("reader", "unrar", Behavior::Good, 10);
-    let backend = BackendRouter::from_adapters(vec![registration]);
+    let (backend, calls) = adapter("reader", "unrar", Behavior::Good);
     let db = SmartZipDb::in_memory().unwrap();
     let service = PasswordService::new(PasswordRepository::new(db.connection()));
     let history = smartzip_engine::history::DbTaskHistoryRecorder::new(db.connection());
@@ -202,9 +193,9 @@ async fn diagnostic_pass_is_separate_and_cannot_erase_primary_corruption() {
     let dir = canonical_tempdir();
     let path = dir.path().join("a.rar");
     std::fs::write(&path, b"unknown archive").unwrap();
-    let (primary, a) = adapter("primary", "unrar", Behavior::Bad, 20);
-    let (secondary, b) = adapter("secondary", "7z", Behavior::Good, 10);
-    let backend = BackendRouter::from_adapters(vec![primary, secondary]);
+    let (mut backend, a) = adapter("primary", "7z", Behavior::Bad);
+    let (secondary, b) = adapter("secondary", "unrar", Behavior::Good);
+    backend.diagnostic = Some(Box::new(secondary));
     let db = SmartZipDb::in_memory().unwrap();
     let service = PasswordService::new(PasswordRepository::new(db.connection()));
     let result = engine()
@@ -229,18 +220,17 @@ async fn diagnostic_pass_is_separate_and_cannot_erase_primary_corruption() {
 }
 
 #[tokio::test]
-async fn off_forced_backend_and_expired_budget_prevent_additional_full_passes() {
+async fn off_and_expired_budget_prevent_additional_full_passes() {
     let dir = canonical_tempdir();
     let path = dir.path().join("a.rar");
     std::fs::write(&path, b"unknown archive").unwrap();
-    for mode in 0..3 {
-        let (primary, a) = adapter("primary", "unrar", Behavior::Bad, 20);
-        let (secondary, b) = adapter("secondary", "7z", Behavior::Good, 10);
-        let mut backend = BackendRouter::from_adapters(vec![primary, secondary]);
+    for mode in 0..2 {
+        let (mut backend, a) = adapter("primary", "7z", Behavior::Bad);
+        let (secondary, b) = adapter("secondary", "unrar", Behavior::Good);
+        backend.diagnostic = Some(Box::new(secondary));
         let mut req = request(vec![path.clone()]);
         match mode {
             0 => req.diagnose = DiagnoseMode::Off,
-            1 => backend = backend.with_forced_adapter("primary"),
             _ => req.diagnostic_timeout = Some(Duration::ZERO),
         }
         let db = SmartZipDb::in_memory().unwrap();
@@ -260,8 +250,7 @@ async fn password_is_saved_only_after_verified_success_and_no_failed_guess_is_pe
     let dir = canonical_tempdir();
     let path = dir.path().join("a.7z");
     std::fs::write(&path, b"unknown archive").unwrap();
-    let (registration, _) = adapter("reader", "7z", Behavior::Password, 10);
-    let backend = BackendRouter::from_adapters(vec![registration]);
+    let (backend, _) = adapter("reader", "7z", Behavior::Password);
     let db = SmartZipDb::in_memory().unwrap();
     let service = PasswordService::new(PasswordRepository::new(db.connection()));
     service.add_password("wrong", "manual", false).unwrap();
@@ -303,8 +292,7 @@ async fn changed_input_invalidates_success_and_password_recording() {
     let dir = canonical_tempdir();
     let path = dir.path().join("a.7z");
     std::fs::write(&path, b"old bytes").unwrap();
-    let (registration, _) = adapter("reader", "7z", Behavior::Change, 10);
-    let backend = BackendRouter::from_adapters(vec![registration]);
+    let (backend, _) = adapter("reader", "7z", Behavior::Change);
     let db = SmartZipDb::in_memory().unwrap();
     let service = PasswordService::new(PasswordRepository::new(db.connection()));
     let mut req = request(vec![path]);
@@ -333,8 +321,7 @@ async fn cancellation_returns_partial_reports_and_records_unstarted_groups() {
     for path in [&first, &second] {
         std::fs::write(path, b"unknown archive").unwrap();
     }
-    let (registration, calls) = adapter("reader", "unrar", Behavior::Slow, 10);
-    let backend = BackendRouter::from_adapters(vec![registration]);
+    let (backend, calls) = adapter("reader", "unrar", Behavior::Slow);
     let db = SmartZipDb::in_memory().unwrap();
     let service = PasswordService::new(PasswordRepository::new(db.connection()));
     let history = smartzip_engine::history::DbTaskHistoryRecorder::new(db.connection());
@@ -363,8 +350,7 @@ async fn history_write_failure_does_not_change_integrity_or_exit_code() {
     let dir = canonical_tempdir();
     let path = dir.path().join("a.rar");
     std::fs::write(&path, b"Rar!\x1a\x07\x01\x00").unwrap();
-    let (registration, _) = adapter("reader", "unrar", Behavior::Good, 10);
-    let backend = BackendRouter::from_adapters(vec![registration]);
+    let (backend, _) = adapter("reader", "unrar", Behavior::Good);
     let db = SmartZipDb::in_memory().unwrap();
     db.connection()
         .execute_batch("PRAGMA query_only = ON")
@@ -397,8 +383,7 @@ async fn exhausted_indeterminate_passwords_preserve_uncertainty_without_penaltie
     let dir = canonical_tempdir();
     let path = dir.path().join("a.7z");
     std::fs::write(&path, b"unknown archive").unwrap();
-    let (registration, calls) = adapter("reader", "7z", Behavior::Indeterminate, 10);
-    let backend = BackendRouter::from_adapters(vec![registration]);
+    let (backend, calls) = adapter("reader", "7z", Behavior::Indeterminate);
     let db = SmartZipDb::in_memory().unwrap();
     let service = PasswordService::new(PasswordRepository::new(db.connection()));
     let wrong_id = service.add_password("wrong", "manual", false).unwrap();

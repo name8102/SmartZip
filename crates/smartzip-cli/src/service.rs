@@ -53,23 +53,6 @@ pub(super) fn groups(request: Request) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn configure(config: &mut smartzip_config::BackendConfig) -> Result<()> {
-    // In particular never hand a password to an external CLI found on PATH.
-    let library = smartzip_archive::SevenZipLocator::default()
-        .locate()
-        .ok_or("SmartZip native library unavailable")?;
-    config.auto_discover = false;
-    config.installations = vec![smartzip_config::BackendInstallation {
-        id: "smartzip-native".into(),
-        family: smartzip_config::AdapterFamily::SevenZipLibrary,
-        enabled: true,
-        priority: 0,
-        path: library,
-        declared_version: None,
-    }];
-    Ok(())
-}
-
 pub(super) fn prepare(
     mut cli: Cli,
     request: Request,
@@ -232,7 +215,6 @@ pub(super) fn prepare(
     cli.preset = None;
     cli.no_config = true;
     cli.explain = false;
-    cli.backend = None;
     cli.verbose_routing = false;
     Ok((cli, resolved))
 }

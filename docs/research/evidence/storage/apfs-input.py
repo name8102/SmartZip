@@ -71,7 +71,7 @@ def main():
 
         def run(case, exe, counts=None):
             argv = [
-                str(exe), "--backend", f"sevenzip:{library}", case[0], "--no-config", "--non-interactive", "--stateless",
+                str(exe), case[0], "--no-config", "--non-interactive", "--stateless",
                 "--json", str(case[1]),
             ]
             env = os.environ | {

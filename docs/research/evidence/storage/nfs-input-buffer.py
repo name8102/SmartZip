@@ -65,7 +65,7 @@ def main():
     parser.add_argument("--trace", action="store_true", help="separate strace run per case and variant")
     args = parser.parse_args()
     library = os.environ["SMARTZIP_7Z_LIBRARY"]
-    base = [args.binary, "--backend", f"sevenzip:{library}", "--no-config", "--stateless",
+    base = [args.binary, "--no-config", "--stateless",
             "--non-interactive", "--no-recursive", "extract"]
     env = os.environ | {"SMARTZIP_ARCHIVE_WORKER": str(args.worker), "LC_ALL": "C"}
     report = {"mount": str(args.mount), "large_mib": args.size_mib, "client_cache": "DONTNEED", "cases": {}}

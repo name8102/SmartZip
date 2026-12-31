@@ -37,11 +37,9 @@ def main():
     checks = []
     with tempfile.TemporaryDirectory(prefix='smartzip-review-fixes-') as tmp:
         root = Path(tmp)
-        config = root / 'config.toml'
-        config.write_text('schema_version = 1\ndefaults_version = 2\n[backends]\nauto_discover = false\n[[backends.installations]]\nid = "seven"\nfamily = "seven-zip-library"\npath = ' + json.dumps(str(library)) + '\n')
         db = root / 'state.db'
-        env = dict(os.environ, XDG_DATA_HOME=str(root/'data'), XDG_CONFIG_HOME=str(root/'config'))
-        base = [str(binary), '--config', str(config), '--db', str(db)]
+        env = dict(os.environ, SMARTZIP_7Z_LIBRARY=str(library), XDG_DATA_HOME=str(root/'data'), XDG_CONFIG_HOME=str(root/'config'))
+        base = [str(binary), '--no-config', '--db', str(db)]
 
         def run(arguments, settings=(), expected=0, *, password=None):
             command = base + [x for setting in settings for x in ['--set', setting]] + list(map(str, arguments))

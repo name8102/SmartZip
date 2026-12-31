@@ -203,36 +203,7 @@ pub(super) fn apply_cli_overrides(
     {
         return Err("explicit password conflicts with passwords.mode=off".into());
     }
-    if let Some(adapter) = &cli.backend {
-        if resolved
-            .values
-            .backends
-            .installations
-            .iter()
-            .any(|b| &b.id == adapter && !b.enabled)
-        {
-            return Err(format!("forced backend {adapter} is disabled").into());
-        }
-    }
     Ok(())
-}
-
-pub(super) fn build_backend(
-    config: &smartzip_config::BackendConfig,
-    forced_adapter: Option<&str>,
-    verbose_routing: bool,
-) -> Result<BackendRouter, Box<dyn std::error::Error>> {
-    let mut backend = BackendRouter::from_config(config)?;
-    if let Some(adapter) = forced_adapter {
-        backend = backend.with_forced_adapter(adapter);
-    }
-    if verbose_routing {
-        for warning in backend.warnings() {
-            eprintln!("routing warning: {warning}");
-        }
-        eprintln!("routing adapters: {}", backend.adapter_ids().join(", "));
-    }
-    Ok(backend)
 }
 
 pub(super) fn open_task_db(

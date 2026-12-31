@@ -59,7 +59,6 @@ pub struct Job {
     /// Explicit start bypasses the global automatic-start pause for this job.
     start_requested: bool,
     failure_summary: Option<String>,
-    current_route_failure: Option<String>,
     quick_overrides: QuickOverrides,
     handle: Option<JobHandle>,
 }
@@ -158,30 +157,11 @@ impl Job {
             }
             TaskEventKind::Route(RouteEvent::BackendAttemptStarted { adapter_id }) => {
                 self.backend = adapter_id.clone();
-                self.current_route_failure = None;
             }
             TaskEventKind::Route(RouteEvent::BackendSelected { adapter_id }) => {
                 self.backend = adapter_id.clone();
             }
-            TaskEventKind::Route(RouteEvent::RoutePlanned { plan }) => {
-                self.current_route_failure = if plan.candidates.is_empty()
-                    && plan.rejected.is_empty()
-                {
-                    Some(
-                        "未发现可用的解压后端；请在设置中配置 7-Zip 可执行文件或启用自动发现。未调用解压后端，无法据此判断压缩包是否损坏。"
-                            .into(),
-                    )
-                } else {
-                    None
-                };
-            }
-            TaskEventKind::Failed { error } => {
-                self.failure_summary = Some(
-                    self.current_route_failure
-                        .take()
-                        .unwrap_or_else(|| error.clone()),
-                );
-            }
+            TaskEventKind::Failed { error } => self.failure_summary = Some(error.clone()),
             TaskEventKind::OutputCreated { path } if !self.outputs.contains(path) => {
                 self.outputs.push(path.clone());
             }
@@ -323,7 +303,6 @@ impl Queue {
             held,
             start_requested: false,
             failure_summary: None,
-            current_route_failure: None,
             quick_overrides: QuickOverrides::default(),
             handle: None,
         });
@@ -730,10 +709,7 @@ impl Queue {
                     }
                     JobMessage::Failed(error) => {
                         job.phase = Phase::Failed;
-                        let summary = job
-                            .current_route_failure
-                            .take()
-                            .unwrap_or_else(|| error.clone());
+                        let summary = error.clone();
                         job.stage = summary.clone();
                         job.failure_summary = Some(summary);
                         job.events.push(error);
@@ -1155,76 +1131,6 @@ mod tests {
         });
         job.finish(outcome("cancelled"));
         assert_eq!(job.stage, Phase::Cancelled.label());
-    }
-
-    #[test]
-    fn empty_route_plan_explains_missing_backend() {
-        let mut q = Queue::default();
-        q.enqueue(request("archive.zip"));
-        q.jobs[0].event(TaskEvent {
-            task_id: smartzip_core::TaskId::new(),
-            kind: TaskEventKind::Route(RouteEvent::RoutePlanned {
-                plan: smartzip_core::RoutePlan {
-                    operation: smartzip_core::ArchiveOperation::Extract,
-                    container: None,
-                    requirements: Default::default(),
-                    candidates: vec![],
-                    rejected: vec![],
-                    forced_adapter: None,
-                },
-            }),
-        });
-        q.jobs[0].event(TaskEvent {
-            task_id: smartzip_core::TaskId::new(),
-            kind: TaskEventKind::Route(RouteEvent::RouteExhausted { attempted: vec![] }),
-        });
-        q.jobs[0].event(TaskEvent {
-            task_id: smartzip_core::TaskId::new(),
-            kind: TaskEventKind::Failed {
-                error: "路由失败原文".into(),
-            },
-        });
-        q.jobs[0].finish(outcome("failed"));
-        assert!(q.jobs[0].stage.contains("未发现可用的解压后端"));
-        assert!(q.jobs[0].stage.contains("未调用解压后端"));
-    }
-
-    #[test]
-    fn new_nonempty_route_does_not_reuse_old_route_failure() {
-        let mut q = Queue::default();
-        q.enqueue(request("archive.zip"));
-        let job = &mut q.jobs[0];
-        let task_id = smartzip_core::TaskId::new();
-        let plan = |candidates| smartzip_core::RoutePlan {
-            operation: smartzip_core::ArchiveOperation::Extract,
-            container: None,
-            requirements: Default::default(),
-            candidates,
-            rejected: vec![],
-            forced_adapter: None,
-        };
-        job.event(TaskEvent {
-            task_id: task_id.clone(),
-            kind: TaskEventKind::Route(RouteEvent::RoutePlanned { plan: plan(vec![]) }),
-        });
-        job.event(TaskEvent {
-            task_id: task_id.clone(),
-            kind: TaskEventKind::Route(RouteEvent::RoutePlanned {
-                plan: plan(vec![smartzip_core::RouteCandidate {
-                    adapter_id: "7zz".into(),
-                    priority: 1,
-                    notes: vec![],
-                }]),
-            }),
-        });
-        job.event(TaskEvent {
-            task_id,
-            kind: TaskEventKind::Failed {
-                error: "新的后端错误".into(),
-            },
-        });
-        job.finish(outcome("failed"));
-        assert_eq!(job.stage, "新的后端错误");
     }
 
     #[test]

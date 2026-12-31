@@ -44,10 +44,9 @@ def main():
         root = Path(workspace)
         db = root / "history.db"
         config = root / "backend.toml"
-        config.write_text('[backends]\nauto_discover = false\n[[backends.installations]]\nid = "required-7z"\nfamily = "seven-zip-library"\npath = ' + json.dumps(str(library)) + '\n')
         with config.open("a") as stream:
             stream.write('\n[extraction.reuse]\nhistory = "extract"\n')
-        env = dict(os.environ, XDG_DATA_HOME=str(root / "data"), XDG_CONFIG_HOME=str(root / "config"))
+        env = dict(os.environ, SMARTZIP_7Z_LIBRARY=str(library), XDG_DATA_HOME=str(root / "data"), XDG_CONFIG_HOME=str(root / "config"))
         base = [str(binary), "--config", str(config), "--db", str(db)]
 
         def run(arguments, expected=0, command=None, history_db=None, *, supplied=()):

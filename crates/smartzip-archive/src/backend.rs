@@ -57,9 +57,6 @@ pub trait ArchiveExecutor: Send + Sync {
 pub trait ArchiveAdapter: Send + Sync {
     fn id(&self) -> &str;
 
-    fn native_reader(&self) -> Option<&crate::SevenZipBackend> {
-        None
-    }
     fn runtime_diagnostics(&self) -> serde_json::Value {
         serde_json::Value::Null
     }
@@ -73,14 +70,6 @@ pub trait ArchiveAdapter: Send + Sync {
             path: request.archive,
             container: Some("indexed member reads".into()),
         })
-    }
-    fn executable_path(&self) -> Option<&Path> {
-        None
-    }
-    /// Known diagnostic implementation family, used to avoid repeating the
-    /// same implementation under another executable path.
-    fn diagnostic_family(&self) -> Option<&'static str> {
-        None
     }
     async fn probe_with_context(
         &self,

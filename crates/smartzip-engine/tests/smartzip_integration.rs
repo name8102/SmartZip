@@ -3,8 +3,7 @@
 use async_trait::async_trait;
 use rstest::*;
 use smartzip_archive::{
-    AdapterRegistration, ArchiveExecutor, BackendRouter, ExtractArchiveRequest, ListRequest,
-    SevenZipBackend, SevenZipLocator, TestRequest,
+    ArchiveExecutor, BackendRouter, ExtractArchiveRequest, ListRequest, TestRequest,
 };
 use smartzip_core::{ArchiveFormat, EncodingMode};
 use smartzip_db::{password::PasswordRepository, SmartZipDb};
@@ -53,9 +52,7 @@ fn nested_fixture(root: &Path, name: &str) -> PathBuf {
 }
 
 fn backend() -> BackendRouter {
-    let seven_zip = SevenZipBackend::locate(&SevenZipLocator::default())
-        .expect("a native 7-Zip library is required");
-    BackendRouter::from_adapters(vec![AdapterRegistration::from_adapter(seven_zip, 10)])
+    BackendRouter::native().unwrap()
 }
 
 fn engine_with_test_recycler() -> (SmartZipEngine, Arc<Mutex<Vec<PathBuf>>>) {
@@ -75,8 +72,7 @@ fn engine_with_test_recycler() -> (SmartZipEngine, Arc<Mutex<Vec<PathBuf>>>) {
 }
 
 fn router() -> BackendRouter {
-    BackendRouter::from_config(&smartzip_config::BackendConfig::default())
-        .expect("backend router should initialize")
+    BackendRouter::native().expect("backend router should initialize")
 }
 
 fn create_split_encrypted_zip(root: &Path, password: &str) -> Vec<u8> {

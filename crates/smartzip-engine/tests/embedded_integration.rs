@@ -28,7 +28,7 @@ async fn extract(
     SmartZipEngine::default()
         .with_manifest(true)
         .extract(
-            &BackendRouter::from_config(&Default::default()).unwrap(),
+            &BackendRouter::native().unwrap(),
             &service,
             ExtractWorkflowRequest {
                 embedded_scan_mode: mode,

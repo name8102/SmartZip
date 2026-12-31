@@ -179,7 +179,7 @@ engine 提供共享预览能力供 list、extract 和 enc 使用。归档定位�
 
 | 参数 | 交互目标 |
 | --- | --- |
-| `--db / --config / --backend / --verbose-routing` | 全局参数，子命令前后等价 |
+| `--db / --config / --verbose-routing` | 全局参数，子命令前后等价 |
 | `--json` | 保持已有命令结果形状；禁止提示；dry-run 必须输出对应 JSON，不能夹普通文本 |
 | `--non-interactive` | 新增 global，统一关闭所有提示 |
 | `--password-stdin / --no-save-password` | 新增于有实际密码访问的命令 |

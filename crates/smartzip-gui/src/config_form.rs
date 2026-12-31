@@ -37,7 +37,6 @@ pub struct ConfigForm {
     pub saving: bool,
     preset: bool,
     pub(crate) search: Entity<InputState>,
-    backend_list: Entity<crate::config_lists::ConfigLists>,
     source_list: Entity<crate::config_lists::ConfigLists>,
 }
 
@@ -108,15 +107,10 @@ impl ConfigForm {
             })
             .collect();
         let search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索设置…"));
-        let backend_list = cx.new(|cx| {
-            crate::config_lists::ConfigLists::new(&snapshot.resolved.values, true, window, cx)
-        });
-        let source_list = cx.new(|cx| {
-            crate::config_lists::ConfigLists::new(&snapshot.resolved.values, false, window, cx)
-        });
+        let source_list =
+            cx.new(|_| crate::config_lists::ConfigLists::new(&snapshot.resolved.values));
         let mut subscriptions = vec![
             cx.observe(&search, |_, _, cx| cx.notify()),
-            cx.observe(&backend_list, |_, _, cx| cx.notify()),
             cx.observe(&source_list, |_, _, cx| cx.notify()),
         ];
         for field in &fields {
@@ -135,7 +129,6 @@ impl ConfigForm {
             section: 0,
             preset: false,
             saving: false,
-            backend_list,
             source_list,
             search,
             _subscriptions: subscriptions,
@@ -200,14 +193,7 @@ impl ConfigForm {
                     return Some((draft.field.key.into(), None));
                 }
                 let value = if draft.field.kind == Kind::List {
-                    let backends = draft.field.key == "backends.installations";
-                    (if backends {
-                        &self.backend_list
-                    } else {
-                        &self.source_list
-                    })
-                    .read(cx)
-                    .value(cx)
+                    self.source_list.read(cx).value()
                 } else if let Some(input) = &draft.patterns {
                     input.read(cx).value().to_string()
                 } else if let (Kind::Choice(options), Some(select)) =
@@ -248,11 +234,7 @@ impl ConfigForm {
         } else {
             match field.kind {
                 Kind::List => {
-                    let list = if field.key == "backends.installations" {
-                        &self.backend_list
-                    } else {
-                        &self.source_list
-                    };
+                    let list = &self.source_list;
                     list.update(cx, |list, _| list.saving = self.saving);
                     list.clone().into_any_element()
                 }

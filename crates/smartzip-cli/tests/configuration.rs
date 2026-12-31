@@ -50,37 +50,9 @@ impl Workspace {
     }
 }
 
-#[cfg(unix)]
-#[test]
-fn disabled_backend_is_neither_probed_nor_started() {
-    use std::os::unix::fs::PermissionsExt;
-    let w = Workspace::new("schema_version=1\n[state]\nmode='off'\n[extraction.recursion]\nenabled=false\n[backends]\nauto_discover=false\n[[backends.installations]]\nid='disabled'\nfamily='seven-zip-library'\npath='./backend'\ndeclared_version='24.09'\nenabled=false\n");
-    fs::write(
-        w.path("backend"),
-        "#!/bin/sh\ntouch backend-started\nexit 1\n",
-    )
-    .unwrap();
-    fs::set_permissions(w.path("backend"), fs::Permissions::from_mode(0o755)).unwrap();
-    let archive = w.fixture("enc_utf8.zip");
-    let report = w.json(
-        &[
-            "extract",
-            archive.to_str().unwrap(),
-            "--output",
-            "out",
-            "--json",
-            "--non-interactive",
-        ],
-        1,
-    );
-    assert_eq!(report["failed_count"], 1);
-    assert!(report.to_string().contains("archive backend unavailable"));
-    assert!(!w.path("backend-started").exists());
-}
-
 #[test]
 fn explain_and_config_commands_have_no_archive_backend_or_state_side_effects() {
-    let w = Workspace::new("schema_version=1\n[extraction.recursion]\nenabled=false\nmax_depth=7\n[state]\ndatabase='state/db.sqlite'\n[backends]\nauto_discover=false\n[[backends.installations]]\nid='never-run'\nfamily='seven-zip-library'\npath='./nonexistent-executable'\n");
+    let w = Workspace::new("schema_version=1\n[extraction.recursion]\nenabled=false\nmax_depth=7\n[state]\ndatabase='state/db.sqlite'\n");
     let report = w.json(&["extract", "nonexistent-archive.zip", "--explain"], 0);
     assert_eq!(
         report["configuration"]["values"]["extraction"]["recursion"]["enabled"],

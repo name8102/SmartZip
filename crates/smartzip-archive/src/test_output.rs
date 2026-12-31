@@ -2,7 +2,7 @@
 //! checksum readers supply confirmed physical-volume evidence.
 use crate::integrity::{BackendTestDiagnostics, Coverage, TestFailure};
 use crate::{BackendCommandOutput, TestResult};
-use smartzip_core::{Result, SmartZipError};
+use smartzip_core::Result;
 use std::path::Path;
 
 pub(crate) async fn run(
@@ -78,34 +78,7 @@ pub(crate) fn diagnostic_text(combined: &str) -> String {
         .join("\n")
 }
 
-pub(crate) fn password_error(
-    output: &BackendCommandOutput,
-    password: Option<&str>,
-    path: &Path,
-) -> Option<SmartZipError> {
-    let failure = report("credential-attempt", output.clone(), false, password)
-        .diagnostics
-        .failure;
-    match failure {
-        Some(TestFailure::PasswordRequired) => {
-            Some(SmartZipError::PasswordRequired { path: path.into() })
-        }
-        Some(TestFailure::PasswordRejected) => {
-            Some(SmartZipError::WrongPassword { path: path.into() })
-        }
-        Some(TestFailure::PasswordIndeterminate) => {
-            Some(SmartZipError::PasswordIndeterminate { path: path.into() })
-        }
-        _ => None,
-    }
-}
-
-pub(crate) fn report(
-    id: &str,
-    mut output: BackendCommandOutput,
-    truncated: bool,
-    password: Option<&str>,
-) -> TestResult {
+pub(crate) fn report(id: &str, output: BackendCommandOutput, truncated: bool) -> TestResult {
     let combined = format!("{}\n{}", output.stdout, output.stderr);
     let lower = diagnostic_text(&combined);
     let password_failure = lower.lines().any(|message| {
@@ -126,10 +99,7 @@ pub(crate) fn report(
         .any(|prefix| message.starts_with(prefix))
     });
     let ok = output.status == Some(0);
-    // Listing text also contains attacker-controlled filenames. A successful
-    // process with a supplied password does not prove that it used that password.
-    // The workflow verifies usage through a preceding password-required attempt.
-    let encrypted = (ok && password.is_none_or(str::is_empty)).then_some(false);
+    let encrypted = ok.then_some(false);
     let failure = if ok {
         None
     } else if output.status == Some(255) || output.status == Some(10) && lower.contains("break") {
@@ -141,16 +111,7 @@ pub(crate) fn report(
     {
         Some(TestFailure::MissingVolume)
     } else if password_failure {
-        if password.is_none_or(str::is_empty) {
-            Some(TestFailure::PasswordRequired)
-        } else if lower.contains("wrong password?")
-            || lower.contains("data error")
-            || lower.contains("checksum")
-        {
-            Some(TestFailure::PasswordIndeterminate)
-        } else {
-            Some(TestFailure::PasswordRejected)
-        }
+        Some(TestFailure::PasswordRequired)
     } else if lower.contains("permission denied")
         || lower.contains("access is denied")
         || lower.contains("cannot open") && !lower.contains("as archive")
@@ -168,19 +129,10 @@ pub(crate) fn report(
     } else {
         Some(TestFailure::Unknown)
     };
-    let mut damaged_files = Vec::<String>::new();
-    let mut version: Option<String> = combined
+    let version: Option<String> = combined
         .lines()
         .find(|line| line.starts_with("UNRAR "))
         .map(|s| s.chars().take(160).collect());
-    if let Some(password) = password.filter(|p| !p.is_empty()) {
-        output.stdout = output.stdout.replace(password, "[redacted]");
-        output.stderr = output.stderr.replace(password, "[redacted]");
-        for name in &mut damaged_files {
-            *name = name.replace(password, "[redacted]");
-        }
-        version = version.map(|value| value.replace(password, "[redacted]"));
-    }
     TestResult {
         ok,
         encrypted,
@@ -194,7 +146,7 @@ pub(crate) fn report(
             } else {
                 Coverage::Partial
             },
-            damaged_files,
+            damaged_files: Vec::new(),
             detail: crate::integrity::BackendDiagnosticDetail::Process {
                 exit_code: output.status,
                 stdout: output.stdout,
@@ -210,7 +162,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn missing_volume_precedes_cascading_crc_and_password_ambiguity_is_retained() {
+    fn missing_volume_precedes_cascading_crc_and_encryption_requires_native_retry() {
         let run = |stderr: &str| {
             report(
                 "unrar",
@@ -220,7 +172,6 @@ mod tests {
                     stderr: stderr.into(),
                 },
                 false,
-                Some("secret"),
             )
         };
         assert_eq!(
@@ -229,12 +180,12 @@ mod tests {
                 .failure,
             Some(TestFailure::MissingVolume)
         );
-        let ambiguous = run("Data error in encrypted file. Wrong password? secret");
         assert_eq!(
-            ambiguous.diagnostics.failure,
-            Some(TestFailure::PasswordIndeterminate)
+            run("Data error in encrypted file. Wrong password?")
+                .diagnostics
+                .failure,
+            Some(TestFailure::PasswordRequired)
         );
-        assert!(!format!("{:?}", ambiguous.diagnostics.detail).contains("secret"));
     }
 
     #[cfg(target_os = "linux")]
@@ -269,7 +220,7 @@ mod tests {
         token.cancel();
         assert!(matches!(
             pending.await.unwrap(),
-            Err(SmartZipError::Cancelled)
+            Err(smartzip_core::SmartZipError::Cancelled)
         ));
         tokio::time::timeout(std::time::Duration::from_secs(3), async {
             while Path::new(&format!("/proc/{pid}")).exists() {

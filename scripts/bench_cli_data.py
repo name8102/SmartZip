@@ -22,12 +22,10 @@ results = {'binary': str(binary), 'binary_sha256': hashlib.sha256(binary.read_by
            'cleanup_rows': 5000, 'timings_seconds': {}, 'scope': 'temporary-directory filesystem; synthetic passwords; CLI startup included; setup excluded'}
 with tempfile.TemporaryDirectory(prefix='smartzip-data-bench-') as work:
     root = Path(work)
-    config = root / 'config.toml'
-    config.write_text('[backends]\nauto_discover = false\n')
     source = root / 'passwords.txt'
     source.write_text(''.join(f'password-{n:08d}\n' for n in range(5000)))
     def command(db, *rest):
-        return [str(binary), '--config', str(config), '--db', str(db), 'password', *rest]
+        return [str(binary), '--no-config', '--db', str(db), 'password', *rest]
     def call(db, *rest):
         start = time.perf_counter()
         p = subprocess.run(command(db, *rest), capture_output=True, check=True)

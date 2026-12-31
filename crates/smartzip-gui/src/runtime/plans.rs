@@ -222,7 +222,7 @@ pub(crate) fn preview(request: &JobRequest, cancel: CancellationToken) -> Result
         }
         let policy = load_policy(request)?;
         let services = policy.services(None);
-        let backend = smartzip_archive::BackendRouter::from_config(&policy.values().backends)?;
+        let backend = smartzip_archive::BackendRouter::native()?;
         let args = extraction_request(request, &policy)?;
         let engine = configured(
             SmartZipEngine::default()
@@ -262,7 +262,7 @@ pub(crate) fn preview_exact(
             return Err("请选择单个完整归档和已有的输出目录".into());
         }
         let policy = load_policy(request)?;
-        let backend = smartzip_archive::BackendRouter::from_config(&policy.values().backends)?;
+        let backend = smartzip_archive::BackendRouter::native()?;
         let exact = io_runtime()?.block_on(smartzip_engine::planning::ExactPreview::prepare(
             &backend,
             &policy,

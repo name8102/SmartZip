@@ -91,7 +91,7 @@ cargo run -p smartzip-cli -- password add  # 在终端隐藏输入
 
 RAR5 的独立局部校验可以确认具体坏卷；跨卷 ZIP 数据、7z solid 依赖或无法解密的元数据通常只能给候选组或未知范围。疑似组不代表组内每卷都坏。退出码为 `0` 全部完整、`1` 无组完整、`2` 部分组完整、`130` 取消；参数错误仍使用 `2`。
 
-`--config` 可在子命令前后使用；`--db`、`--backend`、`--verbose-routing` 放在子命令前。例如指定数据库：
+`--config` 可在子命令前后使用；`--db`、`--verbose-routing` 放在子命令前。例如指定数据库：
 
 ```bash
 cargo run -p smartzip-cli -- --db ./smartzip.db extract <path>

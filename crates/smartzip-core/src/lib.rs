@@ -19,9 +19,7 @@ pub use progress::{
     TaskProgress,
 };
 pub use routing::{
-    AdapterCapabilities, ArchiveFacts, ArchiveOperation, ArchiveRequirements,
-    NegativeCapabilityKey, RejectedAdapter, RouteCandidate, RouteEvent, RoutePlan,
-    TaskExecutionContext, TaskRouteContext,
+    AdapterCapabilities, ArchiveFacts, ArchiveOperation, RouteEvent, TaskExecutionContext,
 };
 pub use source::{ArchiveInput, OutputBudget};
 pub use task::{ArchiveFormat, EncodingMode, NodeId, TaskId};

@@ -2,13 +2,8 @@
 
 | Term | Definition |
 |------|------------|
-| **ArchiveExecutor** | 面向 `SmartZipEngine` 的归档执行接口，定义 `probe` / `list` / `test` / `extract`。`BackendRouter` 实现此接口，封装 adapter 发现、能力选择和 fallback。 |
-| **ArchiveAdapter** | 面向 `BackendRouter` 的后端 adapter seam。每个官方 7-Zip 原生库或 Unrar 外部程序实例都是独立 adapter，并保留自己的身份和能力，不在进入路由前合并。 |
-| **7-Zip 格式能力** | 注册时通过原生库接口枚举 handler 与 decoder；缺少 RAR handler 或解码器的构建不参与 RAR 路由。7-Zip 的 `Rar`、`Rar5` 均映射为 `ArchiveFormat::Rar`。 |
-| **AdapterCapabilities** | 路由实际消费的 adapter 元数据：支持的 operation、读取容器，以及密码和字符集覆盖能力。运行时 UnsupportedCodec/UnsupportedContainer 仅进入任务级负面缓存，不持久化假设性的 profile 规则。 |
-| **ArchiveFacts** | 路由需要的归档事实：容器和可选 codec 字符串。事实不包含假设性的后端策略。 |
-| **ArchiveRequirements** | 当前调用方的具体路由要求：是否提供密码、是否覆盖文件名字符集，以及已观察的 codec 字符串。 |
-| **RoutePlan** | 针对单个归档和 operation 生成的可解释 adapter 顺序，记录容器、候选、排除原因与 fallback 规则。list/test/extract 分别规划；同一任务复用 facts 和 extract 顺序。 |
+| **ArchiveExecutor** | 工作流的执行边界；常规读写使用原生 7-Zip，按目录身份和索引处理成员。 |
+| **AdapterCapabilities** | doctor 从实际原生库读取的格式和解码能力，不参与后端排序。 |
 | **SmartZipEngine** | 解压、检测、浏览和完整性校验的工作流编排器。自身不持有后端、密码服务等依赖——由调用方（CLI/GUI）注入。 |
 | **ExtractionCandidate** | 待解压候选条目。包含路径、深度、来源类型、检测格式、内嵌偏移等。 |
 | **CandidateSource** | 候选来源枚举：`RootInput`（用户直接输入）、`ExtractedFile`（解压产物中找到的）、`EmbeddedFinding`（扫描器在二进制偏移处发现的）。 |

@@ -10,7 +10,7 @@ CLI 与 GUI 共用 engine、配置解析和原生后端接口。归档格式差�
 
 ### ADR-003: Capability-aware mixed backend routing
 
-后端按容器与操作能力路由。原生 7-Zip 提供目录及成员级执行；额外 UnRAR 可用于独立完整性诊断。权限、取消和本地资源失败不应当作猜错密码。
+原生 7-Zip 负责常规操作；UnRAR 只为无密码的 RAR 提供补充完整性诊断。权限、取消和本地资源失败不应当作猜错密码。
 
 ### ADR-004: Incremental implementation
 

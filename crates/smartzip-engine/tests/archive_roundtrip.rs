@@ -43,7 +43,7 @@ async fn save(req: WriteRequest) -> std::io::Result<()> {
 async fn extract(input: &Path, out: &Path, recycle: bool) -> ExtractWorkflowResult {
     let db = SmartZipDb::in_memory().unwrap();
     let service = PasswordService::new(PasswordRepository::new(db.connection()));
-    let router = BackendRouter::from_config(&Default::default()).unwrap();
+    let router = BackendRouter::native().unwrap();
     SmartZipEngine::default()
         .with_incomplete_retention(true)
         .with_source_recycling(recycle)

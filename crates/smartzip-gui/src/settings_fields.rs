@@ -137,14 +137,33 @@ pub const SECTIONS: &[Section] = &[
                 "新任务不合并已有输出目录。",
                 Kind::Bool
             ),
-            field!("extraction.cleanup.system_files","忽略系统杂项","例如 .DS_Store 和 Thumbs.db。只对本次输出生效。", Kind::Bool),
-            field!("extraction.cleanup.empty_directories","略过空目录","清理后的空目录不写入目标。",Kind::Bool),
-            field!("extraction.cleanup.patterns","自定义清理规则","每行一个相对路径匹配式，留空不清理。",Kind::Patterns),
+            field!(
+                "extraction.cleanup.system_files",
+                "忽略系统杂项",
+                "例如 .DS_Store 和 Thumbs.db。只对本次输出生效。",
+                Kind::Bool
+            ),
+            field!(
+                "extraction.cleanup.empty_directories",
+                "略过空目录",
+                "清理后的空目录不写入目标。",
+                Kind::Bool
+            ),
+            field!(
+                "extraction.cleanup.patterns",
+                "自定义清理规则",
+                "每行一个相对路径匹配式，留空不清理。",
+                Kind::Patterns
+            ),
             field!(
                 "extraction.cleanup.sources",
                 "成功后处理源归档",
                 "仅在对应逻辑归档完整成功且源文件未改变时生效。",
-                Kind::Choice(&[("keep", "保留"), ("trash", "移入回收站"), ("delete", "删除")])
+                Kind::Choice(&[
+                    ("keep", "保留"),
+                    ("trash", "移入回收站"),
+                    ("delete", "删除")
+                ])
             ),
             field!(
                 "extraction.cleanup.nested_archives",
@@ -334,20 +353,8 @@ pub const SECTIONS: &[Section] = &[
         ],
     },
     Section {
-        label: "后端与日志",
+        label: "交互与日志",
         fields: &[
-            field!(
-                "backends.auto_discover",
-                "自动发现后端",
-                "允许自动寻找可用后端；后端设置保存后重新构建执行环境。",
-                Kind::Bool
-            ),
-            field!(
-                "backends.installations",
-                "后端安装列表",
-                "添加已安装的 7-Zip 或 UnRAR，填写唯一名称与可执行文件路径。优先级越高越先尝试；禁用后保留配置。",
-                Kind::List
-            ),
             field!(
                 "interaction.mode",
                 "交互策略",

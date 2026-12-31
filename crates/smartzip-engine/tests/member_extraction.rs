@@ -22,7 +22,7 @@ fn request(paths: Vec<PathBuf>, output: &Path, manual: Vec<String>) -> ExtractWo
 }
 
 fn router() -> BackendRouter {
-    BackendRouter::from_config(&Default::default()).expect("native library must be available")
+    BackendRouter::native().expect("native library must be available")
 }
 
 #[tokio::test]

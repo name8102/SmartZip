@@ -101,9 +101,8 @@ mode = "off"
 | `extraction.reuse.password_hint` / `encoding_hint` | 独立控制已知文件提示 |
 | `interaction.mode` | `auto/always/never`；`never` 不等待输入，需要确认的操作报告 `needs_decision` |
 | `logging.level` | `off/error/warn/info/debug`，控制任务事件输出；命令结果与启动错误仍会显示 |
-| `backends.auto_discover` / 安装项 `enabled` | 沿用后端结构；禁用的安装项不探测、不启动 |
 
-7-Zip 使用 `seven-zip-library` 原生库后端，自动发现按 `SMARTZIP_7Z_LIBRARY`、应用旁 `lib/7z.so`（macOS 为 `7z.dylib`，Windows 为 `7z.dll`）、`../lib/smartzip/7z.so` 的顺序加载。归档 worker 使用 `SMARTZIP_ARCHIVE_WORKER` 或应用旁的 `smartzip-archive-worker`；Nix wrapper 设置两个绝对路径。自定义安装项使用 `family = "seven-zip-library"` 和 `path = "./lib/7z.so"`，相对路径按配置文件所在目录解析，不搜索 7z/7zz 命令。UnRAR 安装项仍使用 `unrar-cli` 和 `path` 指定可执行文件；自动发现沿用 PATH。关闭 `backends.auto_discover` 或显式禁用安装项仍然生效。`smartzip doctor --json` 可检查实际发现的后端及配置提示。完整分发布局见[原生 7-Zip 说明](native-sevenzip.md)。
+7-Zip 使用 `seven-zip-library` 原生库后端，自动发现按 `SMARTZIP_7Z_LIBRARY`、应用旁 `lib/7z.so`（macOS 为 `7z.dylib`，Windows 为 `7z.dll`）、`../lib/smartzip/7z.so` 的顺序加载。归档 worker 使用 `SMARTZIP_ARCHIVE_WORKER` 或应用旁的 `smartzip-archive-worker`；Nix wrapper 设置两个绝对路径。常规操作仅使用原生库。仅桌面与交互命令的无密码 RAR 完整性检查可调用 UnRAR 补充诊断；它不接收凭据，也不解压或发布文件。`smartzip doctor --json` 可检查实际发现的后端及配置提示。完整分发布局见[原生 7-Zip 说明](native-sevenzip.md)。
 
 关闭递归时不进行产物发现。`trash` 失败保留文件并提示，不降级成永久删除。资源限制在 `[limits]`：`max_files`、`max_output_bytes`、`min_free_bytes`、`max_nested_candidates`，默认 0（关闭）。条目和输出字节按实际写入申请累计，密码重试、后端切换和中间文件清理不归还额度。指定总字节限制时按输入顺序处理根组，避免多个大包并发耗尽预算却没有完整产物。扫描搜索窗口不等同于完整解析量或峰值内存限制。
 

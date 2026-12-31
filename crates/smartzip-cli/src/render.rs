@@ -258,36 +258,14 @@ pub(super) fn render_route_event(route: &smartzip_core::RouteEvent, stderr: bool
     }
 
     match route {
-        smartzip_core::RouteEvent::RoutePlanned { plan } => {
-            output!("  route: {:?}", plan.operation);
-            for candidate in &plan.candidates {
-                output!("    candidate: {}", candidate.adapter_id);
-                for note in &candidate.notes {
-                    output!("      note: {note}");
-                }
-            }
-            for rejected in &plan.rejected {
-                output!(
-                    "    rejected: {} ({})",
-                    rejected.adapter_id,
-                    rejected.reasons.join("; ")
-                );
-            }
-        }
         smartzip_core::RouteEvent::BackendAttemptStarted { adapter_id } => {
             output!("  route: trying {adapter_id}")
         }
         smartzip_core::RouteEvent::BackendAttemptFailed { adapter_id, class } => {
             output!("  route: {adapter_id} failed ({class})")
         }
-        smartzip_core::RouteEvent::BackendAttemptCleaned { adapter_id } => {
-            output!("  route: cleaned {adapter_id} output")
-        }
         smartzip_core::RouteEvent::BackendSelected { adapter_id } => {
             output!("  route: selected {adapter_id}")
-        }
-        smartzip_core::RouteEvent::RouteExhausted { attempted } => {
-            output!("  route: exhausted [{}]", attempted.join(", "))
         }
     }
 }

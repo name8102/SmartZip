@@ -85,7 +85,7 @@ def main():
                 target.chmod(mode)
                 os.utime(target, ns=(mtime_ns, mtime_ns))
             cmd = [
-                args.binary, "--backend", f"sevenzip:{library}", "--no-config", "--stateless",
+                args.binary, "--no-config", "--stateless",
                 "--set", 'extraction.output.incremental="off"',
                 "--non-interactive", "--no-recursive", "--on-conflict", policy, "extract", path,
                 "--layout", "raw", "--output", base, "--manifest", "--json",

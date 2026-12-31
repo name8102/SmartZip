@@ -193,7 +193,6 @@ overrides = {"extraction.output.layout"="raw"}
     fn rejects_unknown_local_and_hidden_fields_atomically() {
         for (key, v) in [
             ("limits.max_files", "2"),
-            ("backends.auto_discover", "true"),
             ("extraction.output.directory", "'/tmp'"),
             ("extraction.output.layout", "'smart'\nother=1"),
             (

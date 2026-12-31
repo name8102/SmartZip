@@ -1,4 +1,4 @@
-use crate::{BackendConfig, ExtractionLimits};
+use crate::ExtractionLimits;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -368,7 +368,6 @@ pub struct SmartZipConfig {
     pub interaction: Interaction,
     pub logging: Logging,
     pub limits: ExtractionLimits,
-    pub backends: BackendConfig,
     pub presets: std::collections::BTreeMap<String, crate::Preset>,
 }
 impl Default for SmartZipConfig {
@@ -382,7 +381,6 @@ impl Default for SmartZipConfig {
             interaction: Interaction::default(),
             logging: Logging::default(),
             limits: ExtractionLimits::default(),
-            backends: BackendConfig::default(),
             presets: Default::default(),
         }
     }
@@ -417,7 +415,6 @@ impl SmartZipConfig {
                 return fail(&format!("{key} must be a nonempty valid path"));
             }
         }
-        self.backends.validate().map_err(std::io::Error::other)?;
         for (name, preset) in &self.presets {
             preset.validate(name)?;
         }

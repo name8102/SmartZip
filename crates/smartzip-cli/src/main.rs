@@ -64,10 +64,6 @@ struct Cli {
     #[arg(long, global = true)]
     explain: bool,
 
-    /// Force one configured/discovered backend adapter by ID.
-    #[arg(long)]
-    backend: Option<String>,
-
     /// Print router warnings and route diagnostics.
     #[arg(long)]
     verbose_routing: bool,
@@ -558,11 +554,13 @@ async fn run(
     if let Command::Cat(request) = &mut cli.command {
         if cli.explain
             || cli.preset.is_some()
-            || cli.backend.is_some()
             || cli.config.is_some()
             || !cli.runtime_set.is_empty()
         {
-            return Err("cat is stateless and does not accept --config, --set, --backend, --explain or --preset".into());
+            return Err(
+                "cat is stateless and does not accept --config, --set, --explain or --preset"
+                    .into(),
+            );
         }
         return pipes::cat(request, cli.safety.max_output_bytes).await;
     }
@@ -656,9 +654,7 @@ async fn run(
         }
         resolved.apply_preset(name, smartzip_config::PresetAction::Extract)?;
     }
-    if service_call {
-        service::configure(&mut resolved.values.backends)?;
-    } else {
+    if !service_call {
         apply_cli_overrides(&cli, matches, &mut resolved)?;
         pipes::configure(&cli, &mut resolved)?;
     }
@@ -755,11 +751,12 @@ async fn run(
             signal_token.cancel();
         }
     });
-    let backend = build_backend(
-        &policy.values().backends,
-        cli.backend.as_deref(),
-        verbose_routing,
-    )?;
+    let backend = BackendRouter::native()?;
+    let backend = if service_call {
+        backend
+    } else {
+        backend.with_rar_diagnostics()
+    };
 
     // Service stdin has already supplied the complete request. Its password
     // candidates are values, not CLI placeholders for additional input lines.
@@ -780,7 +777,7 @@ async fn run(
                 .iter()
                 .any(|a| a["family"] == "7z" && a["version"].is_string());
             let result = serde_json::json!({"schema_version": 1, "version": env!("CARGO_PKG_VERSION"), "database": db_path,
-                "backends": adapters, "warnings": backend.warnings(), "status": if healthy { "completed" } else { "failed" },
+                "backends": adapters, "warnings": [], "status": if healthy { "completed" } else { "failed" },
                 "exit_code": if healthy { 0 } else { 1 }, "extraction_limits": policy.values().limits, "scan_default_bytes": ScannerConfig::default().max_scan_bytes,
                 "scan_hard_limit_bytes": null, "root_scan_strategy": "bounded_metadata_scan_to_eof"});
             if json {
