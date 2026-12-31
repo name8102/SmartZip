@@ -103,6 +103,24 @@ rustPlatform.buildRustPackage (
   common
   // {
     inherit pname;
+    # Linux release links only: RELR replaces one relocation record per
+    # relative pointer. Keep Cargo profiles and the dependency layer intact.
+    NIX_LDFLAGS = "-z pack-relative-relocs";
+    # Keep symbolization possible without shipping Rust's long mangled
+    # names in each install. The debug link carries a basename and CRC,
+    # never a Nix store reference to the separate output.
+    outputs = [
+      "out"
+      "symbols"
+    ];
+    postInstall = ''
+      mkdir -p "$symbols"
+      for bin in "$out/bin/"*; do
+        table="$symbols/''${bin##*/}.debug"
+        "$OBJCOPY" --only-keep-debug "$bin" "$table"
+        "$OBJCOPY" --strip-unneeded --add-gnu-debuglink="$table" "$bin"
+      done
+    '';
     # std source paths in panic locations can pull a development sysroot into every host.
     disallowedReferences = [
       rustPlatform.rust.rustc

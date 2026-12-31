@@ -14,7 +14,7 @@ nix build .#smartzip
 ./result/bin/smartzip doctor
 ```
 
-包内提供 `smartzip`、`smartzip-gui`、`smartzip-archive-worker`、`smartzip-stream` 和官方 7-Zip 26.06 全格式原生库（含 RAR 解码器），两个入口的 wrapper 设置库与 worker 的绝对路径，不依赖 7-Zip CLI。固定源码、许可证与本地重建方式见[原生 7-Zip 说明](native-sevenzip.md)。GUI 入口还提供 X11/Wayland、字体、Vulkan/OpenGL 动态库、mpv 和桌面集成命令；桌面文件声明支持的归档 MIME 类型与快速解压操作，不设置默认文件关联。配置、数据库和任务历史继续使用原来的 XDG 路径。
+包内提供 `smartzip`、`smartzip-gui`、`smartzip-archive-worker`、`smartzip-stream` 和官方 7-Zip 26.06 全格式原生库（含 RAR 解码器），两个入口的 wrapper 设置库与 worker 的绝对路径，不依赖 7-Zip CLI。固定源码、许可证与本地重建方式见[原生 7-Zip 说明](native-sevenzip.md)。GUI 入口还提供 X11/Wayland、字体、Vulkan/OpenGL 动态库和桌面集成命令。归档媒体由 PATH 中的 mpv 或包内的原版播放器打开；播放器禁用脚本和 yt-dlp，不需要额外的下载器或脚本运行时。桌面文件声明支持的归档 MIME 类型与快速解压操作，不设置默认文件关联。配置、数据库和任务历史继续使用原来的 XDG 路径。
 
 安装到当前用户的 Nix profile：
 
@@ -84,4 +84,10 @@ nix flake check
 
 打包方法采用 [Nixpkgs 的 Rust 构建支持](https://nixos.org/manual/nixpkgs/stable/#rust)；旧二进制的加载路径问题见 [NixOS 二进制打包说明](https://wiki.nixos.org/wiki/Packaging/Binaries)。
 
+## 发布制品和诊断
+
 服务器可用 `nix build .#smartzip-cli` 单独构建命令行、归档 worker 和原生 7-Zip 库，不引入桌面启动器。桌面包直接复用这三个程序，另编译 GUI。两组 Cargo 特性不同，各自按工作区清单、锁文件与工具链缓存第三方编译产物。只改 GUI、独立测试或 SDK 受管客户端不重编 CLI。添加构建脚本、修改目标布局或升级 Cargo 时，检查 [依赖层](../nix/native.nix) 的占位目标和 build 目录，并验证真实包装器。
+
+Linux 包用原生启动器设置环境变量，并把函数符号与运行程序分开。需要定位崩溃时，取同一提交构建的符号表：`nix build .#smartzip-cli.symbols`（命令行和两个辅助程序）或 `nix build .#smartzip.symbols`（含 GUI）。例如用 `addr2line -fC -e result/smartzip.debug 0x地址` 查询相对于程序加载基址的地址。符号表保留函数名，不保证有源码行号和变量；调试源码使用 `cargo build --profile debugging`。
+
+用 `nix path-info -rsS .#smartzip-cli` 区分每个路径自身的体积和包含全部运行依赖的闭包。多个服务引用同一个 store 路径时只存一份，不能把它们的闭包大小直接相加。

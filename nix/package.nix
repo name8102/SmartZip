@@ -4,11 +4,12 @@
   callPackage,
   symlinkJoin,
   dependencies,
-  makeWrapper,
+  makeBinaryWrapper,
+  runCommandLocal,
   makeDesktopItem,
   sevenzip,
   xdg-utils,
-  mpv,
+  mpv-unwrapped,
   desktop-file-utils,
   withGui ? true,
 }:
@@ -23,6 +24,11 @@ let
     inherit version;
     gui = true;
   };
+  # Media playback disables scripts and yt-dlp. Only the player executable
+  # is needed, not umpv, the libmpv SDK, or the downloader's JS runtime.
+  player = runCommandLocal "smartzip-player-${mpv-unwrapped.version}" { } ''
+    install -Dm755 ${mpv-unwrapped}/bin/mpv "$out/bin/mpv"
+  '';
   archiveTypes = builtins.fromJSON (builtins.readFile ../resources/file-types.json);
   desktop = makeDesktopItem {
     name = "org.smartzip.SmartZip";
@@ -45,7 +51,11 @@ in
 symlinkJoin {
   name = (if withGui then "smartzip" else "smartzip-cli") + "-${version}";
   paths = [ cli ] ++ lib.optional withGui gui;
-  nativeBuildInputs = [ makeWrapper ] ++ lib.optional withGui desktop-file-utils;
+  passthru.symbols = symlinkJoin {
+    name = "smartzip-symbols-${version}";
+    paths = [ cli.symbols ] ++ lib.optional withGui gui.symbols;
+  };
+  nativeBuildInputs = [ makeBinaryWrapper ] ++ lib.optional withGui desktop-file-utils;
   postBuild = ''
     for program in smartzip smartzip-archive-worker smartzip-stream; do
       test -x "$out/bin/$program"
@@ -84,7 +94,7 @@ symlinkJoin {
         lib.makeBinPath [
           xdg-utils
           desktop-file-utils
-          mpv
+          player
         ]
       } \
       --prefix LD_LIBRARY_PATH : "/run/opengl-driver/lib:${dependencies.libraryPath}"
