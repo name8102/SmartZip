@@ -2,7 +2,7 @@
 //! path, so duplicate names can be corrected independently and reversibly.
 use super::*;
 use smartzip_core::NameRules;
-use smartzip_encoding::{Analysis, Choice, NameInput, NameTransform};
+use smartzip_encoding::{Analysis, Choice, NameInput};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub struct NameCatalog {
@@ -26,6 +26,8 @@ pub struct NamePreview {
     pub index: u32,
     pub automatic: String,
     pub evidence: smartzip_encoding::Evidence,
+    pub scorer_version: u16,
+    pub local_profile: Option<smartzip_encoding::Profile>,
     pub damage: smartzip_encoding::Damage,
     pub encoding: String,
     pub confidence: f32,
@@ -145,28 +147,7 @@ impl NameCatalog {
         let automatic = self.automatic(index)?;
         let decision = self.analysis().decisions[index as usize];
         let raw = self.raw(index).unwrap();
-        let mut candidates: Vec<Choice> = Vec::new();
-        for &label in std::iter::once(&decision.encoding).chain(
-            smartzip_encoding::CANDIDATES
-                .iter()
-                .filter(|&&name| name != decision.encoding),
-        ) {
-            let Some(name) = smartzip_encoding::decode_name(raw, label) else {
-                continue;
-            };
-            let transform = NameTransform::Decode {
-                encoding: label.into(),
-            };
-            if let Some(choice) = candidates.iter_mut().find(|c| c.name == name) {
-                choice.aliases.push(transform);
-            } else {
-                candidates.push(Choice {
-                    transform,
-                    name,
-                    aliases: Vec::new(),
-                });
-            }
-        }
+        let (candidates, local_profile) = smartzip_encoding::decode_candidates(raw, decision);
         let base = if rules.default.is_none() {
             Some(automatic.clone())
         } else {
@@ -201,6 +182,8 @@ impl NameCatalog {
             index,
             automatic,
             evidence: decision.evidence,
+            scorer_version: smartzip_encoding::SCORER_VERSION,
+            local_profile,
             damage,
             encoding: encoding.into(),
             confidence: decision.confidence,

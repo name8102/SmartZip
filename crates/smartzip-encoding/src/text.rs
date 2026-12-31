@@ -60,13 +60,13 @@ pub struct Document {
 pub fn decode_as(raw: &[u8], label: &str, extent: Extent) -> Option<String> {
     let little = label.eq_ignore_ascii_case("UTF-32LE");
     if little || label.eq_ignore_ascii_case("UTF-32BE") {
-        let units = raw.chunks_exact(4);
-        if extent == Extent::Complete && !units.remainder().is_empty() {
+        let (units, remainder) = raw.as_chunks::<4>();
+        if extent == Extent::Complete && !remainder.is_empty() {
             return None;
         }
         return units
-            .map(|bytes| {
-                let word = bytes.try_into().ok()?;
+            .iter()
+            .map(|&word| {
                 char::from_u32(if little {
                     u32::from_le_bytes(word)
                 } else {

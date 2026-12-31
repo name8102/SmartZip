@@ -9,6 +9,7 @@ on:
       - 'Cargo.lock'
       - 'crates/smartzip-engine/src/payload/**'
       - 'crates/smartzip-sdk/**'
+      - 'crates/smartzip-encoding/**'
       - 'scripts/verify-sdk-mutants.sh'
   pull_request:
     paths: *contracts
@@ -20,6 +21,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Verify encoding and short-field regression limits
+        run: cargo test --locked -p smartzip-encoding
       - name: Verify production range kernel
         run: |
           version=0.2026.12.27.fb52791

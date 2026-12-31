@@ -13,3 +13,7 @@ serde.workspace = true
 
 [dev-dependencies]
 rstest.workspace = true
+
+[[example]]
+name = "name_eval"
+test = true

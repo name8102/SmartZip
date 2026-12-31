@@ -9,6 +9,7 @@ pub enum Evidence {
     Ascii,
     Utf8,
     Statistical,
+    CharacterProfile,
     Group,
     Directory,
     MixedPath,
@@ -101,24 +102,32 @@ fn quality(raw: &[u8], value: &str, label: &str) -> f32 {
 /// One complete unmarked field. A codec guess is evidence, not permission to
 /// replace undecodable bytes. No mutable detector state crosses field boundaries.
 pub fn detect(raw: &[u8]) -> Decision {
+    detect_with_profile(raw).0
+}
+
+/// Return the local ranking before any optional group or directory votes.
+pub fn detect_with_profile(raw: &[u8]) -> (Decision, Option<Profile>) {
     if let Ok(text) = std::str::from_utf8(raw) {
         let ascii = text.is_ascii();
-        return Decision {
-            encoding: "UTF-8",
-            confidence: if ascii {
-                1.0
-            } else if implausible_utf8(text) {
-                0.56
-            } else {
-                0.98
+        return (
+            Decision {
+                encoding: "UTF-8",
+                confidence: if ascii {
+                    1.0
+                } else if implausible_utf8(text) {
+                    0.56
+                } else {
+                    0.98
+                },
+                native: ascii,
+                evidence: if ascii {
+                    Evidence::Ascii
+                } else {
+                    Evidence::Utf8
+                },
             },
-            native: ascii,
-            evidence: if ascii {
-                Evidence::Ascii
-            } else {
-                Evidence::Utf8
-            },
-        };
+            None,
+        );
     }
     let guess = guess(raw, true);
     let original = decode_name(raw, guess);
@@ -127,6 +136,13 @@ pub fn detect(raw: &[u8]) -> Decision {
         .map(|s| quality(raw, s, guess))
         .unwrap_or(f32::NEG_INFINITY);
     let evidence = raw.iter().filter(|b| !b.is_ascii()).count();
+    let profile = profile::Ranking::eligible(raw, evidence);
+    let mut rank = profile::Ranking::default();
+    if profile {
+        if let Some(text) = &original {
+            rank.observe(guess, text);
+        }
+    }
     let mut label = guess;
     let mut best = initial + if cjk(guess) { 0.55 } else { 0.26 };
     // Most names have a single plausible codec. Cache features, not every
@@ -143,14 +159,19 @@ pub fn detect(raw: &[u8]) -> Decision {
         "windows-1252",
         "CP437",
     ] {
-        if candidate == guess
-            || (!compare && !(only_han && evidence <= 16 && cjk(label) && !other_han))
-        {
+        let inspect = compare || (only_han && evidence <= 16 && cjk(label) && !other_han);
+        if candidate == guess || !(inspect || profile && cjk(candidate)) {
             continue;
         }
         let Some(text) = decode_name(raw, candidate) else {
             continue;
         };
+        if profile {
+            rank.observe(candidate, &text);
+        }
+        if !inspect {
+            continue;
+        }
         let all_han =
             han_only(&text) && matches!(candidate, "GB18030" | "Big5" | "Shift_JIS" | "EUC-JP");
         if compare {
@@ -176,12 +197,21 @@ pub fn detect(raw: &[u8]) -> Decision {
     } else {
         0.84
     };
-    Decision {
+    let ranking = rank.finish();
+    let mut decision = Decision {
         encoding: label,
         confidence,
         native: false,
         evidence: Evidence::Statistical,
+    };
+    if let Some(top) = ranking {
+        if confidence < 0.7 && top.encoding != label && top.score >= 2.5 && top.margin >= 1.25 {
+            decision.encoding = top.encoding;
+            decision.evidence = Evidence::CharacterProfile;
+            decision.confidence = 0.45;
+        }
     }
+    (decision, ranking)
 }
 
 fn han_only(text: &str) -> bool {
@@ -326,6 +356,90 @@ fn group(
     }
 }
 
+// A repeated, accidentally valid UTF-8 ancestor can occur under many parents,
+// each containing a single file. Count independent branches, not filenames.
+// Only slash is unambiguous in every legacy codec; never split a trail byte.
+fn ancestor_votes(
+    names: &[NameInput<'_>],
+    indices: &[usize],
+    decisions: &mut [Decision],
+    mixed: &mut HashMap<usize, String>,
+) {
+    #[derive(Default)]
+    struct Votes<'a> {
+        targets: Vec<usize>,
+        first: Option<(&'a [u8], &'static str)>,
+        independent: bool,
+        conflict: bool,
+    }
+    fn ancestor(raw: &[u8]) -> Option<(&[u8], &[u8])> {
+        let start = raw.iter().position(|b| !b.is_ascii())?;
+        let slash = raw[start..].iter().position(|&b| b == b'/')? + start;
+        Some(raw.split_at(slash + 1))
+    }
+    let mut groups = HashMap::<&[u8], Votes>::new();
+    for &i in indices {
+        let d = decisions[i];
+        if d.evidence != Evidence::Utf8 || d.confidence >= 0.7 {
+            continue;
+        }
+        if let Some((prefix, _)) = ancestor(names[i].raw) {
+            if std::str::from_utf8(prefix).is_ok_and(implausible_utf8) {
+                groups.entry(prefix).or_default().targets.push(i);
+            }
+        }
+    }
+    if groups.is_empty() {
+        return;
+    }
+    for &i in indices {
+        let d = decisions[i];
+        if d.encoding == "UTF-8" || d.confidence < 0.56 || d.evidence == Evidence::MixedPath {
+            continue;
+        }
+        let Some((prefix, rest)) = ancestor(names[i].raw) else {
+            continue;
+        };
+        let Some(votes) = groups.get_mut(prefix) else {
+            continue;
+        };
+        let Some(end) = rest.iter().position(|&b| b == b'/') else {
+            continue;
+        };
+        let branch = &rest[..end];
+        if let Some((other, codec)) = votes.first {
+            votes.conflict |= codec != d.encoding;
+            votes.independent |= other != branch;
+        } else {
+            votes.first = Some((branch, d.encoding));
+        }
+    }
+    for (prefix, votes) in groups {
+        if votes.conflict || !votes.independent {
+            continue;
+        }
+        let (_, winner) = votes.first.unwrap();
+        let Some(parent) = decode_name(prefix, winner) else {
+            continue;
+        };
+        for i in votes.targets {
+            let d = &mut decisions[i];
+            let rest = &names[i].raw[prefix.len()..];
+            let suffix = std::str::from_utf8(rest).unwrap();
+            if (suffix.is_ascii() || implausible_utf8(suffix))
+                && decode_name(rest, winner).is_some()
+            {
+                d.encoding = winner;
+                d.evidence = Evidence::Directory;
+            } else {
+                mixed.insert(i, parent.clone() + suffix);
+                d.evidence = Evidence::MixedPath;
+            }
+            d.confidence = 0.64;
+        }
+    }
+}
+
 impl Analysis {
     /// Group related metadata fields without interpreting separators.
     pub fn fields<'a>(names: impl IntoIterator<Item = NameInput<'a>>) -> Self {
@@ -375,6 +489,9 @@ impl Analysis {
         for rows in parents.values().filter(|rows| rows.len() > 1) {
             group(&names, rows, &mut decisions, true, &mut mixed_paths);
         }
+        if paths {
+            ancestor_votes(&names, &indices, &mut decisions, &mut mixed_paths);
+        }
         group(&names, &indices, &mut decisions, false, &mut mixed_paths);
         for (i, first) in duplicates {
             decisions[i] = decisions[first];
@@ -408,4 +525,39 @@ impl Analysis {
         }
         decode_name(input.raw, d.encoding)
     }
+}
+
+/// Strict, distinct renderings for an explicit chooser. Compare the local
+/// character profile while decoding; the preferred label may come from a group.
+pub fn decode_candidates(raw: &[u8], decision: Decision) -> (Vec<Choice>, Option<Profile>) {
+    let preferred = decision.encoding;
+    let eligible = !decision.native
+        && std::str::from_utf8(raw).is_err()
+        && profile::Ranking::eligible(raw, raw.iter().filter(|b| !b.is_ascii()).count());
+    let mut rank = profile::Ranking::default();
+    let mut candidates: Vec<Choice> = Vec::new();
+    for &label in
+        std::iter::once(&preferred).chain(CANDIDATES.iter().filter(|&&name| name != preferred))
+    {
+        let Some(name) = decode_name(raw, label) else {
+            continue;
+        };
+        if eligible {
+            rank.observe(label, &name);
+        }
+        let transform = NameTransform::Decode {
+            encoding: label.into(),
+        };
+        if let Some(choice) = candidates.iter_mut().find(|c| c.name == name) {
+            choice.aliases.push(transform);
+        } else {
+            candidates.push(Choice {
+                transform,
+                name,
+                aliases: Vec::new(),
+            });
+        }
+    }
+
+    (candidates, rank.finish())
 }

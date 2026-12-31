@@ -182,3 +182,117 @@ fn document_marks_and_escape_sequences_are_not_filename_evidence() {
         "UTF-8"
     );
 }
+
+#[test]
+fn cp437_matches_python_standard_codec_in_both_directions() {
+    // Independent oracle: [ord(c) for c in bytes(range(256)).decode("cp437")].
+    let points: [u16; 256] = [
+        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24,
+        25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47,
+        48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70,
+        71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93,
+        94, 95, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112,
+        113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126, 127, 199, 252, 233,
+        226, 228, 224, 229, 231, 234, 235, 232, 239, 238, 236, 196, 197, 201, 230, 198, 244, 246,
+        242, 251, 249, 255, 214, 220, 162, 163, 165, 8359, 402, 225, 237, 243, 250, 241, 209, 170,
+        186, 191, 8976, 172, 189, 188, 161, 171, 187, 9617, 9618, 9619, 9474, 9508, 9569, 9570,
+        9558, 9557, 9571, 9553, 9559, 9565, 9564, 9563, 9488, 9492, 9524, 9516, 9500, 9472, 9532,
+        9566, 9567, 9562, 9556, 9577, 9574, 9568, 9552, 9580, 9575, 9576, 9572, 9573, 9561, 9560,
+        9554, 9555, 9579, 9578, 9496, 9484, 9608, 9604, 9612, 9616, 9600, 945, 223, 915, 960, 931,
+        963, 181, 964, 934, 920, 937, 948, 8734, 966, 949, 8745, 8801, 177, 8805, 8804, 8992, 8993,
+        247, 8776, 176, 8729, 183, 8730, 8319, 178, 9632, 160,
+    ];
+    let expected = String::from_utf16(&points).unwrap();
+    let bytes = (0..=255u8).collect::<Vec<_>>();
+    assert_eq!(decode_name(&bytes, "cp437").unwrap(), expected);
+    assert_eq!(encode_name(&expected, "ibm437").unwrap(), bytes);
+}
+
+#[test]
+fn reject_lossy_or_unsupported_repairs() {
+    for (name, from) in [
+        ("失�", "UTF-8"),
+        ("¥", "Shift_JIS"),
+        ("中文", "latin1"),
+        ("ok", "nonsense"),
+    ] {
+        assert!(repair(name, from, "UTF-8").is_none());
+    }
+}
+
+#[test]
+fn ambiguous_ancestor_needs_independent_branches_and_preserves_a_utf8_suffix() {
+    let bytes = [
+        "目录/2024/图片.jpg",
+        "目录/相册/游戏说明.txt",
+        "目录/相册/简体中文说明.txt",
+        "目录/资料/中文测试文件.txt",
+    ]
+    .map(|name| encode_name(name, "GB18030").unwrap());
+    let suffix = [
+        encode_name("目录/", "GB18030").unwrap(),
+        "2025/春🎁.txt".as_bytes().to_vec(),
+    ]
+    .concat();
+    let marked = std::str::from_utf8(&bytes[0]).unwrap();
+    let mut rows = bytes.iter().map(|b| raw(b)).collect::<Vec<_>>();
+    let same_branch = Analysis::paths(rows[..3].iter().copied());
+    assert_eq!(same_branch.decode(0, rows[0]).as_deref(), Some(marked));
+    rows.push(raw(&suffix));
+    rows.push(NameInput {
+        raw: &bytes[0],
+        native: Some(marked),
+    });
+    let paths = Analysis::paths(rows.iter().copied());
+    assert_eq!(
+        paths.decode(0, rows[0]).as_deref(),
+        Some("目录/2024/图片.jpg"),
+        "{:?}",
+        paths.decisions
+    );
+    assert_eq!(
+        paths.decode(4, rows[4]).as_deref(),
+        Some("目录/2025/春🎁.txt")
+    );
+    assert_eq!(paths.decode(5, rows[5]).as_deref(), Some(marked));
+    let fields = Analysis::fields(rows.iter().copied());
+    assert_eq!(fields.decode(0, rows[0]).as_deref(), Some(marked));
+}
+
+#[test]
+fn profile_ranking_agrees_with_explicit_previews_without_promoting_weak_guesses() {
+    let mut overrides = 0;
+    for codec in ["GB18030", "Big5", "Shift_JIS", "EUC-JP", "EUC-KR", "UTF-8"] {
+        for pair in [
+            "文件",
+            "保存",
+            "設定",
+            "资料",
+            "文件夹",
+            "音声",
+            "인쇄",
+            "정보",
+            "東京",
+            "設定画面",
+        ] {
+            let Some(bytes) = encode_name(pair, codec) else {
+                continue;
+            };
+            let (decision, profile) = detect_with_profile(&bytes);
+            let (_, preview) = decode_candidates(&bytes, decision);
+            assert_eq!(
+                profile.map(|p| (p.score, p.margin)),
+                preview.map(|p| (p.score, p.margin))
+            );
+            if decision.evidence == Evidence::CharacterProfile {
+                overrides += 1;
+                assert!(decision.confidence < 0.7);
+                assert_eq!(decision.encoding, profile.unwrap().encoding);
+            }
+            if codec == "UTF-8" {
+                assert!(profile.is_none());
+            }
+        }
+    }
+    assert!(overrides > 0);
+}

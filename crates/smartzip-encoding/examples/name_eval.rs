@@ -164,7 +164,13 @@ fn predictions(input: &[Entry]) -> Vec<(Option<String>, f32)> {
         })
         .collect()
 }
-fn score(label: &str, archives: &[Vec<Entry>]) {
+fn score(
+    label: &str,
+    archives: &[Vec<Entry>],
+    min_correct: usize,
+    min_full: usize,
+    max_wrong: usize,
+) {
     let (mut count, mut correct, mut wrong70, mut wrong90, mut full) = (0, 0, 0, 0, 0);
     for input in archives {
         let mut all = true;
@@ -192,19 +198,28 @@ fn score(label: &str, archives: &[Vec<Entry>]) {
         }
     }
     println!("{label:15} exact={correct}/{count}, wrong>=70={wrong70}, wrong>=90={wrong90}, full={full}/{}",archives.len());
+    assert!(
+        correct >= min_correct && full >= min_full && wrong70 <= max_wrong,
+        "{label}"
+    );
+}
+
+#[test]
+fn regression_limits() {
+    main();
 }
 fn main() {
     let rows: Vec<Vec<Entry>> = SOURCES
         .iter()
         .map(|(label, names)| names.iter().map(|s| encode(label, s)).collect())
         .collect();
-    score("uniform", &rows);
+    score("uniform", &rows, 84, 7, 0);
     let singles: Vec<_> = rows.iter().flatten().map(|e| vec![e.clone()]).collect();
-    score("single", &singles);
+    score("single", &singles, 81, 81, 0);
     let mixed: Vec<_> = (0..12)
         .map(|i| rows.iter().map(|row| row[i].clone()).collect())
         .collect();
-    score("mixed", &mixed);
+    score("mixed", &mixed, 81, 9, 0);
     let one_off: Vec<_> = rows
         .iter()
         .enumerate()
@@ -214,16 +229,27 @@ fn main() {
             v
         })
         .collect();
-    score("one-off", &one_off);
+    score("one-off", &one_off, 90, 6, 0);
     let check: Vec<Vec<Entry>> = CHECK
         .iter()
         .map(|(label, names)| names.iter().map(|s| encode(label, s)).collect())
         .collect();
-    score("check-uniform", &check);
+    score("check-uniform", &check, 56, 7, 0);
     let check_mixed: Vec<_> = (0..8)
         .map(|i| check.iter().map(|row| row[i].clone()).collect())
         .collect();
-    score("check-mixed", &check_mixed);
+    score("check-mixed", &check_mixed, 52, 6, 0);
+    for (label, groups, floor) in [("titles", TITLES, 107), ("fields", FIELDS, 81)] {
+        let rows: Vec<_> = groups
+            .iter()
+            .flat_map(|&(codec, names)| {
+                names
+                    .split_whitespace()
+                    .map(move |name| vec![encode(codec, name)])
+            })
+            .collect();
+        score(label, &rows, floor, floor, 1);
+    }
 }
 
 // A second regression set for small names and extension-byte ambiguity. Include
@@ -319,5 +345,51 @@ const CHECK: &[(&str, &[&str])] = &[
             "résultats.xlsx",
             "Album／写真/春の雪.m4a",
         ],
+    ),
+];
+
+// Independent short-field sources, with and without name extensions.
+const TITLES: &[(&str, &str)] = &[
+    ("GB18030", "目录 图片 小说 封面 字幕 资源 角色 人物 初始 特典 配音 剧情 音频 补丁 图集 字体 游戏 攻略 字典 美术"),
+    ("Big5", "目錄 圖片 小說 封面 字幕 資源 角色 人物 初始 特典 配音 劇情 音訊 補丁 圖集 字體 遊戲 攻略 字典 美術"),
+    ("Shift_JIS", "背景 画像 特典 音声 原画 台本 立絵 本体 登場 人物 作品 設定 資料 修正 読本 演出 壁紙 音源 動画 素材"),
+    ("EUC-JP", "背景 画像 特典 音声 原画 台本 立絵 本体 登場 人物 作品 設定 資料 修正 読本 演出 壁紙 音源 動画 素材"),
+    ("EUC-KR", "게임 사진 음성 설정 일러스트 동영상 파일 실행 배경 음악 자료 책 표지 작품 수정 번역 한글 패치 자막 만화"),
+    ("UTF-8", "背景 素材 目录 图片 ½ 日本語 파일 음악 résumé café"),
+    ("windows-1252", "été musée café côté façon façade père Noël élève coût"),
+    ("windows-1251", "фото книга текст музыка образ игра урок архив файл папка"),
+];
+const FIELDS: &[(&str, &str)] = &[
+    (
+        "GB18030",
+        "夜航 山间来信 冬日小镇 片尾曲 隐藏关卡 配置文件 剧院 文件夹 资料集 归途 北站 章节",
+    ),
+    (
+        "Big5",
+        "夜航 山間來信 冬日小鎮 片尾曲 隱藏關卡 配置檔案 劇院 資料夾 資料集 歸途 北站 章節",
+    ),
+    (
+        "Shift_JIS",
+        "光 星の旅人 案内書 冒険日誌 起動用 白昼夢 語り手 登録 曲名 設計図 追憶 終章",
+    ),
+    (
+        "EUC-JP",
+        "夏 少女の記憶 古い町 港町 写真集 補足説明 夜明け 操作方法 旅路 誕生日 付属品 朗読",
+    ),
+    (
+        "EUC-KR",
+        "별 기차역 이야기 여행자 마지막 음악회 이름표 노래책 제목 밤하늘 초대장 사진첩",
+    ),
+    (
+        "UTF-8",
+        "Ångström ½ Straße àçai 海図 オト 雨天 追光 회의실 Добрый café-01 風と空",
+    ),
+    (
+        "windows-1251",
+        "библиотека песня новый сюжет окно архивы голос город кино музыка-2 берег юг",
+    ),
+    (
+        "windows-1252",
+        "élégie Rêve rôle forêt-12 garçon schön Frühling Noël-02 île succès cœur étude",
     ),
 ];

@@ -224,6 +224,12 @@ impl Preview {
                     preview.confidence * 100.0,
                     preview.automatic
                 );
+                if let Some(profile) = preview.local_profile {
+                    println!(
+                        "  local CJK v{}  {}  score {:.2}  margin {:.2}",
+                        preview.scorer_version, profile.encoding, profile.score, profile.margin
+                    );
+                }
                 if preview.selected.as_ref() != Some(&preview.automatic) {
                     println!(
                         "  selected  {:?}",

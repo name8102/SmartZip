@@ -2,11 +2,13 @@
 //! detector can operate on ordinary byte strings; no ZIP or filesystem types.
 mod repair;
 pub use repair::{decode_name, encode_name, repair, supported, Choice, NameTransform};
+mod profile;
+pub use profile::{Profile, SCORER_VERSION};
 mod analysis;
 pub use analysis::{Analysis, Decision, Evidence, NameInput};
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 mod text;
-pub use analysis::detect;
+pub use analysis::{decode_candidates, detect, detect_with_profile};
 pub use repair::{diagnose, repair_candidates, Damage, Search};
 pub use text::{
     decode_as, decode_document, document_bom, probe_document, Document, DocumentProbe, Extent,

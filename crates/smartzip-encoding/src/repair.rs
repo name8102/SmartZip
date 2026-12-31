@@ -325,35 +325,3 @@ pub fn repair_candidates(text: &str, search: Search<'_>) -> Vec<Choice> {
     }
     results
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn double_decoding_is_reversible() {
-        for label in ["latin1", "CP437", "windows-1252"] {
-            let text = "Résumé et café";
-            let wrong = decode_name(text.as_bytes(), label).unwrap();
-            assert_eq!(repair(&wrong, label, "UTF-8").unwrap(), text);
-            assert_eq!(repair(text, "UTF-8", label).unwrap(), wrong);
-            assert!(repair_candidates(&wrong, Search::Explore)
-                .iter()
-                .any(|v| v.name == text));
-        }
-        let chinese = "照片/春天.jpg";
-        let wrong = decode_name(chinese.as_bytes(), "latin1").unwrap();
-        assert_eq!(repair(&wrong, "latin1", "UTF-8").unwrap(), chinese);
-        assert!(repair("失�", "UTF-8", "GBK").is_none());
-        assert!(repair("¥", "Shift_JIS", "UTF-8").is_none());
-        assert!(repair("中文", "latin1", "UTF-8").is_none());
-        assert!(repair("ok", "nonsense", "UTF-8").is_none());
-    }
-    #[test]
-    fn cp437_is_a_bijection() {
-        let raw: Vec<u8> = (0..=255).collect();
-        assert_eq!(
-            encode_name(&decode_name(&raw, "cp437").unwrap(), "CP437").unwrap(),
-            raw
-        );
-    }
-}
