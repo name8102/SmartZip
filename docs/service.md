@@ -23,16 +23,17 @@ Rust 服务优先用与安装包同版本的 [smartzip-sdk](../crates/smartzip-s
 - 需要进度时给 `Client` 注册 `on_progress`。回调只含当前阶段、从 0 开始的嵌套深度和可选的阶段百分比；切换阶段或归档时重新计量，不能当作整批完成度。直接调用 `service` 时，解压请求设 `"events": true` 复用 CLI 的 JSON Lines 流，最终 `result` 记录内的同名字段才是报告，仍需核对进程退出状态。
 - SDK 默认沿用服务的密码记忆。调用 `Client::with_temporary_password()` 后仍可读取已有候选，显式传给解压的密码不再保存或同步；这不关闭操作历史，也不影响显式 `add_password`。用 `error.downcast_ref::<ArchivePassword>()` 区分 `Required`、`Wrong` 和 `Indeterminate`，最后一种也可能是加密数据损坏。
 - 需要逐层业务判断时用 [`Client::expand`](../crates/smartzip-sdk/src/client/traversal.rs)。同层分组由服务在已写出成员中完成；`output_groups[].members` 是按报告顺序拼接各清单中 `written` 成员后的零基位置，必须恰好覆盖每个文件一次。回调可保留、探测、展开或保留并展开一组。每个结果叶子保留原始选区索引。只需去掉一个作品的外包装时用 `peel`；`Boundary::Layer` 拆一层，`SingleChain` 遇到多个独立组或目录分支即停。返回 `None` 表示保留来源。
-- 两种遍历均用 `with_limits` 约束整个操作，限制层深、嵌套打开次数和累计暂存条目数，按需设置累计字节上限。只有遇到密码挑战才执行传入的凭据 future，之前已完成的层不会因补密码而重解。不可恢复的错误会撤销未接管的暂存；需要各自确认的作品应各自发起操作。
+- 自动递归和宿主逐层处理均用 `with_limits` 约束整个操作。根的深度为 0；`depth: 0` 只拆外包，`depth: 1` 再拆一层，边界上的内容作为叶子保留。每次打开后代候选、创建条目和写出字节都会累计计费，释放暂存不退还预算。只有遇到密码挑战才执行传入的凭据 future，之前已完成的层不会因补密码而重解。不可恢复的错误会撤销未接管的暂存；需要各自确认的作品应各自发起操作。
 - `stream`：[Decoder](../crates/smartzip-sdk/src/stream.rs) 通过原生成员流将指定成员交给调用方。写入暂存，`finish()` 成功后再发布。可通过 `SMARTZIP`、`SMARTZIP_STREAM` 固定两个可执行文件；默认在 PATH 查找。
 
 默认特性只有序列化契约，供自行监督进程的调用者使用 `Request::selected` 和 `Report`。直接嵌入时用 `smartzip_engine::root_inputs::group_selected_inputs`、`ExplicitVolumes` 和 `CompiledRunPolicy::without_root_discovery`。
 
 - `protocol: "v2"` 必填，版本不符时不能尝试整包回退。默认 `inputs_mode: "authorized"` 表示一个按物理顺序授权的卷组，即使单文件也不补读相邻文件。`groups` 对绝对规范路径分组，逐组检查 `category`。`selection` 用于一次处理多个来源，仅从选区配卷；只有受信任的本地调用才能指定 `discover` 从同目录补卷。
 - 用 `detect` 取得 `payloads`，探测的 `not_found` 表示没有归档证据，不等于文件损坏。一个载体有多个独立归档时，`list` 返回 `ambiguous_payload` 和候选，重试时传 `payload: 候选.id`。不要传偏移量。用 `test` 校验显式来源。
-- 成员选取必须把 `list` 的 `catalog_id` 和非空 `members` 一起传给 `extract`，索引来自 `entries[].native.reference.index`。选定了载荷，还需传相同 `payload`。收到 `stale_catalog` 后重新列出，请用户确认，不要重放旧索引。全选也可带目录版本。递归仅从选中的成员出发，索引不传给下一层。
+- 成员选取必须把 `list` 的 `catalog_id` 和非空 `members` 一起传给 `extract`，索引来自 `entries[].native.reference.index`。选中目录会包含严格后代，不包含同名文件。选定了载荷，还需传相同 `payload`。收到 `stale_catalog` 后重新列出，请用户确认，不要重放旧索引。全选也可带目录版本。递归仅从选中的成员出发，索引不传给下一层。
 - 仅 `extract` 需要输出目录。使用新的私有目录，检查进程与 `status == "completed"`、`failed_count == 0`、根身份及 `archive_results[].manifest` 再发布。失败时可能已写入部分文件。使用 `category`、卷组的 `error_category` 和 `member_failures[].category`，不要解析自然语言。输出策略 `destination` 可选 `parent`、`exact`、`merge`，与 `layout` 分开设置。
-- 默认只解一层。用 `recursive` 展开后代；`keep_extensions` 保留指定后缀；`keep_nested: false` 才删除完整交付的内部归档。`root_scan`、`nested_scan` 分别控制外层与内层扫描；`max_nested_candidates` 限制候选数。默认拒绝链接和特殊成员。详见[配置](configuration.md)与 [Rules 定义](../crates/smartzip-sdk/src/lib.rs)。
+- 默认只解一层。用 `recursive` 展开后代；`keep_extensions` 保留指定后缀；`keep_nested: false` 才删除完整交付的内部归档。`root_scan`、`nested_scan` 分别控制外层与内层扫描；非交互服务拒绝 `ask`，请先探测再显式选择。`max_nested_candidates` 限制候选数。默认拒绝链接和特殊成员。详见[配置](configuration.md)与 [Rules 定义](../crates/smartzip-sdk/src/lib.rs)。
+- 启用输出计量时，报告 `usage` 中的 `files`、`bytes`、`nested_candidates` 包含未交付尝试的消耗；未计量的直写路径为 null。SDK 会在补密码重试前扣除用量，耗尽后不得把剩余 0 当作无限额度发给服务。宿主逐层处理时，SDK 以 `nested_layer: true` 请求仅从获准输入中打开下一层，每个独立载荷分别占用候选额度；这不授予清理输入或发现邻近卷的权限。
 - `require_name_decision: true` 或 `Client::require_name_decision()` 遇到混合或可疑名称会返回 `needs_name_decision`。检查后用 `encoding` 或 `Client::with_encoding` 指定编码，或在确认后接受自动判断。通用字节识别、文本和元数据修复不需要启动归档进程，见[名称判断](name-encoding.md)。
 - `list`、`test`、`extract` 的可选 `password` 是非空单行字符串，空格原样保留。默认先作为候选保存，验证成功再建立归档关联；`temporary: true` 不保存新密码。无需持久状态时用 `--stateless` 代替 `--db`。
 

@@ -609,3 +609,70 @@ async fn selected_wrappers_keep_the_inner_set_and_ignore_but_preserve_sidecars()
         }
     }
 }
+
+#[tokio::test]
+async fn selected_cleanup_removes_only_the_owned_fully_expanded_child() {
+    use smartzip_config::Cleanup;
+    use smartzip_engine::{layout::OutputLayoutPolicy, planning::PlanOptions};
+    let dir = tempfile::tempdir().unwrap();
+    let db = SmartZipDb::in_memory().unwrap();
+    let passwords = PasswordService::new(PasswordRepository::new(db.connection()));
+    let backend = router();
+    let input = dir.path().join("outer.zip");
+    let inner = archive(&[("page.txt", b"verified")]);
+    let original = archive(&[("inner.zip", &inner), ("omit", b"not selected")]);
+    fs::write(&input, &original).unwrap();
+    for reused in [false, true] {
+        let output = dir.path().join(if reused { "reuse" } else { "fresh" });
+        let child = output.join("outer/inner.zip");
+        if reused {
+            fs::create_dir_all(child.parent().unwrap()).unwrap();
+            fs::write(&child, &inner).unwrap();
+        }
+        let result = SmartZipEngine::default()
+            .with_plan_options(PlanOptions {
+                layout: Some(OutputLayoutPolicy::Raw),
+                indices: vec![0],
+                ..Default::default()
+            })
+            .with_manifest(true)
+            .with_nested_cleanup(Cleanup::Delete)
+            .with_source_recycling(true)
+            .with_archive_recycler(std::sync::Arc::new(fs::remove_file))
+            .extract(
+                &backend,
+                &passwords,
+                request(vec![input.clone()], &output, vec![]),
+                Default::default(),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            result.status,
+            TaskCompletionStatus::Completed,
+            "{:?}",
+            result.archive_results
+        );
+        assert_eq!(fs::read(&input).unwrap(), original);
+        assert!(!output.join("outer/omit").exists());
+        let root = &result.archive_results[0];
+        let item = root
+            .manifest
+            .as_ref()
+            .unwrap()
+            .iter()
+            .find(|m| m.index == Some(0))
+            .unwrap();
+        assert_eq!(item.present, reused);
+        assert!(!item.deliver);
+        assert_eq!(child.exists(), reused);
+        assert_eq!(
+            fs::read(output.join("outer/inner/page.txt")).unwrap(),
+            b"verified"
+        );
+        if reused {
+            assert_eq!(fs::read(&child).unwrap(), inner);
+        }
+    }
+}

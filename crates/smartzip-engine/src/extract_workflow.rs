@@ -21,7 +21,7 @@ use crate::{
     CandidateSource, EmbeddedSelectionChoice, ExtractInteraction, ExtractObserver,
     ExtractWorkflowRequest, ExtractWorkflowResult, ExtractionCandidate, SmartZipEngine,
 };
-use futures_util::{stream::FuturesUnordered, StreamExt};
+use futures_util::{stream, StreamExt};
 use smartzip_archive::{ArchiveExecutor, ArchiveListing, ListRequest};
 use smartzip_config::{self as config, DuplicatePolicy};
 use smartzip_core::{
@@ -191,7 +191,8 @@ pub(crate) async fn run(
     let options = &engine.plan_options;
     let mut stems = HashSet::new();
     let names = crate::member_output::Names::new(&base);
-    let ordered = groups.len() > 1
+    let ordered = request.limits.max_output_bytes == 0
+        && groups.len() > 1
         && (options.destination != crate::planning::DestinationIntent::Parent
             || options.flatten
             || options.relative_to.is_some()
@@ -237,40 +238,55 @@ pub(crate) async fn run(
         scanner,
         patterns: Arc::new(patterns),
     };
-    let mut lanes = FuturesUnordered::new();
-    for (order, group) in groups.into_iter().enumerate() {
-        let (root, control) = batch
-            .manager
-            .register(group.clone(), cancellation.child_token());
-        let listener = events.clone();
-        let batch = &batch;
-        lanes.push(async move {
-            let manager = batch.manager.clone();
-            let root_id = root.clone();
-            let events = EventSink::new(Some(Arc::new(move |event| {
-                manager.event(&root_id, event);
-                listener.push(event.clone());
-            })));
-            let context = batch.backend.begin_task_with_cancellation(
-                batch.task.clone(),
-                Arc::new(events.clone()),
-                control.token.clone(),
-            );
-            let lane = Lane {
-                order,
-                batch,
-                root,
-                control,
-                events,
-                context,
-            };
-            let reports = lane.run(group.inputs).await;
-            if let Some(turns) = &batch.turns {
-                turns.finish(order);
+    // A byte cap is cumulative, not a pool of refundable scratch space.
+    // Interleaving chunks from several roots could otherwise exhaust it
+    // without completing even the first archive that would fit on its own.
+    let concurrency = if request.limits.max_output_bytes != 0 {
+        1
+    } else {
+        groups.len().max(1)
+    };
+    let lanes: Vec<_> = groups
+        .into_iter()
+        .map(|group| {
+            let (root, control) = batch
+                .manager
+                .register(group.clone(), cancellation.child_token());
+            (group, root, control)
+        })
+        .collect();
+    let mut lanes = stream::iter(lanes.into_iter().enumerate())
+        .map(|(order, (group, root, control))| {
+            let listener = events.clone();
+            let batch = &batch;
+            async move {
+                let manager = batch.manager.clone();
+                let root_id = root.clone();
+                let events = EventSink::new(Some(Arc::new(move |event| {
+                    manager.event(&root_id, event);
+                    listener.push(event.clone());
+                })));
+                let context = batch.backend.begin_task_with_cancellation(
+                    batch.task.clone(),
+                    Arc::new(events.clone()),
+                    control.token.clone(),
+                );
+                let lane = Lane {
+                    order,
+                    batch,
+                    root,
+                    control,
+                    events,
+                    context,
+                };
+                let reports = lane.run(group.inputs).await;
+                if let Some(turns) = &batch.turns {
+                    turns.finish(order);
+                }
+                reports
             }
-            reports
-        });
-    }
+        })
+        .buffer_unordered(concurrency);
     let mut result = ExtractWorkflowResult {
         usage: None,
         task_id: task.clone(),

@@ -225,3 +225,90 @@ fn incomplete_volume_is_not_a_loose_leaf() -> anyhow::Result<()> {
             Ok(())
         })
 }
+
+#[test]
+#[ignore = "set SMARTZIP to the matching CLI built alongside its native worker"]
+fn automatic_and_host_driven_depth_and_payload_limits_agree() -> anyhow::Result<()> {
+    use smartzip_sdk::probe::Detection;
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().canonicalize()?;
+    let stage = dir.join("stage");
+    fs::create_dir(&stage)?;
+    let mut carrier = b"MZ synthetic carrier".to_vec();
+    for name in ["first", "second"] {
+        fs::write(dir.join(name), name)?;
+        let zip = format!("{name}.zip");
+        pack(&dir, name, &zip)?;
+        carrier.extend(fs::read(dir.join(zip))?);
+        carrier.extend(b"padding");
+    }
+    fs::write(dir.join("carrier.bin"), &carrier)?;
+    pack(&dir, "carrier.bin", "outer.zip")?;
+    let client = Client::new(dir.join("state")).with_detection(Detection::Deep);
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let groups = client.groups(&[dir.join("outer.zip")]).await?;
+            for (depth, nested) in [(0, 0), (1, 1), (1, 2)] {
+                let client = client.clone().with_limits(Limits {
+                    depth,
+                    nested,
+                    ..Default::default()
+                });
+                let automatic = client
+                    .extract(
+                        &groups[0],
+                        &stage,
+                        None,
+                        Extraction {
+                            traversal: Traversal::Recursive,
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .map(|d| {
+                        d.files
+                            .iter()
+                            .map(|(path, _)| fs::read(path).unwrap())
+                            .collect::<Vec<_>>()
+                    });
+                let host = client
+                    .expand(
+                        Selection::Identified(&groups[0]),
+                        &stage,
+                        None,
+                        async { Ok(None) },
+                        |layer| {
+                            assert_eq!(layer.depth, 1);
+                            assert!(layer.depth <= depth);
+                            Ok(Decision::Open)
+                        },
+                    )
+                    .await
+                    .map(|d| {
+                        d.files
+                            .iter()
+                            .map(|f| fs::read(&f.path).unwrap())
+                            .collect::<Vec<_>>()
+                    });
+                for result in [automatic, host] {
+                    if nested == 1 {
+                        let error = result.unwrap_err();
+                        assert_eq!(
+                            error.downcast_ref::<ServiceFailure>().unwrap().category,
+                            "resource_limit"
+                        );
+                    } else if depth == 0 {
+                        assert_eq!(result?, [carrier.clone()]);
+                    } else {
+                        let mut files = result?;
+                        files.sort();
+                        assert_eq!(files, [b"first".to_vec(), b"second".to_vec()]);
+                    }
+                }
+                assert_eq!(fs::read_dir(&stage)?.count(), 0);
+            }
+            Ok(())
+        })
+}
