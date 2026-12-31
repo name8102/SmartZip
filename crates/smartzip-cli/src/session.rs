@@ -3,68 +3,23 @@
 mod memory;
 use memory::Credentials;
 pub(super) use memory::Memory;
-use serde::Deserialize;
 use serde_json::{json, Value};
 use smartzip_archive::{
     session::{ArchiveSession, OpenOptions, StageControl},
     EntryKind,
 };
 use smartzip_core::{EncodingMode, SmartZipError};
+use smartzip_sdk::{
+    session::{Entry, Extraction, Request, MAX_MEMBERS, MAX_REPORT},
+    MAX_REQUEST as MAX_CONTROL,
+};
 use std::{
     io::{self, BufRead, Read, Write},
     path::PathBuf,
 };
 use tokio_util::sync::CancellationToken;
 
-const MAX_CONTROL: u64 = 4 * 1024 * 1024;
-const MAX_REPORT: usize = 64 * 1024 * 1024;
-const MAX_MEMBERS: usize = 100_000;
 type WireResult<T> = Result<T, &'static str>;
-
-#[derive(Deserialize)]
-#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
-enum Request {
-    Open {
-        protocol: smartzip_sdk::Protocol,
-        payload: Option<String>,
-        inputs: Vec<PathBuf>,
-        password: Option<String>,
-        encoding: Option<String>,
-        temporary: Option<bool>,
-        max_bytes: Option<u64>,
-    },
-    Read {
-        index: u32,
-        offset: u64,
-        length: usize,
-    },
-    Prefix {
-        index: u32,
-        length: usize,
-    },
-    ExtractPartialControlled {
-        members: Vec<u32>,
-        output: PathBuf,
-    },
-    ExtractControlled {
-        members: Vec<u32>,
-        output: PathBuf,
-    },
-    ExtractPartial {
-        members: Vec<u32>,
-        output: PathBuf,
-    },
-    Extract {
-        members: Vec<u32>,
-        output: PathBuf,
-    },
-    Test {
-        members: Option<Vec<u32>>,
-    },
-    Metrics,
-    Release,
-    Close,
-}
 
 fn error(e: SmartZipError) -> &'static str {
     use SmartZipError::*;
@@ -139,11 +94,21 @@ impl Reply {
             if i != 0 {
                 header.push(b',');
             }
-            serde_json::to_writer(&mut header,&json!({
-                "index":n.reference.index,"path":e.path.to_string_lossy(),"kind":kind,
-                "directory":n.kind==EntryKind::Directory,"size":e.uncompressed_size,
-                "compressed_size":e.compressed_size,"encrypted":n.encrypted,"crc":n.crc,"modified":n.modified,
-            })).map_err(|_|"invalid_member")?;
+            serde_json::to_writer(
+                &mut header,
+                &Entry {
+                    index: n.reference.index.into(),
+                    path: e.path.to_string_lossy().as_ref(),
+                    kind,
+                    directory: n.kind == EntryKind::Directory,
+                    size: e.uncompressed_size,
+                    compressed_size: e.compressed_size,
+                    encrypted: n.encrypted,
+                    crc: n.crc,
+                    modified: n.modified,
+                },
+            )
+            .map_err(|_| "invalid_member")?;
             if header.len() + 3 > MAX_REPORT {
                 return Err("limit");
             }
@@ -317,10 +282,6 @@ async fn operate(
     credentials: &mut Credentials,
     memory: Option<&Memory>,
 ) -> WireResult<Reply> {
-    let partial = matches!(
-        request,
-        Request::ExtractPartial { .. } | Request::ExtractPartialControlled { .. }
-    );
     match request {
         Request::Read { index, .. } | Request::Prefix { index, .. } => {
             let chunk = match request {
@@ -342,10 +303,12 @@ async fn operate(
             reply.body = chunk.bytes;
             Ok(reply)
         }
-        Request::ExtractPartialControlled { members, output }
-        | Request::ExtractControlled { members, output }
-        | Request::ExtractPartial { members, output }
-        | Request::Extract { members, output } => {
+        Request::ExtractPartialControlled(data)
+        | Request::ExtractControlled(data)
+        | Request::ExtractPartial(data)
+        | Request::Extract(data) => {
+            let Extraction { members, output } = data;
+            let partial = request.partial();
             if members.is_empty()
                 || members.len() > MAX_MEMBERS
                 || !output.is_absolute()
@@ -559,11 +522,10 @@ pub(super) async fn run(memory: Option<Memory>) -> io::Result<()> {
         let response = if too_large {
             Err("limit")
         } else {
-            match serde_json::from_slice(&line) {
-                Ok(
-                    request @ (Request::ExtractControlled { .. }
-                    | Request::ExtractPartialControlled { .. }),
-                ) => controlled(&mut state, request, &mut stdin, &mut pending, &mut stdout).await?,
+            match serde_json::from_slice::<Request>(&line) {
+                Ok(request) if request.controlled() => {
+                    controlled(&mut state, request, &mut stdin, &mut pending, &mut stdout).await?
+                }
                 Ok(request) => handle(&mut state, request, CancellationToken::new(), None).await,
                 Err(_) if state.session.is_none() && !super::service::current_protocol(&line) => {
                     Err("protocol_mismatch")

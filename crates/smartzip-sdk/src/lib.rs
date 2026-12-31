@@ -7,6 +7,7 @@ pub mod probe;
 pub mod scan;
 pub mod schedule;
 mod selection;
+pub mod session;
 pub use selection::CatalogSelection;
 #[cfg(all(feature = "stream", unix))]
 pub mod stream;
