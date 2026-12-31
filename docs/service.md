@@ -43,7 +43,7 @@ Rust 服务优先用与安装包同版本的 [smartzip-sdk](../crates/smartzip-s
 
 ## 控制正在执行的解压
 
-为一次顺序工作流创建一个 `smartzip_sdk::client::Control::default()`，将克隆交给 `Client::with_control`。使用另一份句柄调用 `pause()`、`resume()`、`cancel()` 并检查 `state()`。不要跨并发任务复用。正在识别、分组、验证交付的工作会在下个安全边界停下；解压时保留原解码会话和输出锁，等待原生 worker 停止、写入排空、释放调度名额后，才从 `Pausing` 变为 `Paused`。恢复会重新竞争资源。取消不可逆，仍需等待工作流返回，由调用方决定已经交付的内容如何处理。重启后不能从原解码位置继续。
+为一次顺序工作流创建一个 `smartzip_sdk::client::Control::default()`，将克隆交给 `Client::with_control`。使用另一份句柄调用 `request_pause()`、`resume()`、`cancel()` 并检查 `state()`。`request_pause()` 立即发送请求，返回的 Future 仅在本次暂停确认后返回 true；恢复、取消或丢弃全部句柄可使等待提前返回 false。释放外部许可前仍需在调度锁内复核状态。不要跨并发任务复用。正在识别、分组、验证交付的工作会在下个安全边界停下；解压时保留原解码会话和输出锁，等待原生 worker 停止、写入排空、释放调度名额后，才从 `Pausing` 变为 `Paused`。恢复会重新竞争资源。取消不可逆，仍需等待工作流返回，由调用方决定已经交付的内容如何处理。重启后不能从原解码位置继续。
 
 直接监督子进程时用 `service --controlled`，只支持 `op=extract` 且 `events=true`。将请求写成单行 JSON 加换行，保持标准输入打开，随后每条指令写一个字节（无换行）：`p` 暂停、`r` 继续、`c` 取消；断开或无效指令也会请求取消。持续读取标准输出，避免阻塞进度、控制和报告。新增的 `control` 事件中 `sequence` 是本进程内从 1 开始的指令序号，`state` 为 `pausing`、`paused`、`running`（解除暂停）或 `cancelling`。只认最新指令的确认。已完成的工作可能先于控制请求返回；最终以唯一的 `result` 和退出码为准，130 表示取消。原始协议调用者自管暂存，不以取消代替回收。
 

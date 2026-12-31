@@ -1,11 +1,6 @@
 #![cfg(all(unix, feature = "client"))]
 use smartzip_sdk::client::{Client, Control, Extraction, Phase, Scope, ServiceFailure, State};
-use std::{
-    fs,
-    process::Command,
-    sync::atomic::{AtomicBool, Ordering},
-    time::Duration,
-};
+use std::{fs, process::Command, sync::Mutex, time::Duration};
 
 #[test]
 #[ignore = "set SMARTZIP to the matching CLI built alongside its native worker"]
@@ -39,40 +34,36 @@ fn controlled_delivery_waits_for_resume_and_cleans_up_on_cancel() -> anyhow::Res
     for cancel in [false, true] {
         let control = Control::default();
         let pause = control.clone();
-        let once = AtomicBool::new(false);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let once = Mutex::new(Some(tx));
         let client = Client::new(dir.join("state"))
             .with_control(control.clone())
             .on_progress(move |progress| {
-                if progress.phase == Phase::Extracting
-                    && progress.percent.is_some()
-                    && !once.swap(true, Ordering::Relaxed)
-                {
-                    pause.pause();
+                if progress.phase == Phase::Extracting && progress.percent.is_some() {
+                    if let Some(tx) = once.lock().unwrap().take() {
+                        assert!(tx.send(pause.request_pause()).is_ok());
+                    }
                 }
             });
         let groups = rt.block_on(client.groups(std::slice::from_ref(&archive)))?;
-        let result = std::thread::scope(|scope| {
-            let signal = scope.spawn(|| {
-                for _ in 0..500 {
-                    if control.state() == State::Paused {
-                        std::thread::sleep(Duration::from_millis(50));
-                        assert_eq!(control.state(), State::Paused);
-                        if cancel {
-                            control.cancel();
-                        } else {
-                            control.resume();
-                        }
-                        return;
-                    }
-                    std::thread::sleep(Duration::from_millis(10));
+        let result = rt.block_on(async {
+            let signal = async {
+                assert!(rx.await.unwrap().await);
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                assert_eq!(control.state(), State::Paused);
+                if cancel {
+                    control.cancel();
+                } else {
+                    control.resume();
                 }
-                control.cancel();
-                panic!("no park acknowledgment");
+            };
+            let delivery = client.extract(&groups[0], &out, None, Extraction::default());
+            let (result, ()) = tokio::join!(delivery, async {
+                tokio::time::timeout(Duration::from_secs(5), signal)
+                    .await
+                    .expect("no park acknowledgment");
             });
-            let delivery =
-                rt.block_on(client.extract(&groups[0], &out, None, Extraction::default()));
-            signal.join().unwrap();
-            delivery
+            result
         });
         if cancel {
             let error = result.err().unwrap();

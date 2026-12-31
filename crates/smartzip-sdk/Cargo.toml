@@ -17,3 +17,6 @@ libc = { workspace = true, optional = true }
 [features]
 client = ["dep:anyhow", "dep:tempfile", "dep:tokio"]
 stream = ["dep:anyhow", "dep:libc"]
+
+[dev-dependencies]
+tokio = { version = "1.45", features = ["time"] }

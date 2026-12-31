@@ -26,9 +26,21 @@ impl Control {
         self.0.borrow().1
     }
 
-    pub fn pause(&self) {
-        self.request(State::Pausing);
+    /// Request a pause immediately. The future reports whether that same
+    /// request reached a safe stop. A resumed or cancelled pause cannot
+    /// borrow a later acknowledgement, even if the receiver missed updates.
+    /// The future does not keep a dropped workflow alive.
+    pub fn request_pause(&self) -> impl std::future::Future<Output = bool> + Send + 'static {
+        let mut updates = self.0.subscribe();
+        let requested = self.request(State::Pausing);
+        async move {
+            updates
+                .wait_for(|&(epoch, state)| epoch != requested || state != State::Pausing)
+                .await
+                .is_ok_and(|snapshot| *snapshot == (requested, State::Paused))
+        }
     }
+
     pub fn resume(&self) {
         self.request(State::Running);
     }
@@ -36,18 +48,20 @@ impl Control {
         self.request(State::Cancelling);
     }
 
-    fn request(&self, next: State) {
+    fn request(&self, next: State) -> u64 {
+        let mut requested = 0;
         self.0.send_if_modified(|(epoch, current)| {
-            if matches!(current, State::Cancelling | State::Cancelled)
-                || *current == next
-                || (next == State::Pausing && *current == State::Paused)
-            {
-                return false;
+            let changed = !matches!(current, State::Cancelling | State::Cancelled)
+                && *current != next
+                && !(next == State::Pausing && *current == State::Paused);
+            if changed {
+                *epoch += 1;
+                *current = next;
             }
-            *epoch += 1;
-            *current = next;
-            true
+            requested = *epoch;
+            changed
         });
+        requested
     }
 
     fn parked(&self, epoch: u64) {
@@ -127,6 +141,27 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn pause_waiters_follow_their_own_epoch_without_retaining_the_workflow() {
+        let handle = Control::default();
+        let stale = handle.request_pause();
+        handle.resume();
+        let current = handle.request_pause();
+        let epoch = handle.0.borrow().0;
+        handle.parked(epoch);
+        assert!(!stale.await);
+        assert!(current.await);
+        assert!(handle.request_pause().await);
+        handle.resume();
+        let cancelled = handle.request_pause();
+        handle.cancel();
+        assert!(!cancelled.await);
+        let handle = Control::default();
+        let abandoned = handle.request_pause();
+        drop(handle);
+        assert!(!abandoned.await);
+    }
+
     #[test]
     fn pause_receipts_only_count_for_the_current_request() {
         // Enumerate user intent, delivery of the latest command, and both
@@ -142,7 +177,7 @@ mod tests {
             for _ in 0..6 {
                 match actions % 6 {
                     0 => {
-                        handle.pause();
+                        drop(handle.request_pause());
                         if expected == State::Running {
                             expected = State::Pausing;
                         }
