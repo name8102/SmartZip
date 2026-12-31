@@ -100,32 +100,38 @@ impl Target<'_> {
         );
         let selected: HashSet<_> = indices.iter().copied().collect();
         let mut expected = HashSet::new();
-        let mut directories = HashSet::new();
-        for entry in &catalog.entries {
-            if selected.contains(&entry.native.reference.index) && entry.is_dir {
-                directories.insert(entry.path.as_path());
-            }
-        }
+        let mut allowed_dirs = HashSet::new();
+        let directories: HashSet<_> = catalog
+            .entries
+            .iter()
+            .filter(|entry| entry.is_dir && selected.contains(&entry.native.reference.index))
+            .map(|entry| entry.path.as_path())
+            .collect();
         for entry in &catalog.entries {
             let index = entry.native.reference.index;
-            if !entry.is_dir
-                && (selected.contains(&index)
-                    || entry
-                        .path
-                        .ancestors()
-                        .any(|path| directories.contains(path)))
+            if selected.contains(&index)
+                || entry
+                    .path
+                    .parent()
+                    .is_some_and(|parent| parent.ancestors().any(|a| directories.contains(a)))
             {
-                expected.insert(index);
+                if entry.is_dir {
+                    allowed_dirs.insert(index);
+                } else {
+                    expected.insert(index);
+                }
             }
         }
-        for item in root
-            .manifest
-            .iter()
-            .flatten()
-            .filter(|m| m.status == "written")
-        {
+        // A collapsed directory can be absent, but it cannot authorize a
+        // same-named file. Published files must match the exact index set.
+        for item in root.manifest.iter().flatten() {
+            let allowed = match item.status.as_str() {
+                "written" => &mut expected,
+                "directory" => &mut allowed_dirs,
+                _ => continue,
+            };
             ensure!(
-                item.index.is_some_and(|i| expected.remove(&i)),
+                item.index.is_some_and(|i| allowed.remove(&i)),
                 "解压结果超出所选成员"
             );
         }
@@ -144,6 +150,7 @@ impl Client {
         self.phase(Phase::ReadingCatalog);
         let mut request = group.request(Operation::List)?;
         request.payload = payload.map(|p| p.id.clone());
+        request.rules.root_scan = scan(self.detection);
         request.rules.require_name_decision = self.require_name_decision;
         request.rules.encoding = self.encoding.clone();
         self.credential(&mut request, secret)?;
@@ -175,5 +182,63 @@ impl Client {
             id,
             entries: report.entries,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn receiving_a_directory_neither_requires_nor_accepts_a_same_named_file() {
+        let entries = ["docs", "docs", "docs/page", "docs2/page"]
+            .into_iter()
+            .enumerate()
+            .map(|(index, path)| {
+                serde_json::from_value(json!({
+                    "path": path, "is_dir": index == 1,
+                    "native": {"reference":{"catalog_id":"v","index":index},
+                        "kind":if index == 1 { "Directory" } else { "File" }}
+                }))
+                .unwrap()
+            })
+            .collect();
+        let catalog = Catalog {
+            inputs: vec!["/archive".into()],
+            payload: None,
+            selected: None,
+            encoding: None,
+            id: "v".into(),
+            entries,
+        };
+        let target = Target::Members {
+            catalog: &catalog,
+            indices: &[1],
+        };
+        // Test both missing and extra members, independently of the planner.
+        for mask in 0u32..16 {
+            let manifest = (0..4)
+                .filter(|i| mask & (1 << i) != 0)
+                .map(|i| {
+                    json!({
+                        "index":i, "original":catalog.entries[i].path, "present":true,
+                        "deliver":i != 1, "status": if i == 1 {"directory"} else {"written"}
+                    })
+                })
+                .collect::<Vec<_>>();
+            let report = serde_json::from_value(json!({
+                "status":"completed","archive_results":[{
+                    "catalog_id":"v","candidate":{"path":"/archive","depth":0},
+                    "status":"extracted","written":(mask & !2).count_ones(),"manifest":manifest
+                }]
+            }))
+            .unwrap();
+            assert_eq!(
+                target.verify(&report).is_ok(),
+                matches!(mask, 4 | 6),
+                "mask {mask}"
+            );
+        }
     }
 }

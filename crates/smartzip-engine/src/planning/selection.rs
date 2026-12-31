@@ -65,6 +65,7 @@ impl Selection {
             .iter()
             .map(|p| checked(p))
             .collect::<Result<HashSet<_>>>()?;
+        let mut indexed_dirs = Vec::new();
         let mut changed_dirs = BTreeMap::new();
         let relative = options.relative_to.as_deref().map(checked).transpose()?;
         let include = filters(&options.include).map_err(|e| SmartZipError::io(None, e))?;
@@ -83,8 +84,12 @@ impl Selection {
             unknown.remove(&id);
             if entry.is_dir {
                 if let Some(path) = member_output::usable(entry) {
-                    if selected_ids.remove(&id) {
-                        directories.insert(path.clone());
+                    // Keep the directory's index. Its path grants access only to
+                    // strict descendants, never a same-named file or peer directory.
+                    if directories.contains(&path) {
+                        selected_ids.insert(id);
+                    } else if selected_ids.contains(&id) {
+                        indexed_dirs.push(path.clone());
                     }
                     if let Some(name) = options.renames.get(&id) {
                         changed_dirs.insert(path, checked(name)?);
@@ -95,6 +100,7 @@ impl Selection {
         if let Some(id) = unknown.iter().next() {
             return Err(invalid(format!("no catalog member with index {id}")));
         }
+        directories.extend(indexed_dirs);
         let restrict = !options.indices.is_empty() || !directories.is_empty();
         let mut paths = Vec::with_capacity(listing.entries.len());
         let mut nonempty = HashSet::new();
@@ -122,7 +128,7 @@ impl Selection {
                 && !selected_ids.contains(&index)
                 && !path
                     .as_ref()
-                    .is_some_and(|p| p.ancestors().any(|p| directories.contains(p)))
+                    .is_some_and(|p| p.ancestors().skip(1).any(|p| directories.contains(p)))
             {
                 paths.push(row);
                 continue;
@@ -161,6 +167,7 @@ impl Selection {
             } else if !changed_dirs.is_empty() {
                 if let Some((parent, new)) = path
                     .ancestors()
+                    .skip(1)
                     .find_map(|p| changed_dirs.get(p).map(|new| (p, new)))
                 {
                     target = new.join(path.strip_prefix(parent).unwrap());
@@ -258,5 +265,85 @@ impl Selection {
             batch,
             content_files,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_subset_selects_exactly_its_members_and_descendants() {
+        // Declare the edges independently of path matching. Index order is
+        // deliberately different from catalog order. Two nodes share "a/".
+        let tree: &[(&str, bool, &[u32])] = &[
+            ("a", false, &[]),
+            ("a", true, &[2, 3, 4]),
+            ("a/b", false, &[]),
+            ("a/b", true, &[4]),
+            ("a/b/c", false, &[]),
+            ("a", true, &[2, 3, 4]),
+            ("ab/d", false, &[]),
+            ("empty", true, &[]),
+        ];
+        let listing: ArchiveListing = serde_json::from_value(serde_json::json!({
+            "format":"Zip", "entries":tree.iter().enumerate().rev().map(|(index,(path,dir,_))| {
+                serde_json::json!({"path":path, "is_dir":dir, "native":{
+                    "reference":{"catalog_id":"catalog","index":index},
+                    "kind":if *dir {"Directory"} else {"File"}
+                }})
+            }).collect::<Vec<_>>()
+        }))
+        .unwrap();
+        let select = |options: PlanOptions| {
+            Selection::new(
+                &listing,
+                Path::new("a.zip"),
+                Path::new("a"),
+                &options,
+                Placement::Root,
+            )
+            .unwrap()
+            .paths
+            .into_iter()
+            .filter(|p| p.target.is_some())
+            .map(|p| p.index)
+            .collect::<HashSet<_>>()
+        };
+        for mask in 1..1u32 << tree.len() {
+            let indices: Vec<_> = (0..tree.len() as u32)
+                .filter(|i| mask & (1 << i) != 0)
+                .collect();
+            let expected = indices
+                .iter()
+                .flat_map(|&i| std::iter::once(i).chain(tree[i as usize].2.iter().copied()))
+                .collect();
+            assert_eq!(
+                select(PlanOptions {
+                    indices,
+                    ..Default::default()
+                }),
+                expected,
+                "mask {mask}"
+            );
+        }
+        assert_eq!(
+            select(PlanOptions {
+                directories: vec!["a".into()],
+                ..Default::default()
+            }),
+            HashSet::from([1, 2, 3, 4, 5])
+        );
+        assert!(Selection::new(
+            &listing,
+            Path::new("a.zip"),
+            Path::new("a"),
+            &PlanOptions {
+                indices: vec![99],
+                ..Default::default()
+            },
+            Placement::Root
+        )
+        .is_err());
     }
 }

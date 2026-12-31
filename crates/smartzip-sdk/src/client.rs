@@ -257,6 +257,14 @@ pub struct Client {
     encoding: Option<String>,
 }
 
+fn scan(policy: Detection) -> Option<String> {
+    match policy {
+        Detection::Skip => Some("off".to_owned()),
+        Detection::Deep => Some("all".to_owned()),
+        Detection::Auto => None,
+    }
+}
+
 impl Client {
     /// State is private to this caller. The worker uses history.sqlite
     /// here; its executable defaults to smartzip or the SMARTZIP override.
@@ -648,11 +656,6 @@ impl Client {
             .tempdir_in(parent)?;
         request.output = Some(stage.path().to_owned());
         self.credential(&mut request, secret)?;
-        let scan = |policy| match policy {
-            Detection::Skip => Some("off".to_owned()),
-            Detection::Deep => Some("all".to_owned()),
-            Detection::Auto => None,
-        };
         request.rules = Rules {
             min_free_bytes: Some(self.min_free_bytes),
             reject_links: Some(true),

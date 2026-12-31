@@ -301,7 +301,9 @@ mod tests {
                 serde_json::from_value(req).unwrap(),
             )
         };
-        assert!(resolve(req.clone()).is_err());
+        let mut empty = req.clone();
+        empty["catalog_id"] = json!("a".repeat(64));
+        assert!(resolve(empty).is_err());
         req["members"] = json!([9, 7]);
         assert!(resolve(req.clone()).is_err());
         req["catalog_id"] = json!("a".repeat(64));
@@ -309,6 +311,11 @@ mod tests {
         req["temporary"] = json!(true);
         req["rules"] =
             json!({"recursive":true, "keep_extensions":["cbz"],"max_files":123, "layout":"raw"});
+        for key in ["root_scan", "nested_scan"] {
+            let mut ask = req.clone();
+            ask["rules"][key] = json!("ask");
+            assert!(resolve(ask).is_err());
+        }
         let (cli, cfg) = resolve(req).unwrap();
         assert!(cfg.values.extraction.recursion.enabled);
         assert_eq!(cfg.values.extraction.recursion.keep_extensions, ["cbz"]);

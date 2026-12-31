@@ -92,6 +92,12 @@ impl Session {
         }
     }
 
+    fn sent(&self, epoch: u64) {
+        let mut seq = self.0.lock().unwrap();
+        seq.0 += 1;
+        seq.1 = epoch;
+    }
+
     pub(super) async fn drive(&self, control: &Control, mut input: ChildStdin) {
         let mut updates = control.0.subscribe();
         let mut last = None;
@@ -103,11 +109,7 @@ impl Session {
                     State::Running => b'r',
                     _ => b'p',
                 };
-                {
-                    let mut seq = self.0.lock().unwrap();
-                    seq.0 += 1;
-                    seq.1 = epoch;
-                }
+                self.sent(epoch);
                 if input.write_all(&[byte]).await.is_err() {
                     break;
                 }
@@ -126,21 +128,58 @@ impl Session {
 mod tests {
     use super::*;
     #[test]
-    fn stale_ack_cannot_pause_a_later_attempt() {
-        let handle = Control::default();
-        let session = Session::default();
-        handle.pause();
-        *session.0.lock().unwrap() = (1, 1);
-        handle.resume();
-        handle.pause();
-        session.acknowledge(&handle, 1);
-        assert_eq!(handle.state(), State::Pausing);
-        *session.0.lock().unwrap() = (2, 3);
-        session.acknowledge(&handle, 2);
-        handle.pause();
-        assert_eq!(handle.state(), State::Paused);
-        handle.cancel();
-        handle.resume();
-        assert_eq!(handle.state(), State::Cancelling);
+    fn pause_receipts_only_count_for_the_current_request() {
+        // Enumerate user intent, delivery of the latest command, and both
+        // fresh and stale receipts. The model tracks a pending wire number,
+        // independently of how many user changes were coalesced in watch.
+        for trace in 0..6u32.pow(6) {
+            let handle = Control::default();
+            let session = Session::default();
+            let mut expected = State::Running;
+            let mut wire = 0;
+            let mut pending = None;
+            let mut actions = trace;
+            for _ in 0..6 {
+                match actions % 6 {
+                    0 => {
+                        handle.pause();
+                        if expected == State::Running {
+                            expected = State::Pausing;
+                        }
+                    }
+                    1 => {
+                        handle.resume();
+                        if expected != State::Cancelling {
+                            expected = State::Running;
+                            pending = None;
+                        }
+                    }
+                    2 => {
+                        handle.cancel();
+                        expected = State::Cancelling;
+                        pending = None;
+                    }
+                    3 => {
+                        wire += 1;
+                        session.sent(handle.0.borrow().0);
+                        pending = (expected == State::Pausing).then_some(wire);
+                    }
+                    action => {
+                        let reply = if action == 4 { wire } else { 1 };
+                        session.acknowledge(&handle, reply);
+                        if pending == Some(reply) {
+                            expected = State::Paused;
+                            pending = None;
+                        }
+                    }
+                }
+                assert_eq!(
+                    handle.state(),
+                    expected,
+                    "trace {trace}, remaining {actions}"
+                );
+                actions /= 6;
+            }
+        }
     }
 }

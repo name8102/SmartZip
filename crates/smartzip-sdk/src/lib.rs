@@ -156,6 +156,11 @@ impl Request {
             return Err(invalid("invalid service credential"));
         }
         let r = &self.rules;
+        // A service has no interaction channel. Never downgrade an explicit
+        // choice to the engine's default of processing all independent roots.
+        if r.root_scan.as_deref() == Some("ask") || r.nested_scan.as_deref() == Some("ask") {
+            return Err(invalid("service cannot prompt for an embedded archive"));
+        }
         if !extract
             && (r.destination.is_some()
                 || r.recursive
