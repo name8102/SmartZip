@@ -122,7 +122,7 @@ pub const SECTIONS: &[Section] = &[
             field!(
                 "extraction.output.incremental",
                 "目标文件增量",
-                "按路径和大小跳过，或额外核对归档提供的 CRC。",
+                "默认核对 CRC，无 CRC 不复用。仅按大小跳过时，不展开已有文件，也不清理来源。",
                 Kind::Choice(&[("size", "路径与大小"), ("crc", "CRC 校验"), ("off", "关闭")])
             ),
             field!(

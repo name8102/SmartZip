@@ -2,6 +2,8 @@
 
 pub mod embedded;
 pub mod error;
+mod names;
+pub use names::NameRules;
 pub mod progress;
 pub mod routing;
 pub mod source;
@@ -9,7 +11,7 @@ pub mod task;
 
 pub use embedded::{
     BusinessContainerKind, DetectionAction, DetectionDecision, DetectionKind, EmbeddedScanMode,
-    FindingSummary,
+    FindingSummary, PayloadRef,
 };
 pub use error::{io_category, Result, SmartZipError};
 pub use progress::{

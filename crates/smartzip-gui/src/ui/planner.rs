@@ -7,7 +7,7 @@ use gpui::component::input::InputEvent;
 use smartzip_config::{Conflict, Destination};
 use smartzip_engine::{
     layout::OutputLayoutPolicy as Layout,
-    planning::{PlanAction, PlanOptions, PlannedPath},
+    planning::{DestinationIntent, PlanAction, PlanOptions, PlannedPath},
 };
 use std::path::Path;
 use tokio_util::sync::CancellationToken;
@@ -133,7 +133,7 @@ impl Counts {
             }
             Reuse => self.reuse += 1,
             Ask => self.ask += 1,
-            Skip => self.skip += 1,
+            Skip | SkipSize => self.skip += 1,
             Reject => self.reject += 1,
         }
         self.conflicts += usize::from(!row.conflicts.is_empty());
@@ -321,7 +321,12 @@ impl Planner {
         let exclude = patterns(&self.exclude.read(cx).value());
         let cleanup = patterns(&self.cleanup.read(cx).value());
         let plan = self.edit();
-        plan.name = (!plan.here && !name.is_empty()).then_some(name);
+        plan.name = (matches!(
+            plan.destination,
+            DestinationIntent::Parent | DestinationIntent::Beside
+        ) && !plan.flatten
+            && !name.is_empty())
+        .then_some(name);
         plan.batch_root = (!batch.is_empty()).then(|| PathBuf::from(batch));
         plan.include = include;
         plan.exclude = exclude;
@@ -493,7 +498,6 @@ impl Planner {
         let base = PlanOptions::from_config(&resolved.values);
         let plan = self.edit();
         // Preserve explicit selection, member renames, filters and destination.
-        plan.here = false;
         plan.flatten = false;
         plan.layout = base.layout;
         plan.conflict = if base.conflict == Some(Conflict::Overwrite) {

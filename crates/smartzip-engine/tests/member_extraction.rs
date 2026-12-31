@@ -433,3 +433,179 @@ async fn overwrite_answer_does_not_replace_a_different_file_that_appeared_during
     assert_eq!(result.archive_results[0].written, 0);
     assert_eq!(fs::read(target).unwrap(), b"external replacement");
 }
+
+#[tokio::test]
+async fn equal_size_is_neither_child_authority_nor_permission_to_destroy_a_source() {
+    use smartzip_config::Incremental;
+    use smartzip_engine::{layout::OutputLayoutPolicy, planning::PlanOptions};
+    let dir = tempfile::tempdir().unwrap();
+    let db = SmartZipDb::in_memory().unwrap();
+    let passwords = PasswordService::new(PasswordRepository::new(db.connection()));
+    let backend = router();
+    let payload = |letter: &[u8]| archive(&[("set/game.bin", letter), ("set/data", letter)]);
+    let old = payload(b"A");
+    let new = payload(b"B");
+    assert_eq!(old.len(), new.len());
+    for (name, policy) in [("default", None), ("weak", Some(Incremental::Size))] {
+        let input = dir.path().join(format!("{name}.zip"));
+        fs::write(&input, archive(&[("wrapper/inner.zip", &new)])).unwrap();
+        let output = dir.path().join(name);
+        fs::create_dir_all(output.join("set")).unwrap();
+        fs::write(output.join("inner.zip"), &old).unwrap();
+        fs::write(output.join("set/game.bin"), b"A").unwrap();
+        fs::write(output.join("set/data"), b"A").unwrap();
+        let result = SmartZipEngine::default()
+            .with_plan_options(PlanOptions {
+                incremental: policy,
+                layout: Some(OutputLayoutPolicy::Smart),
+                ..Default::default()
+            })
+            .with_manifest(true)
+            .with_source_recycling(true)
+            .with_archive_recycler(std::sync::Arc::new(fs::remove_file))
+            .extract(
+                &backend,
+                &passwords,
+                request(vec![input.clone()], &output, vec![]),
+                ExtractInteraction::default(),
+                ExtractObserver::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            result.status,
+            TaskCompletionStatus::Completed,
+            "{:?}",
+            result.archive_results
+        );
+        assert_eq!(fs::read(output.join("inner.zip")).unwrap(), old);
+        for file in ["game.bin", "data"] {
+            assert_eq!(fs::read(output.join("set").join(file)).unwrap(), b"A");
+        }
+        if policy.is_some() {
+            assert!(input.exists());
+            assert_eq!(result.archive_results.len(), 1);
+            let skipped = &result.archive_results[0].manifest.as_ref().unwrap()[0];
+            assert_eq!(skipped.status, "size_skipped");
+            assert!(!skipped.deliver);
+            assert_eq!(fs::read_dir(&output).unwrap().count(), 2);
+        } else {
+            assert_eq!(result.archive_results.len(), 2);
+            assert_eq!(result.archive_results[0].incremental, 0);
+            for file in ["game.bin", "data"] {
+                assert_eq!(fs::read(output.join("set (2)").join(file)).unwrap(), b"B");
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn selected_wrappers_keep_the_inner_set_and_ignore_but_preserve_sidecars() {
+    use smartzip_engine::{
+        layout::OutputLayoutPolicy,
+        planning::{DestinationIntent, PlanOptions},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let db = SmartZipDb::in_memory().unwrap();
+    let passwords = PasswordService::new(PasswordRepository::new(db.connection()));
+    let backend = router();
+    let inner = archive(&[("作品/one.txt", b"1"), ("作品/two.txt", b"2")]);
+    let input = dir.path().join("outer.zip");
+    fs::write(
+        &input,
+        archive(&[
+            ("wrapper/inner.zip", &inner),
+            ("wrapper/.DS_Store", b"metadata"),
+            ("wrapper/omit.txt", b"not selected"),
+        ]),
+    )
+    .unwrap();
+    for (id, layout, destination, name, metadata, expected) in [
+        (
+            "plain",
+            OutputLayoutPolicy::Smart,
+            DestinationIntent::Parent,
+            None,
+            false,
+            "作品",
+        ),
+        (
+            "metadata",
+            OutputLayoutPolicy::Smart,
+            DestinationIntent::Parent,
+            None,
+            true,
+            "作品",
+        ),
+        (
+            "name",
+            OutputLayoutPolicy::Smart,
+            DestinationIntent::Parent,
+            Some("Forced"),
+            true,
+            "Forced",
+        ),
+        (
+            "exact",
+            OutputLayoutPolicy::Smart,
+            DestinationIntent::Exact,
+            None,
+            true,
+            "",
+        ),
+        (
+            "flat",
+            OutputLayoutPolicy::FlatSingle,
+            DestinationIntent::Parent,
+            None,
+            false,
+            "",
+        ),
+    ] {
+        let output = dir.path().join(id);
+        let engine = SmartZipEngine::default().with_plan_options(PlanOptions {
+            destination,
+            name: name.map(str::to_owned),
+            layout: Some(layout),
+            indices: if metadata { vec![0, 1] } else { vec![0] },
+            ..Default::default()
+        });
+        let req = request(vec![input.clone()], &output, vec![]);
+        let preview = engine
+            .plan_extraction(&backend, &passwords, req.clone(), Default::default(), None)
+            .await
+            .unwrap();
+        assert!(preview[0].paths[0].nested_pending);
+        assert!(preview[0].paths[2].target.is_none());
+        let result = engine
+            .extract(
+                &backend,
+                &passwords,
+                req,
+                Default::default(),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            result.status,
+            TaskCompletionStatus::Completed,
+            "{id}: {:?}",
+            result.archive_results
+        );
+        assert_eq!(result.archive_results.len(), 2);
+        let parent = output.join(name.unwrap_or(""));
+        assert_eq!(fs::read(parent.join("inner.zip")).unwrap(), inner);
+        if metadata {
+            assert_eq!(fs::read(parent.join(".DS_Store")).unwrap(), b"metadata");
+        }
+        assert!(!parent.join("omit.txt").exists());
+        for (file, bytes) in [("one.txt", b"1"), ("two.txt", b"2")] {
+            assert_eq!(
+                fs::read(output.join(expected).join(file)).unwrap(),
+                bytes,
+                "{id}"
+            );
+        }
+    }
+}

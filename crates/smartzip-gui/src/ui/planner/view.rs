@@ -26,7 +26,8 @@ fn action(row: &PlannedPath) -> &'static str {
         Write if !row.conflicts.is_empty() => "改名",
         Write => "写入",
         Directory => "目录",
-        Reuse => "复用",
+        Reuse => "校验一致",
+        SkipSize => "同大小跳过",
         Skip => "跳过",
         Overwrite => "替换",
         Ask => "待确认",
@@ -66,15 +67,20 @@ const NAMES: [Naming; 4] = [
 impl Planner {
     fn settings(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.options();
+        let destination = match p.destination {
+            DestinationIntent::Parent => 0,
+            DestinationIntent::Exact => 1,
+            DestinationIntent::Merge => 2,
+            DestinationIntent::Beside => 3,
+        };
         let layout = if p.flatten {
             4
-        } else if p.here {
-            3
         } else {
             match p.layout.unwrap_or_default() {
                 Layout::Conservative => 0,
-                Layout::Smart | Layout::FlatSingle => 1,
+                Layout::Smart => 1,
                 Layout::Raw => 2,
+                Layout::FlatSingle => 3,
             }
         };
         let recursive = self.start.job.settings.recursive.unwrap_or_else(|| {
@@ -105,25 +111,49 @@ impl Planner {
                 d.child(row("预设", self.extract_presets(cx), cx))
             })
             .child(row(
+                "目标位置",
+                options_button(
+                    "destination",
+                    &[
+                        "在目标下新建",
+                        "目标就是最终目录",
+                        "原路径合入目标",
+                        "各自源文件旁",
+                    ],
+                    destination,
+                    cx,
+                    |s, i, _, cx| {
+                        s.edit().destination = match i {
+                            1 => DestinationIntent::Exact,
+                            2 => DestinationIntent::Merge,
+                            3 => DestinationIntent::Beside,
+                            _ => DestinationIntent::Parent,
+                        };
+                        s.refresh(false, cx);
+                    },
+                ),
+                cx,
+            ))
+            .child(row(
                 "目录结构",
                 options_button(
                     "layout",
                     &[
-                        "保留包名",
+                        "保守折叠",
                         "智能折叠",
                         "完整保留",
-                        "直接提取到此处",
+                        "单链平铺",
                         "只保留文件名",
                     ],
                     layout,
                     cx,
                     |s, i, _, cx| {
                         let p = s.edit();
-                        p.here = i >= 3;
                         p.flatten = i == 4;
                         p.layout = Some(match i {
                             1 => Layout::Smart,
                             2 => Layout::Raw,
+                            3 => Layout::FlatSingle,
                             _ => Layout::Conservative,
                         });
                         s.start.job.settings.smart_layout = None;
@@ -132,7 +162,11 @@ impl Planner {
                 ),
                 cx,
             ));
-        if !p.here {
+        if matches!(
+            p.destination,
+            DestinationIntent::Parent | DestinationIntent::Beside
+        ) && !p.flatten
+        {
             if self.start.job.paths.len() == 1 {
                 body = body.child(row("目录名称", Input::new(&self.name), cx));
             }
@@ -202,12 +236,11 @@ impl Planner {
             body = body.child(
                 Checkbox::new("recursive")
                     .label(if filtered {
-                        "筛选时仅解压当前层"
+                        "继续展开筛选出的归档"
                     } else {
                         "递归解压内层归档"
                     })
-                    .checked(recursive && !filtered)
-                    .disabled(filtered)
+                    .checked(recursive)
                     .on_change(cx.listener(|s, v: &bool, _, cx| {
                         s.start.job.settings.recursive = Some(*v);
                         s.refresh(false, cx);
@@ -584,13 +617,22 @@ impl Render for Planner {
                     .tooltip("返回 · Esc")
                     .on_click(cx.listener(|s, _, _, cx| s.back(cx))),
             )
-            .child(div().flex_1().min_w_0().child(Input::new(&self.target)))
-            .child(
-                Button::new("choose-output")
-                    .outline()
-                    .icon(IconName::FolderOpen)
-                    .label("选择…")
-                    .on_click(cx.listener(|s, _, w, cx| s.folder(false, w, cx))),
+            .when(
+                self.options().destination == DestinationIntent::Beside,
+                |d| d.child(div().flex_1().child("按各自源文件所在目录放置")),
+            )
+            .when(
+                self.options().destination != DestinationIntent::Beside,
+                |d| {
+                    d.child(div().flex_1().min_w_0().child(Input::new(&self.target)))
+                        .child(
+                            Button::new("choose-output")
+                                .outline()
+                                .icon(IconName::FolderOpen)
+                                .label("选择…")
+                                .on_click(cx.listener(|s, _, w, cx| s.folder(false, w, cx))),
+                        )
+                },
             )
             .child(
                 Button::new("plan-options-toggle")

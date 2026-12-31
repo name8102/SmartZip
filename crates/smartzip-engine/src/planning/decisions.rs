@@ -48,10 +48,22 @@ impl<'a> Planner<'a> {
         source: &'a Path,
         stem: &Path,
         base: &'a Path,
-        options: PlanOptions,
+        mut options: PlanOptions,
         placement: Placement,
     ) -> Result<Self> {
         let selection = Selection::new(listing, source, stem, &options, placement)?;
+        // Do not resolve a collision in a named set by renaming its files
+        // independently. An explicit merge/exact destination opts out.
+        if options.layout == Some(OutputLayoutPolicy::Smart)
+            && matches!(
+                options.destination,
+                DestinationIntent::Parent | DestinationIntent::Beside
+            )
+            && !selection.layout.prefix.as_os_str().is_empty()
+            && (selection.content_files != Some(1) || placement == Placement::SeparateChild)
+        {
+            options.independent = true;
+        }
         Ok(Self {
             listing,
             source,
@@ -60,6 +72,10 @@ impl<'a> Planner<'a> {
             selection,
         })
     }
+    pub(crate) fn content_files(&self) -> Option<usize> {
+        self.selection.content_files
+    }
+
     pub(crate) fn lock_path(&self) -> PathBuf {
         let mut names = Names::new(self.base);
         let prefix = if self.options.independent {
@@ -289,7 +305,12 @@ impl<'a> Planner<'a> {
                         )
                         .unwrap_or(false)
                     {
-                        row.action = Reuse;
+                        row.action = if incremental == Incremental::Size {
+                            row.nested_pending = false;
+                            SkipSize
+                        } else {
+                            Reuse
+                        };
                         versions.insert(
                             row.index,
                             Version::from_metadata(&m).map_err(|e| at(&absolute, e))?,

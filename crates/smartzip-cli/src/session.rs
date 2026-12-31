@@ -22,6 +22,8 @@ type WireResult<T> = Result<T, &'static str>;
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
     Open {
+        protocol: smartzip_sdk::Protocol,
+        payload: Option<String>,
         inputs: Vec<PathBuf>,
         password: Option<String>,
         encoding: Option<String>,
@@ -77,6 +79,7 @@ fn error(e: SmartZipError) -> &'static str {
         ResourceLimit { .. } => "limit",
         CorruptedArchive { .. } | IncompleteVolumes { .. } | AmbiguousVolumes { .. } => "corrupt",
         UnsafeArchivePath { .. } => "invalid_member",
+        StaleCatalog => "stale_catalog",
         Cancelled => "cancelled",
         _ => "unavailable",
     }
@@ -157,6 +160,8 @@ async fn handle(
     control: Option<&StageControl>,
 ) -> WireResult<Reply> {
     if let Request::Open {
+        protocol: smartzip_sdk::Protocol::V2,
+        payload,
         inputs,
         password,
         encoding,
@@ -170,7 +175,41 @@ async fn handle(
         if temporary == Some(false) {
             return Err("unsupported");
         }
+        if payload.is_some() && inputs.len() != 1 {
+            return Err("invalid_request");
+        }
+        let discover = payload.is_none() && inputs.len() == 1;
         let mut options = explicit(inputs)?;
+        let scanner = || {
+            std::sync::Arc::new(smartzip_scanner::EmbeddedScanner::new(
+                smartzip_scanner::ScannerConfig {
+                    mode: smartzip_scanner::ScanMode::Deep,
+                    ..Default::default()
+                },
+            ))
+        };
+        // Bind discovery and native open across the gap between their own
+        // snapshot checks; a replacement must not inherit the chosen range.
+        let path = options.input.path.clone();
+        let stamp = || {
+            std::fs::metadata(&path)
+                .and_then(|m| smartzip_archive::write::Version::from_metadata(&m))
+                .map_err(|_| "stale_catalog")
+        };
+        let mut version = payload.as_ref().map(|_| stamp()).transpose()?;
+        if let Some(id) = payload {
+            let selected = smartzip_engine::payload::selected(
+                &options.input.path,
+                scanner(),
+                &id,
+                cancel.clone(),
+            )
+            .await
+            .map_err(error)?;
+            options.input.offset = selected.offset;
+            options.input.length = selected.size;
+            options.format = Some(selected.format);
+        }
         options.password = password;
         if let Some(value) = encoding.filter(|s| !s.eq_ignore_ascii_case("auto")) {
             if value.len() > 64 {
@@ -185,7 +224,62 @@ async fn handle(
         if let Some(limit) = max_bytes {
             options.byte_limit = limit;
         }
-        let session = ArchiveSession::open(options, cancel).await.map_err(error)?;
+        let opened = ArchiveSession::open(options.clone(), cancel.clone()).await;
+        // A native decoder can successfully open only the last ZIP of a carrier.
+        // Keep ordinary whole archives on the single-open, no-scan path.
+        let inspect = match &opened {
+            Ok(session) => {
+                let listing = session.listing();
+                let physical = &listing.physical;
+                listing.format != Some(smartzip_core::ArchiveFormat::Tar)
+                    && (physical.offset.unwrap_or_default() != 0
+                        || physical.tail_size.unwrap_or_default() != 0
+                        || physical
+                            .size
+                            .is_some_and(|n| std::fs::metadata(&path).is_ok_and(|m| m.len() > n)))
+            }
+            // A prepended ZIP and the final directory can have different entry counts.
+            Err(SmartZipError::BackendProtocolError { backend, .. })
+                if backend == "native-name-view" =>
+            {
+                true
+            }
+            Err(e) => matches!(
+                e,
+                SmartZipError::UnsupportedFormat { .. }
+                    | SmartZipError::UnsupportedContainer { .. }
+                    | SmartZipError::CorruptedArchive { .. }
+                    | SmartZipError::PasswordRequired { .. }
+            ),
+        };
+        let session = if discover && inspect {
+            version = Some(stamp()?);
+            let mut choices = smartzip_engine::payload::choices(&path, scanner(), cancel.clone())
+                .await
+                .map_err(error)?;
+            if choices.len() > 1 {
+                if choices.len() > MAX_MEMBERS {
+                    return Err("limit");
+                }
+                return Ok(Reply::json(json!({"ok":true,"payloads":choices})));
+            }
+            if let Some(choice) = choices.pop().filter(|_| opened.is_err()) {
+                options.input.offset = choice.offset;
+                options.input.length = choice.size;
+                options.format = Some(choice.format);
+                ArchiveSession::open(options, cancel).await.map_err(error)?
+            } else {
+                opened.map_err(error)?
+            }
+        } else {
+            opened.map_err(error)?
+        };
+        if let Some(before) = version {
+            if stamp()? != before {
+                return Err("stale_catalog");
+            }
+            session.validate().map_err(error)?;
+        }
         let response = Reply::catalog(&session)?;
         *state = Some(session);
         return Ok(response);

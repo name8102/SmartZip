@@ -70,8 +70,8 @@ impl ZipName {
 
     pub fn decode(&self, encoding: &str) -> Option<std::borrow::Cow<'_, str>> {
         use std::borrow::Cow;
-        if self.native_name().is_some() {
-            self.native_name().map(Cow::Borrowed)
+        if let Some(name) = self.native_name() {
+            Some(Cow::Borrowed(name))
         } else {
             smartzip_encoding::decode_name(&self.raw_name, encoding).map(Cow::Owned)
         }
@@ -79,10 +79,27 @@ impl ZipName {
 }
 
 pub fn read(input: &ArchiveInput) -> Result<Vec<ZipName>> {
-    let parse = || -> std::io::Result<Vec<ZipName>> {
+    read_index(input).map(|(rows, _)| rows)
+}
+
+fn read_index(input: &ArchiveInput) -> Result<(Vec<ZipName>, String)> {
+    let parse = || -> std::io::Result<(Vec<ZipName>, String)> {
+        // Saved index rules are local to one ordered source snapshot. The
+        // same whole ZIP may be opened with an explicit or implicit length.
+        let mut version = blake3::Hasher::new();
+        version.update(b"zip-name-view-v1");
+        version.update(&input.offset.to_le_bytes());
+        for path in
+            std::iter::once(&input.path).chain(input.volumes.values().filter(|p| *p != &input.path))
+        {
+            let stamp = crate::write::Version::from_metadata(&std::fs::metadata(path)?)?;
+            version.update(&serde_json::to_vec(&stamp)?);
+        }
+
         let mut reader =
             BufReader::with_capacity(64 * 1024, crate::source::InputReader::open(input)?);
         let size = reader.seek(SeekFrom::End(0))?;
+        version.update(&size.to_le_bytes());
         let tail_len = size.min(22 + u16::MAX as u64) as usize;
         reader.seek(SeekFrom::End(-(tail_len as i64)))?;
         let mut tail = vec![0; tail_len];
@@ -144,6 +161,9 @@ pub fn read(input: &ArchiveInput) -> Result<Vec<ZipName>> {
             reader.read_exact(&mut raw_name)?;
             extra.resize(u16v(&header[30..]) as usize, 0);
             reader.read_exact(&mut extra)?;
+            version.update(&header);
+            version.update(&raw_name);
+            version.update(&extra);
             reader.seek_relative(u16v(&header[32..]) as i64)?;
             let mut unicode_name = None;
             let mut rest = extra.as_slice();
@@ -184,7 +204,7 @@ pub fn read(input: &ArchiveInput) -> Result<Vec<ZipName>> {
                 unicode_name,
             });
         }
-        Ok(entries)
+        Ok((entries, version.finalize().to_hex().to_string()))
     };
     parse().map_err(|e| SmartZipError::io(Some(input.path.clone()), e))
 }

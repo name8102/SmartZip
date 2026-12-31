@@ -26,7 +26,7 @@ pub struct WriteRequest {
 pub struct Source {
     pub path: PathBuf,
     #[serde(default)]
-    pub name_rules: smartzip_encoding::NameRules,
+    pub name_rules: smartzip_core::NameRules,
     pub password: Option<String>,
     /// Capture when opening the original, not at save time.
     pub version: Version,

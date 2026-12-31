@@ -134,7 +134,7 @@ pub(crate) async fn run(
         let observed = match explicit {
             Some(group) => group.volume_set(),
             None if discover => VolumeSet::collect(path),
-            None => VolumeSet::selected(path, std::iter::once(path.as_path())),
+            None => VolumeSet::selected(path, request.paths.iter().map(|p| p.as_path())),
         };
         let set = match observed {
             Ok(mut set) => {

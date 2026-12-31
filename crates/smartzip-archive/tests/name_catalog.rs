@@ -4,8 +4,9 @@ use smartzip_archive::{
     write::{self, WriteRequest},
     zip_names::NameCatalog,
 };
+use smartzip_core::NameRules;
 use smartzip_core::{ArchiveFormat, ArchiveInput};
-use smartzip_encoding::{decode_name, encode_name, NameRules, NameTransform};
+use smartzip_encoding::{decode_name, encode_name, NameTransform};
 use std::{
     fs,
     io::{Cursor, Write},
@@ -102,13 +103,27 @@ fn representative_samples_and_one_bad_candidate_do_not_erase_valid_previews() {
     let samples = catalog.representative(6);
     assert_eq!(samples[0], 5);
     assert!(samples.len() <= 6);
-    let preview = catalog.preview(5, &NameRules::default()).unwrap();
+    let preview = catalog
+        .preview(
+            5,
+            &NameRules::default(),
+            smartzip_encoding::Search::Suggested,
+        )
+        .unwrap();
     assert!(preview.repairs.iter().any(|r| r.name == RECOVERED));
     let mut rules = repair();
     rules.default = Some("UTF-8".into());
-    assert!(catalog.preview(0, &rules).unwrap().selected.is_none());
+    assert!(catalog
+        .preview(0, &rules, smartzip_encoding::Search::Suggested)
+        .unwrap()
+        .selected
+        .is_none());
     assert_eq!(
-        catalog.preview(5, &rules).unwrap().selected.unwrap(),
+        catalog
+            .preview(5, &rules, smartzip_encoding::Search::Suggested)
+            .unwrap()
+            .selected
+            .unwrap(),
         RECOVERED
     );
     assert_eq!(catalog.name(6, &rules).unwrap(), "说明🌏.txt");

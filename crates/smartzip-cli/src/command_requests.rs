@@ -2,7 +2,7 @@
 use super::{ConfidenceArg, DiagnoseArg, EmbeddedModeArg, LayoutPolicyArg, SingleRootNameArg};
 use std::path::PathBuf;
 
-#[derive(Debug, clap::Args)]
+#[derive(Debug, Default, clap::Args)]
 pub(super) struct DetectCommand {
     #[command(flatten)]
     pub(super) io: super::pipes::ArchiveIo,
@@ -30,8 +30,11 @@ pub(super) struct DetectCommand {
     pub(super) min_confidence: ConfidenceArg,
 }
 
-#[derive(Debug, clap::Args)]
+#[derive(Debug, Default, clap::Args)]
 pub(super) struct ListCommand {
+    /// Opaque payload ID returned by detect. Revalidated for this source.
+    #[arg(long)]
+    pub(super) payload: Option<String>,
     #[command(flatten)]
     pub(super) io: super::pipes::ArchiveIo,
     /// Next part after the positional first part. Repeat in physical order; disables sibling discovery for this root.
@@ -81,7 +84,7 @@ pub(super) struct ListCommand {
     pub(super) min_confidence: ConfidenceArg,
 }
 
-#[derive(Debug, clap::Args)]
+#[derive(Debug, Default, clap::Args)]
 pub(super) struct TestCommand {
     #[command(flatten)]
     pub(super) io: super::pipes::ArchiveIo,
@@ -141,9 +144,15 @@ pub(super) struct TestCommand {
     pub(super) min_confidence: ConfidenceArg,
 }
 
-#[derive(Debug, clap::Args)]
+#[derive(Debug, Default, clap::Args)]
 #[command(group(clap::ArgGroup::new("structured").args(["json","events"])))]
 pub(super) struct ExtractCommand {
+    /// Require the same catalog version as a previous list.
+    #[arg(long)]
+    pub(super) catalog_id: Option<String>,
+    /// Opaque payload ID returned by detect. Revalidated for this source.
+    #[arg(long)]
+    pub(super) payload: Option<String>,
     #[command(flatten)]
     pub(super) io: super::pipes::ArchiveIo,
     #[command(flatten)]
@@ -236,6 +245,9 @@ pub(super) struct ExtractCommand {
     #[arg(long, requires = "structured")]
     pub(super) manifest: bool,
 
+    #[arg(skip)]
+    pub(super) group_outputs: bool,
+
     /// Resolve a previous successful extraction without a prompt.
     #[arg(long, value_enum, conflicts_with = "force")]
     pub(super) on_duplicate: Option<Duplicate>,
@@ -250,6 +262,15 @@ pub(super) enum Duplicate {
     Ask,
     Skip,
     Extract,
+}
+
+#[derive(Debug, Default, Clone, Copy, clap::ValueEnum)]
+pub(super) enum DestinationArg {
+    #[default]
+    Parent,
+    Exact,
+    Merge,
+    Beside,
 }
 
 #[derive(Debug, Default, clap::Args)]
@@ -269,9 +290,9 @@ pub(super) struct PathOptions {
     /// Drop all member directories, including empty ones.
     #[arg(long)]
     flatten: bool,
-    /// Place members directly under the output, with no archive wrapper.
-    #[arg(long, conflicts_with = "name")]
-    here: bool,
+    /// Allocate under output, use it as final root, merge original paths, or place beside each source.
+    #[arg(long, default_value = "parent", value_enum)]
+    pub(super) destination: DestinationArg,
     /// Use a single custom output directory name.
     #[arg(long, value_name = "NAME")]
     name: Option<String>,
@@ -305,7 +326,13 @@ impl PathOptions {
         options.exclude = self.exclude;
         options.relative_to = self.relative_to;
         options.flatten = self.flatten;
-        options.here = self.here;
+        use smartzip_engine::planning::DestinationIntent;
+        options.destination = match self.destination {
+            DestinationArg::Parent => DestinationIntent::Parent,
+            DestinationArg::Exact => DestinationIntent::Exact,
+            DestinationArg::Merge => DestinationIntent::Merge,
+            DestinationArg::Beside => DestinationIntent::Beside,
+        };
         options.name = self.name;
         options.batch_root = self.batch_root;
         options.clean_system |= self.clean_system;

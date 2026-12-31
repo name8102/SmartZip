@@ -46,26 +46,37 @@ pub(crate) async fn run(
     interaction: ExtractInteraction<'_>,
     observer: ExtractObserver<'_>,
 ) -> Result<ExtractWorkflowResult> {
+    if request.inputs.is_empty() {
+        return Err(io_at(
+            &request.output_dir,
+            io::Error::new(io::ErrorKind::InvalidInput, "no input archives"),
+        ));
+    }
     if let Some(group) = engine.explicit_volumes.as_deref() {
         group.validate_root(&request.inputs)?;
     }
-    if !engine.member_selection.is_empty()
-        || !engine.plan_options.omit_indices.is_empty()
-        || !engine.plan_options.renames.is_empty()
+    if engine.payload.is_some()
+        && (engine.explicit_volumes.is_some()
+            || engine
+                .run_policy
+                .as_ref()
+                .is_some_and(|p| p.values().extraction.embedded.root == config::RootScan::Off))
     {
+        return Err(SmartZipError::StaleCatalog);
+    }
+    if engine.payload.is_some() || engine.catalog_id.is_some() || engine.plan_options.indexed() {
         if request.inputs.len() != 1 {
             return Err(SmartZipError::UnsupportedFormat {
                 path: request.output_dir,
                 format: Some("indexed selection requires one input".into()),
             });
         }
-        request.recursion_limit = Some(0);
         request.force = true;
     }
     if engine.plan_options.selective() {
         request.force = true;
-        request.recursion_limit = Some(0);
     }
+    let beside = engine.plan_options.destination == crate::planning::DestinationIntent::Beside;
     let events = EventSink::new(observer.listener);
     if let Some(history) = observer.history {
         history.start_extract(&task, Some(&request.output_dir));
@@ -80,8 +91,6 @@ pub(crate) async fn run(
     if let Some(policy) = &engine.run_policy {
         policy.emit_plan(&events, &task);
     }
-    let base = create_output_root(&request.output_dir)
-        .inspect_err(|error| events.push(TaskEvent::failed(task.clone(), error)))?;
     let settings = engine
         .run_policy
         .as_deref()
@@ -108,7 +117,11 @@ pub(crate) async fn run(
             }
         })
         .collect();
-    let mut volumes = VolumeResolver::new();
+    let mut volumes = if discover_volumes {
+        VolumeResolver::new()
+    } else {
+        VolumeResolver::for_selection(&inputs)
+    };
     let groups = if let Some(group) = engine.explicit_volumes.as_deref() {
         vec![crate::root_inputs::VolumeGroupDetails {
             inputs: inputs.clone(),
@@ -118,7 +131,20 @@ pub(crate) async fn run(
             diagnostic: "已按指定顺序绑定分卷".into(),
         }]
     } else {
-        crate::root_inputs::group_with_resolver(&inputs, discover_volumes, &mut volumes)
+        crate::root_inputs::group_with_resolver(
+            &inputs,
+            discover_volumes || inputs.len() > 1,
+            &mut volumes,
+        )
+    };
+    engine.plan_options.validate_destination(groups.len())?;
+    let base = if beside {
+        engine
+            .plan_options
+            .base_for(&inputs[0], &request.output_dir)?
+    } else {
+        create_output_root(&request.output_dir)
+            .inspect_err(|error| events.push(TaskEvent::failed(task.clone(), error)))?
     };
     if let Some(history) = observer.history {
         for duplicate in &duplicate_inputs {
@@ -142,7 +168,11 @@ pub(crate) async fn run(
             ..request.scanner.clone()
         },
     ));
-    let mut patterns = scanner.signature_patterns().to_vec();
+    let mut patterns = if request.recursion_limit == Some(0) {
+        Vec::new()
+    } else {
+        scanner.signature_patterns().to_vec()
+    };
     // Include cheap head probes even when the configured deep scanner excludes a format.
     patterns.extend(
         [
@@ -161,7 +191,7 @@ pub(crate) async fn run(
     let mut stems = HashSet::new();
     let names = crate::member_output::Names::new(&base);
     let ordered = groups.len() > 1
-        && (options.here
+        && (options.destination != crate::planning::DestinationIntent::Parent
             || options.flatten
             || options.relative_to.is_some()
             || options.name.is_some()
@@ -182,8 +212,7 @@ pub(crate) async fn run(
     let batch = Batch {
         turns: ordered.then(PlanTurns::new),
         reserved: Default::default(),
-        placements: Default::default(),
-        delivered: Default::default(),
+        children: Default::default(),
         backend,
         passwords,
         request: &request,
@@ -377,8 +406,7 @@ impl PlanTurns {
 struct Batch<'a, 'db> {
     turns: Option<PlanTurns>,
     reserved: RefCell<Reservations>,
-    placements: RefCell<HashMap<PathBuf, Placement>>,
-    delivered: RefCell<HashMap<PathBuf, SourceSnapshot>>,
+    children: RefCell<HashMap<PathBuf, ChildSource>>,
     backend: &'a dyn ArchiveExecutor,
     passwords: &'a PasswordService<'db>,
     request: &'a ExtractWorkflowRequest,
@@ -397,6 +425,27 @@ struct Batch<'a, 'db> {
     engine: &'a SmartZipEngine,
     scanner: Arc<smartzip_scanner::EmbeddedScanner>,
     patterns: Arc<Vec<Vec<u8>>>,
+}
+
+/// Evidence belongs to the producing layer. Neither a size-only skip nor
+/// another file found beside the destination can become a child source.
+struct ChildSource {
+    snapshot: SourceSnapshot,
+    written: bool,
+    content_files: Option<usize>,
+    bound: bool,
+}
+
+impl ChildSource {
+    fn placement(&self, parts: usize) -> Placement {
+        if self.content_files != Some(parts) {
+            Placement::SeparateChild
+        } else if self.bound {
+            Placement::BoundChild
+        } else {
+            Placement::SingleChild
+        }
+    }
 }
 
 struct Lane<'a, 'db> {
@@ -469,8 +518,9 @@ impl Lane<'_, '_> {
             }
             let start = all.len();
             let mut sources_to_recycle = Vec::new();
-            let mut queue = VecDeque::from([(root, None)]);
-            while let Some((candidate, parent)) = queue.pop_front() {
+            let mut expanded = HashSet::new();
+            let mut queue = VecDeque::from([(root, None, None)]);
+            while let Some((candidate, parent, volumes)) = queue.pop_front() {
                 if self.control.token.is_cancelled() {
                     all.push(ArchiveResult::new(candidate, "not_executed"));
                     continue;
@@ -484,12 +534,19 @@ impl Lane<'_, '_> {
                     continue;
                 }
                 let depth = candidate.depth;
-                let outcomes = match self.process(&candidate).await {
+                let outcomes = match self.process(&candidate, volumes.as_deref()).await {
                     Ok(results) => results,
                     Err(error) => vec![self.failure(candidate, error)],
                 };
                 for (mut report, outputs, sources) in outcomes {
                     report.parent = parent.clone();
+                    if self.batch.engine.report_manifest
+                        && depth != 0
+                        && report.status == "extracted"
+                    {
+                        expanded.insert(report.candidate.path.clone());
+                        expanded.extend(report.volumes.iter().cloned());
+                    }
                     consumed.extend(report.volumes.iter().cloned());
                     self.record(&report);
                     sources_to_recycle.extend(sources);
@@ -500,6 +557,15 @@ impl Lane<'_, '_> {
                             .recursion_limit
                             .is_none_or(|limit| depth < limit)
                     {
+                        // Never discover siblings on disk for a nested selection.
+                        // Share one index per layer, built only for possible volumes.
+                        let volumes = (self
+                            .config()
+                            .is_none_or(|c| c.extraction.volumes.auto_discover)
+                            && outputs.iter().any(|path| has_volume_ordinal(path)))
+                        .then(|| {
+                            std::rc::Rc::new(RefCell::new(VolumeResolver::for_selection(&outputs)))
+                        });
                         for path in outputs {
                             // Apply only to descendants: an explicit root still uses
                             // signature detection even when its suffix is misleading.
@@ -520,24 +586,20 @@ impl Lane<'_, '_> {
                             if keep || consumed.contains(&path) {
                                 continue;
                             }
-                            let placement = if report.written + report.incremental == 1 {
-                                Placement::SingleChild
-                            } else {
-                                Placement::SeparateChild
-                            };
-                            self.batch
-                                .placements
-                                .borrow_mut()
-                                .insert(path.clone(), placement);
                             let mut child = ExtractionCandidate::root(path);
                             child.depth = depth + 1;
                             child.source = CandidateSource::ExtractedFile;
-                            queue.push_back((child, Some(report.candidate.path.clone())));
+                            queue.push_back((
+                                child,
+                                Some(report.candidate.path.clone()),
+                                volumes.clone(),
+                            ));
                         }
                     }
                     all.push(report);
                 }
             }
+            let mut removed = HashSet::new();
             if !self.control.token.is_cancelled()
                 && all[start..].iter().all(|r| {
                     !r.selected
@@ -552,7 +614,18 @@ impl Lane<'_, '_> {
                         )
                 })
             {
-                self.recycle(sources_to_recycle).await;
+                self.recycle(sources_to_recycle, &mut removed).await;
+            }
+            if !expanded.is_empty() {
+                for member in all[start..]
+                    .iter_mut()
+                    .flat_map(|r| r.manifest.iter_mut().flatten())
+                {
+                    if let Some(path) = member.output.as_ref().filter(|p| expanded.contains(*p)) {
+                        member.deliver = false;
+                        member.present = !removed.contains(path);
+                    }
+                }
             }
         }
         all.retain(|r| r.status != "not_archive");
@@ -573,7 +646,7 @@ impl Lane<'_, '_> {
         all
     }
 
-    async fn recycle(&self, sources: Vec<(SourceSnapshot, bool)>) {
+    async fn recycle(&self, sources: Vec<(SourceSnapshot, bool)>, removed: &mut HashSet<PathBuf>) {
         let nested_policy = self.batch.engine.nested_cleanup.unwrap_or_else(|| {
             self.config().map_or(config::Cleanup::Keep, |c| {
                 c.extraction.cleanup.nested_archives
@@ -611,7 +684,11 @@ impl Lane<'_, '_> {
             })
             .await;
             match outcome {
-                Ok(Ok(())) => {}
+                Ok(Ok(())) => {
+                    if nested && self.batch.engine.report_manifest {
+                        removed.insert(path);
+                    }
+                }
                 Ok(Err(e)) => self.warn(format!("source preserved: {}: {e}", path.display())),
                 Err(e) => self.warn(format!("source recycling failed: {e}")),
             }
@@ -627,13 +704,23 @@ impl Lane<'_, '_> {
         let mut report = ArchiveResult::new(candidate, "failed");
         report.error_category = Some(error.category().into());
         report.error = Some(error.to_string());
+        if let SmartZipError::PayloadRequired { payloads } = error {
+            report.payloads = payloads;
+        }
         (report, vec![], vec![])
     }
 
-    async fn process(&self, original: &ExtractionCandidate) -> Result<Vec<CandidateOutcome>> {
+    async fn process(
+        &self,
+        original: &ExtractionCandidate,
+        nested_volumes: Option<&RefCell<VolumeResolver>>,
+    ) -> Result<Vec<CandidateOutcome>> {
         self.running(original, "detecting");
         self.control.ready().await?;
         let mut candidate = original.clone();
+        if candidate.depth > 0 {
+            self.validate_child(&candidate.path)?;
+        }
         let metadata = fs::metadata(&candidate.path).map_err(|e| io_at(&candidate.path, e))?;
         if !metadata.is_file() {
             return Err(io_at(
@@ -651,9 +738,34 @@ impl Lane<'_, '_> {
         {
             group.validate_root(std::slice::from_ref(&candidate.path))?;
             return self
-                .try_variant(group.prepare(candidate), false, true, None, false)
+                .try_variant(group.prepare(candidate), false, None, None, false)
                 .await
                 .map(|result| vec![result]);
+        }
+        if let Some(id) = self.batch.engine.payload.as_deref().filter(|_| root) {
+            let chosen = self
+                .read_plan(&candidate.path, [candidate.path.as_path()], "scan")
+                .run(
+                    &self.control,
+                    crate::payload::selected(
+                        &candidate.path,
+                        self.batch.scanner.clone(),
+                        id,
+                        self.control.token.clone(),
+                    ),
+                )
+                .await?;
+            let resolved = crate::payload::bind(candidate, &chosen);
+            return self
+                .try_variant(
+                    VolumePreparation::Single(resolved),
+                    false,
+                    None,
+                    None,
+                    false,
+                )
+                .await
+                .map(|one| vec![one]);
         }
         let header = crate::detect::probe_file_header(&candidate.path)
             .map_err(|e| io_at(&candidate.path, e))?;
@@ -665,19 +777,21 @@ impl Lane<'_, '_> {
         let mut ambiguous = false;
         let mut last_error = None;
         if (root
-            && self
-                .batch
-                .engine
-                .run_policy
-                .as_deref()
-                .is_none_or(crate::CompiledRunPolicy::discover_roots))
-            || (!root
-                && self
-                    .config()
-                    .is_none_or(|c| c.extraction.volumes.auto_discover)
-                && has_volume_ordinal(&candidate.path))
+            && (self.batch.request.inputs.len() > 1
+                || self
+                    .batch
+                    .engine
+                    .run_policy
+                    .as_deref()
+                    .is_none_or(crate::CompiledRunPolicy::discover_roots)))
+            || nested_volumes.is_some()
+                && (has_volume_ordinal(&candidate.path)
+                    || matches!(
+                        candidate.detected_format,
+                        Some(ArchiveFormat::Zip | ArchiveFormat::Rar)
+                    ))
         {
-            let mut resolver = self.batch.volumes.borrow_mut();
+            let mut resolver = nested_volumes.unwrap_or(&self.batch.volumes).borrow_mut();
             match resolver.prepare(candidate.clone()) {
                 resolved @ VolumePreparation::Resolved { .. } => variants.push(resolved),
                 VolumePreparation::GroupingAmbiguous {
@@ -728,7 +842,7 @@ impl Lane<'_, '_> {
                 let mut needs_password = false;
                 for (i, variant) in variants.iter().enumerate() {
                     match self
-                        .try_variant(variant.clone(), ambiguous, root, credential.as_ref(), false)
+                        .try_variant(variant.clone(), ambiguous, None, credential.as_ref(), false)
                         .await
                     {
                         Ok(result) => {
@@ -779,7 +893,7 @@ impl Lane<'_, '_> {
                 .try_variant(
                     VolumePreparation::Single(candidate.clone()),
                     false,
-                    root,
+                    None,
                     None,
                     scan_mode != EmbeddedScanMode::Ignore,
                 )
@@ -803,10 +917,24 @@ impl Lane<'_, '_> {
                     ),
                 )
                 .await?;
-            let findings: Vec<_> = findings
-                .into_iter()
-                .filter(|f| f.offset != 0 || !direct_attempted)
-                .collect();
+            let version = smartzip_archive::write::Version::from_metadata(&metadata)
+                .map_err(|e| io_at(&candidate.path, e))?;
+            let mut choices = crate::payload::describe(&candidate.path, &version, &findings)?;
+            if root
+                && choices.len() > 1
+                && (self.batch.engine.plan_options.indexed()
+                    || self.batch.engine.catalog_id.is_some())
+            {
+                return Err(SmartZipError::PayloadRequired { payloads: choices });
+            }
+            let mut findings = findings;
+            if direct_attempted && findings.first().is_some_and(|f| f.offset == 0) {
+                findings.remove(0);
+                choices.remove(0);
+            }
+            for (finding, choice) in findings.iter_mut().zip(choices) {
+                finding.size = choice.size;
+            }
             if !findings.is_empty() {
                 return self
                     .extract_payloads(candidate, findings, metadata.len(), scan_mode)
@@ -821,7 +949,7 @@ impl Lane<'_, '_> {
                 .try_variant(
                     VolumePreparation::Single(candidate.clone()),
                     false,
-                    root,
+                    None,
                     None,
                     false,
                 )
@@ -883,6 +1011,7 @@ impl Lane<'_, '_> {
                 }
             }
         }
+        let partial = only_one && findings.len() > 1;
         if only_one {
             findings = decision
                 .selected_index
@@ -892,23 +1021,12 @@ impl Lane<'_, '_> {
                 .collect();
         }
         let multiple = findings.len() > 1;
-        if multiple && !self.batch.engine.member_selection.is_empty() {
-            return Err(SmartZipError::EmbeddedArchiveAmbiguous {
-                path: candidate.path.clone(),
-                count: findings.len(),
-            });
+        if multiple && candidate.depth == 0 {
+            let engine = self.batch.engine;
+            engine.plan_options.validate_destination(findings.len())?;
         }
         let mut outputs = Vec::with_capacity(findings.len());
-        let mut findings = findings.into_iter().enumerate().peekable();
-        while let Some((index, mut finding)) = findings.next() {
-            // An unresolved ZIP would otherwise read to the last EOCD in the
-            // carrier, decoding every later payload once for each uncertain
-            // header. No two selected payloads may share that same tail.
-            if finding.format == ArchiveFormat::Zip && finding.size.is_none() {
-                finding.size = findings
-                    .peek()
-                    .and_then(|(_, next)| next.offset.checked_sub(finding.offset));
-            }
+        for (index, finding) in findings.into_iter().enumerate() {
             let mut payload = candidate.clone();
             let carrier = multiple
                 || finding.offset != 0
@@ -939,27 +1057,50 @@ impl Lane<'_, '_> {
                 .try_variant(
                     VolumePreparation::Single(payload.clone()),
                     false,
-                    candidate.depth == 0,
+                    multiple.then_some(Placement::SeparateChild),
                     None,
                     false,
                 )
                 .await
             {
-                Ok(result) => outputs.push(result),
+                Ok(mut result) => {
+                    result.0.selected |= partial;
+                    outputs.push(result)
+                }
                 Err(error) => outputs.push(self.failure(payload, error)),
             }
         }
         Ok(outputs)
     }
 
+    fn validate_child(&self, path: &Path) -> Result<()> {
+        if !self
+            .batch
+            .children
+            .borrow()
+            .get(path)
+            .is_some_and(|child| child.snapshot.unchanged())
+        {
+            return Err(io_at(
+                path,
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "nested source changed or not authorized by this layer",
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     async fn try_variant(
         &self,
         preparation: VolumePreparation,
         ambiguous: bool,
-        root: bool,
+        placement: Option<Placement>,
         credential: Option<&PasswordCandidate>,
         rediscover_tail: bool,
     ) -> Result<CandidateOutcome> {
+        let root = preparation.candidate().depth == 0;
         let complete_selection = match &preparation {
             VolumePreparation::Resolved { set, warnings, .. } => {
                 !warnings.contains(&crate::volumes::VolumeWarning::UnverifiedLength)
@@ -1002,6 +1143,13 @@ impl Lane<'_, '_> {
         {
             return Err(crate::budget::exceeded("nested candidate budget exceeded"));
         }
+        if !root {
+            for part in &paths {
+                if part != &candidate.path {
+                    self.validate_child(part)?;
+                }
+            }
+        }
         let snapshots: Vec<_> = paths
             .iter()
             .filter_map(|p| SourceSnapshot::capture(p).ok())
@@ -1010,7 +1158,12 @@ impl Lane<'_, '_> {
             &candidate,
             volume,
             &paths,
-            self.batch.request.encoding_mode.clone(),
+            match &self.batch.request.encoding_mode {
+                smartzip_core::EncodingMode::PerMember(_) if !root => {
+                    smartzip_core::EncodingMode::Auto
+                }
+                mode => mode.clone(),
+            },
             self.batch.history,
             self.batch.engine.run_policy.as_deref(),
         )?;
@@ -1087,6 +1240,30 @@ impl Lane<'_, '_> {
         let (listing, header_password) = self
             .list(&prepared, &encoding, &attempts, &context, !ambiguous)
             .await?;
+        if let Some(id) = self.batch.engine.payload.as_ref().filter(|_| root) {
+            let choice = smartzip_core::PayloadRef {
+                id: id.clone(),
+                offset: candidate
+                    .embedded_offset
+                    .ok_or(SmartZipError::StaleCatalog)?,
+                size: candidate.embedded_size,
+                format: candidate
+                    .detected_format
+                    .clone()
+                    .ok_or(SmartZipError::StaleCatalog)?,
+            };
+            crate::payload::verify(&candidate.path, &choice)?;
+        }
+        let catalog_id = listing
+            .entries
+            .first()
+            .and_then(|e| e.native.as_ref())
+            .map(|n| n.reference.catalog_id.clone());
+        if let Some(expected) = self.batch.engine.catalog_id.as_ref().filter(|_| root) {
+            if catalog_id.as_ref() != Some(expected) {
+                return Err(SmartZipError::StaleCatalog);
+            }
+        }
         if listing.entries.is_empty() && listing.physical.size.is_none() {
             return Err(SmartZipError::CorruptedArchive {
                 path: candidate.path,
@@ -1166,15 +1343,23 @@ impl Lane<'_, '_> {
         }
         let encoding_label =
             applied_encoding_label(&encoding, prepared.zip_encoding_assessment.as_ref());
-        let confirmed = prepared.reused_confirmed_encoding
-            || matches!(
-                self.batch.request.encoding_mode,
-                smartzip_core::EncodingMode::Override(_)
-            );
+        let confirmed = matches!(
+            self.batch.request.encoding_mode,
+            smartzip_core::EncodingMode::Override(_)
+        );
         let listing_physical = listing.physical.clone();
+        let placement = placement.unwrap_or_else(|| {
+            self.batch
+                .children
+                .borrow()
+                .get(&candidate.path)
+                .map(|child| child.placement(paths.len()))
+                .unwrap_or_default()
+        });
         let attempt = self
             .extract_members(
                 &candidate,
+                placement,
                 &prepared.archive_path,
                 &paths,
                 listing,
@@ -1192,13 +1377,22 @@ impl Lane<'_, '_> {
                 result.password_ids.push(id);
             }
         }
+        result.catalog_id = catalog_id;
+        if root {
+            result.payload = self.batch.engine.payload.clone();
+            result.selected |= result.payload.is_some();
+        }
         result.encoding = Some(encoding_label);
         result.encoding_confirmed = confirmed;
         result.sample_hash = prepared.sample_hash.clone();
         result.sample_size = prepared.sample_size;
         result.volumes = paths.clone();
         // Update long-lived history only for a complete logical archive, independently of task logs.
-        if !result.selected && matches!(result.status.as_str(), "extracted" | "incremental") {
+        if !result.selected
+            && (result.incremental == 0
+                || result.incremental_basis.as_deref() != Some("path_and_size"))
+            && matches!(result.status.as_str(), "extracted" | "incremental")
+        {
             if let Some(history) = self.batch.history {
                 if let (Some(hash), Some(size)) =
                     (prepared.sample_hash.as_deref(), prepared.sample_size)
@@ -1223,10 +1417,10 @@ impl Lane<'_, '_> {
             && (root
                 || paths.iter().all(|p| {
                     self.batch
-                        .delivered
+                        .children
                         .borrow()
                         .get(p)
-                        .is_some_and(SourceSnapshot::unchanged)
+                        .is_some_and(|child| child.written && child.snapshot.unchanged())
                 }))
             && result.status == "extracted"
             && result.written > 0

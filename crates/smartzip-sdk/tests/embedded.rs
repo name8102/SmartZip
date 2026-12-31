@@ -1,5 +1,7 @@
 #![cfg(all(unix, feature = "client"))]
-use smartzip_sdk::client::{Client, Mode};
+use smartzip_sdk::client::{
+    Client, Decision, Extraction, Layout, Limits, Selection, ServiceFailure, Target, Traversal,
+};
 use std::{fs, path::Path, process::Command};
 
 fn pack(dir: &Path, source: &str, output: &str) -> anyhow::Result<()> {
@@ -44,8 +46,63 @@ fn deliver_every_payload_of_one_carrier() -> anyhow::Result<()> {
         .enable_all()
         .build()?
         .block_on(async {
-            let groups = client.groups(&[carrier]).await?;
-            for mode in [Mode::Layer, Mode::Recursive { keep: &[] }] {
+            let groups = client.groups(std::slice::from_ref(&carrier)).await?;
+            let found = client.discover(&groups[0]).await?;
+            assert_eq!(found.payloads.len(), 2);
+            let mut chosen = found.payloads[1].clone();
+            let one = client
+                .extract(
+                    &groups[0],
+                    &dir,
+                    None,
+                    Extraction {
+                        target: Target::Payload(&chosen),
+                        ..Default::default()
+                    },
+                )
+                .await?;
+            assert_eq!(fs::read(&one.files[0].0)?, inner[1]);
+            drop(one);
+            chosen.offset += 1;
+            let mismatch = client
+                .extract(
+                    &groups[0],
+                    &dir,
+                    None,
+                    Extraction {
+                        target: Target::Payload(&chosen),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .err()
+                .unwrap();
+            assert!(mismatch.to_string().contains("内嵌归档与选区不一致"));
+            let selected = client
+                .catalog(&groups[0], Some(&found.payloads[1]), None)
+                .await?;
+            assert_eq!(selected.entries()[0].native.reference.index, 0);
+            let pick = Extraction {
+                target: Target::Members {
+                    catalog: &selected,
+                    indices: &[0],
+                },
+                traversal: Traversal::Recursive,
+                layout: Layout::Smart,
+                ..Default::default()
+            };
+            let one = client.extract(&groups[0], &dir, None, pick).await?;
+            assert_eq!(one.files.len(), 1);
+            assert_eq!(fs::read_to_string(&one.files[0].0)?, "second");
+            drop(one);
+            for mode in [
+                Extraction::default(),
+                Extraction {
+                    traversal: Traversal::Recursive,
+                    layout: Layout::Smart,
+                    ..Default::default()
+                },
+            ] {
                 let delivery = client.extract(&groups[0], &dir, None, mode).await?;
                 assert_eq!(delivery.root, delivery.directory());
                 assert_eq!(delivery.files.len(), 2);
@@ -54,16 +111,116 @@ fn deliver_every_payload_of_one_carrier() -> anyhow::Result<()> {
                 for (n, (path, _)) in files.iter().enumerate() {
                     let root = delivery.root.join(format!("carrier-{}", n + 1));
                     assert!(path.starts_with(&root));
-                    match mode {
-                        Mode::Layer => {
+                    match mode.traversal {
+                        Traversal::Layer => {
                             assert_eq!(*path, root.join("inner.zip"));
                             assert_eq!(fs::read(path)?, inner[n]);
                         }
-                        Mode::Recursive { .. } => {
+                        Traversal::Recursive => {
                             assert_eq!(fs::read_to_string(path)?, ["first", "second"][n]);
                         }
                     }
                 }
+            }
+            let stage = dir.join("staging");
+            fs::create_dir(&stage)?;
+            let limited = client.clone().with_limits(Limits {
+                bytes: Some(inner.iter().map(|bytes| bytes.len() as u64).sum::<u64>() + 5),
+                ..Default::default()
+            });
+            let result = limited
+                .expand(
+                    Selection::Identified(&groups[0]),
+                    &stage,
+                    None,
+                    async { Ok(None) },
+                    |_| Ok(Decision::Probe),
+                )
+                .await;
+            assert!(
+                result.is_err(),
+                "the budget may not restart at layer boundaries"
+            );
+            assert_eq!(fs::read_dir(&stage)?.count(), 0);
+            let expanded = client
+                .expand(
+                    Selection::Identified(&groups[0]),
+                    &stage,
+                    None,
+                    async { Ok(None) },
+                    |layer| {
+                        if layer.depth == 1 {
+                            assert_eq!(layer.siblings.len(), 2);
+                            return Ok(
+                                if layer.group.paths()[0]
+                                    .starts_with(layer.siblings[0].paths()[0].parent().unwrap())
+                                {
+                                    Decision::OpenAndKeep
+                                } else {
+                                    Decision::Keep
+                                },
+                            );
+                        }
+                        Ok(Decision::Probe)
+                    },
+                )
+                .await?;
+            assert_eq!(expanded.files.len(), 3);
+            assert!(expanded.files.iter().all(|file| *file.sources == [0]));
+            assert_eq!(fs::read_to_string(&expanded.files[1].path)?, "first");
+            drop(expanded);
+            assert_eq!(fs::read_dir(&stage)?.count(), 0);
+            fs::write(&carrier, &inner[0])?;
+            let error = client
+                .extract(&groups[0], &stage, None, pick)
+                .await
+                .err()
+                .unwrap();
+            assert_eq!(
+                error.downcast_ref::<ServiceFailure>().unwrap().category,
+                "stale_catalog"
+            );
+            assert_eq!(fs::read_dir(&stage)?.count(), 0);
+            Ok(())
+        })
+}
+
+#[test]
+#[ignore = "set SMARTZIP to the matching CLI built alongside its native worker"]
+fn incomplete_volume_is_not_a_loose_leaf() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().canonicalize()?;
+    let orphan = dir.join("game.7z.002");
+    fs::write(&orphan, b"only the second volume")?;
+    pack(&dir, "game.7z.002", "outer.zip")?;
+    let client = Client::new(dir.join("state"));
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            for input in [orphan, dir.join("outer.zip")] {
+                let wrapped = input.ends_with("outer.zip");
+                let err = client
+                    .expand(
+                        Selection::Paths(&[input]),
+                        &dir,
+                        None,
+                        async { Ok(None) },
+                        |layer| {
+                            Ok(if wrapped && layer.depth == 0 {
+                                Decision::Open
+                            } else {
+                                Decision::Keep
+                            })
+                        },
+                    )
+                    .await
+                    .err()
+                    .unwrap();
+                assert_eq!(
+                    err.downcast_ref::<ServiceFailure>().unwrap().category,
+                    "incomplete_volumes"
+                );
             }
             Ok(())
         })

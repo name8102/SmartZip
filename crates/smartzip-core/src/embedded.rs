@@ -64,3 +64,12 @@ pub enum BusinessContainerKind {
     Cbz,
     Cbr,
 }
+
+/// A version-bound choice. Offset and size are display evidence, not authority.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PayloadRef {
+    pub id: String,
+    pub offset: u64,
+    pub size: Option<u64>,
+    pub format: crate::ArchiveFormat,
+}

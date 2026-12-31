@@ -16,7 +16,6 @@ rust-embed = {version="8.14", features=["debug-embed"]}
 smartzip-files = {workspace = true, features=["clipboard"]}
 smartzip-encoding.workspace = true
 zip.workspace = true
-encoding_rs = "0.8"
 smartzip-engine.workspace = true
 smartzip-scanner.workspace = true
 smartzip-archive.workspace = true

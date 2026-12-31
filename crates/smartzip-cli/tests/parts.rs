@@ -299,6 +299,13 @@ fn service_groups_and_opens_only_selected_parts() {
     assert_eq!(parts, [first, last]);
     let detected = run(Request::selected(Operation::Detect, parts.clone()), true);
     assert_eq!(detected.status, "detected");
+    // The same set may be submitted alongside other selected roots, in
+    // arbitrary order, without granting access to the parent directory.
+    let mut selected =
+        Request::selected(Operation::Extract, vec![parts[1].clone(), parts[0].clone()]);
+    selected.inputs_mode = smartzip_sdk::InputMode::Selection;
+    selected.output = Some(dir.join("bounded"));
+    assert_eq!(run(selected, true).archive_results[0].written, 1);
     let mut task = Request::selected(Operation::Extract, parts);
     task.output = Some(dir.join("out"));
     task.events = true;

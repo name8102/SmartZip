@@ -78,6 +78,18 @@ pub enum SmartZipError {
     #[error("archive backend {backend} protocol error: {detail}")]
     BackendProtocolError { backend: String, detail: String },
 
+    #[error("the catalog or selected payload has changed; reopen the source")]
+    StaleCatalog,
+
+    #[error("choose one of the discovered payloads before selecting members")]
+    PayloadRequired { payloads: Vec<crate::PayloadRef> },
+
+    #[error("filename interpretation requires a decision")]
+    NameDecisionRequired,
+
+    #[error("incompatible SmartZip protocol")]
+    IncompatibleProtocol,
+
     #[error("ambiguous embedded archives at {path:?}: {count} findings")]
     EmbeddedArchiveAmbiguous { path: PathBuf, count: usize },
 
@@ -112,6 +124,12 @@ pub enum SmartZipError {
 impl SmartZipError {
     pub fn category(&self) -> &'static str {
         match self {
+            Self::StaleCatalog => "stale_catalog",
+            Self::PayloadRequired { .. } | Self::EmbeddedArchiveAmbiguous { .. } => {
+                "ambiguous_payload"
+            }
+            Self::NameDecisionRequired => "needs_name_decision",
+            Self::IncompatibleProtocol => "protocol_mismatch",
             Self::Io { source, .. } => io_category(source),
             Self::UnsupportedCodec { .. } => "unsupported_method",
             Self::UnsupportedFormat { .. } | Self::UnsupportedContainer { .. } => {

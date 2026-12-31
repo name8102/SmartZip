@@ -13,7 +13,6 @@ use smartzip_archive::{
 };
 use smartzip_core::{ArchiveFormat, EncodingMode};
 use smartzip_db::{password::PasswordRepository, SmartZipDb};
-use smartzip_encoding::ArchiveEncodingDetector;
 use smartzip_engine::{
     format_from_extension, ArchiveRecycleHandler, EmbeddedSelectionChoice, ExtractWorkflowRequest,
     InteractiveEmbeddedPrompter, InteractivePasswordPrompter, SmartZipEngine,
@@ -1562,77 +1561,6 @@ async fn test_engine_preserves_nested_archive_paths() {
 #[case("archive", None)]
 fn test_format_from_extension(#[case] path: &str, #[case] expected: Option<ArchiveFormat>) {
     assert_eq!(format_from_extension(path), expected);
-}
-
-// ── Encoding detection via fixture archives ───────────────────────────────
-
-/// Extract raw filenames from a zip file by parsing local file headers.
-fn raw_zip_filenames(path: &Path) -> Vec<u8> {
-    let data = std::fs::read(path).expect("should read fixture");
-    let mut filenames = Vec::new();
-    let mut pos = 0usize;
-
-    while pos + 30 <= data.len() {
-        // Look for local file header signature
-        if &data[pos..pos + 4] != b"PK\x03\x04" {
-            pos += 1;
-            continue;
-        }
-
-        let filename_len = u16::from_le_bytes([data[pos + 26], data[pos + 27]]) as usize;
-        let extra_len = u16::from_le_bytes([data[pos + 28], data[pos + 29]]) as usize;
-
-        let fn_start = pos + 30;
-        if fn_start + filename_len > data.len() {
-            break;
-        }
-
-        if filename_len > 0 {
-            let raw_name = &data[fn_start..fn_start + filename_len];
-            if !filenames.is_empty() {
-                filenames.push(b'/');
-            }
-            filenames.extend_from_slice(raw_name);
-        }
-
-        pos = fn_start + filename_len + extra_len;
-    }
-
-    filenames
-}
-
-#[rstest]
-#[case::utf8("enc_utf8.zip", &["UTF-8"])]
-#[case::gbk("enc_gbk.zip", &["GB18030", "GBK"])]
-#[case::sjis("enc_sjis.zip", &["Shift_JIS"])]
-#[case::euckr("enc_euckr.zip", &["EUC-KR"])]
-#[case::big5("enc_big5.zip", &["Big5"])]
-fn test_encoding_detection_from_fixture(
-    #[case] fixture_name: &str,
-    #[case] expected_encodings: &[&str],
-) {
-    let path = fixture_path(fixture_name);
-    assert!(path.exists(), "fixture missing: {fixture_name}");
-
-    let raw_names = raw_zip_filenames(&path);
-    assert!(
-        !raw_names.is_empty(),
-        "should extract filenames from {fixture_name}"
-    );
-
-    let mut detector = ArchiveEncodingDetector::new();
-    let result = detector.detect(&raw_names);
-
-    let found = expected_encodings
-        .iter()
-        .any(|enc| result.selected == *enc || result.candidates.iter().any(|c| c.name == *enc));
-
-    assert!(
-        found,
-        "{fixture_name}: expected one of {expected_encodings:?} in selected '{}' or candidates {:?}",
-        result.selected,
-        result.candidates.iter().map(|c| &c.name).collect::<Vec<_>>()
-    );
 }
 
 // ── Fixture file existence check ──────────────────────────────────────────

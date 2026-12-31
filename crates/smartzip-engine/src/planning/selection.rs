@@ -9,6 +9,8 @@ pub(super) struct Selection {
     pub paths: Vec<PlannedPath>,
     pub layout: Layout,
     pub batch: PathBuf,
+    /// None means that even a single complete volume set has sibling content.
+    pub content_files: Option<usize>,
 }
 
 fn checked(path: &Path) -> Result<PathBuf> {
@@ -19,7 +21,7 @@ fn checked(path: &Path) -> Result<PathBuf> {
     })
 }
 
-fn system(path: &Path) -> bool {
+pub(crate) fn system(path: &Path) -> bool {
     path.iter().filter_map(|c| c.to_str()).any(|c| {
         c == "__MACOSX"
             || c == ".DS_Store"
@@ -205,43 +207,56 @@ impl Selection {
         }
         let stem = checked(stem).unwrap_or_else(|_| PathBuf::from("archive"));
         let policy = options.layout.unwrap_or_default();
-        let mut layout = Layout::new(
-            paths
-                .iter()
-                .filter_map(|r| Some((r.target.as_deref()?, r.is_dir))),
-            &stem,
-            policy,
-            options.naming.unwrap_or_default(),
-        );
+        // A hidden companion may be kept, but must not change either the
+        // logical root or the number of children used to classify a wrapper.
+        // Count selected content *before* disk conflicts and decoder outcomes.
+        let content = paths.iter().filter_map(|row| {
+            let target = row.target.as_deref()?;
+            (!system(&row.source)).then_some((target, row.is_dir))
+        });
+        let mut files = content.clone().filter(|(_, dir)| !dir).map(|(p, _)| p);
+        let first = files.next();
+        let count = usize::from(first.is_some()) + files.count();
+        // A volume set must share one parent, so any directory outside
+        // the first member's ancestor chain prevents a single-child collapse.
+        let content_files = first.and_then(|first| {
+            content
+                .clone()
+                .all(|(p, dir)| !dir || first.starts_with(p))
+                .then_some(count)
+        });
+        let mut layout = Layout::new(content, &stem, policy, options.naming.unwrap_or_default());
         if !options.renames.is_empty() {
             layout = Layout::direct(stem.clone());
         }
-        if options.here || options.flatten || relative.is_some() {
+        if options.destination == DestinationIntent::Merge || options.flatten || relative.is_some()
+        {
             layout = Layout::direct(PathBuf::new());
         }
-        if placement == Placement::SingleChild
-            && options.naming != Some(SingleRootNamePolicy::PreserveBoth)
-            && matches!(
-                policy,
-                OutputLayoutPolicy::Smart | OutputLayoutPolicy::FlatSingle
-            )
-        {
+        if options.destination == DestinationIntent::Exact {
             layout.prefix.clear();
-        }
-        if let Some(name) = explicit {
+        } else if let Some(name) = explicit {
             layout.prefix = name;
         } else if placement == Placement::SeparateChild
             || (placement == Placement::Root
                 && options.independent
+                && options.destination != DestinationIntent::Merge
                 && layout.prefix.as_os_str().is_empty())
         {
             layout.prefix = stem;
+        } else if matches!(placement, Placement::SingleChild | Placement::BoundChild)
+            && options.naming != Some(SingleRootNamePolicy::PreserveBoth)
+            && (policy == OutputLayoutPolicy::FlatSingle
+                || policy == OutputLayoutPolicy::Smart && placement == Placement::BoundChild)
+        {
+            layout.prefix.clear();
         }
         let batch = batch_suffix(source, &options.batch_root)?;
         Ok(Self {
             paths,
             layout,
             batch,
+            content_files,
         })
     }
 }

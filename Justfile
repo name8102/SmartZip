@@ -12,3 +12,32 @@ install-gui profile="release" destination="":
 [positional-arguments]
 package-macos profile="release":
     python3 scripts/package-macos.py --profile "$1"
+
+# Write the internal library dependency graph as DOT.
+[positional-arguments]
+modules package="smartzip-engine":
+    mkdir -p target/quality
+    cargo modules dependencies --lib --no-externs --no-sysroot -p "$1" > "target/quality/$1.dot"
+
+# Rank by complexity only, without collecting coverage.
+quick:
+    scripts/crap-scan.sh --quick
+
+# Collect LCOV and rank the selected package (use nix develop .#coverage).
+[positional-arguments]
+coverage package="smartzip-engine" suite="lib":
+    scripts/crap-scan.sh --package "$1" --suite "$2"
+
+# Preview mutations, or run a focused campaign with --re REGEX.
+[positional-arguments]
+mutants file="crates/smartzip-engine/src/payload/ranges.rs" *args="--list":
+    file="$1"; shift; cargo mutants --file "$file" --output target/quality "$@"
+
+# Run a bounded nightly fuzz session. Arguments after the target go to libFuzzer.
+[positional-arguments]
+fuzz target="zip" *args="-runs=1000":
+    scripts/fuzz.sh "$@"
+
+# Verify the same interval kernel used in production.
+verify-ranges:
+    verus --edition=2024 --crate-type=lib --no-cheating crates/smartzip-engine/src/payload/ranges.rs

@@ -8,6 +8,7 @@ SmartZip 是可独立运行的归档管理器。Desktop、CLI、Rust 调用方�
 - **修改**：添加、替换、移动、重命名或外部编辑文件，撤销、重做后一次保存。另存可转换格式、重新压缩、分卷或调整加密。见[写入能力](docs/writing.md)。
 - **新建归档**：按预设合并、分别或按所在目录压缩。脚本可用 `smartzip presets --json`、`smartzip write --preset zip -o out.zip input`。以实际预设名为准。
 - **解压**：可直接执行或[预览路径、处理同名、排除和改名](docs/extraction-planning.md)。缺卷、损坏或中断不删除已交付的独立成员。见[校验与恢复](docs/integrity.md)。
+- **编码**：[独立名称和文本识别库](docs/name-encoding.md) 支持混合路径、可逆乱码修正和元数据解码，无需引入归档引擎。
 - **服务**：[轻量 Rust SDK 与进程协议](docs/service.md) 支持限定输入、分卷、探测、递归和密码记忆，不需要链接本地解码库或数据库。
 - **嵌入**：`smartzip-archive::session` 提供目录、范围读取、缓存、成员验证与交付；`smartzip-engine` 负责可选的智能整理、历史与交互。参见[会话测量](docs/archive-browsing-baseline.md)、[壳层接口](docs/cli-pipes.md)和 [FileFlux 远端接口](https://github.com/name8102/FileFlux/blob/main/docs/archive-endpoints.md)。
 
@@ -179,18 +180,7 @@ cargo build
 cargo test
 ```
 
-复杂度/覆盖风险扫描：
-
-```bash
-scripts/crap-scan.sh
-```
-
-说明：
-
-- 默认只针对 `smartzip-engine` 和 `smartzip-cli` 收集覆盖率并运行 `cargo-crap`
-- 使用临时 XDG 目录，避免平台路径测试把扫描流程直接打断
-- `scripts/crap-scan.sh --quick` 可跳过覆盖率采集，只看复杂度热点
-- 当前建议把它作为调查/重构前的辅助检查，不作为全 workspace CI 阻塞门禁
+检查改动时可按风险使用[模块图、覆盖率、变异测试、模糊测试和区间证明](docs/quality.md)。
 
 ## 设计与研究
 

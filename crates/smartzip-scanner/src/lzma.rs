@@ -2,7 +2,7 @@
 
 use binwalk::signatures::common::{CONFIDENCE_HIGH, CONFIDENCE_LOW};
 
-pub(super) fn magic() -> Vec<Vec<u8>> {
+pub(super) fn magic() -> Vec<[u8; 5]> {
     let mut patterns = Vec::new();
     // All lc/lp/pb combinations supported by liblzma, and all portable
     // dictionary encodings (2^n or 2^n + 2^(n-1)), not just four presets.
@@ -13,8 +13,8 @@ pub(super) fn magic() -> Vec<Vec<u8>> {
                 let property = (pb * 5 + lp) * 9 + lc;
                 for n in 12..=31 {
                     for dictionary in [1u32 << n, (1u32 << n) + (1u32 << (n - 1))] {
-                        let mut pattern = vec![property];
-                        pattern.extend_from_slice(&dictionary.to_le_bytes());
+                        let mut pattern = [property; 5];
+                        pattern[1..].copy_from_slice(&dictionary.to_le_bytes());
                         patterns.push(pattern);
                     }
                 }

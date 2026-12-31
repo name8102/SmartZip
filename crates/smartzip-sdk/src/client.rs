@@ -1,15 +1,17 @@
 //! A supervised, selection-scoped SmartZip workflow. Every attempt owns
 //! its staging directory until a verified delivery is explicitly retained.
 //! Dropping the future kills the worker; dropping a delivery rolls it back.
+mod catalog;
 mod control;
+pub use catalog::{Catalog, Discovery, Target};
+mod traversal;
 use crate::probe::{self, Detection, Probe};
 use crate::{Archive, Group, Operation, Report, Request, Rules};
 use anyhow::{ensure, Context, Result};
 pub use control::{Control, State};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs,
-    future::Future,
     os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     process::Stdio,
@@ -19,6 +21,7 @@ use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     process::Command,
 };
+pub use traversal::{Boundary, Decision, Expanded, Layer, Leaf, Peel, Selection, STAGE_PREFIX};
 
 const MAX_REPORT: u64 = 128 << 20;
 
@@ -51,11 +54,28 @@ impl std::fmt::Display for ArchivePassword {
 }
 impl std::error::Error for ArchivePassword {}
 
+/// Stable machine-readable category. Only a fixed safe message is displayed.
+#[derive(Debug)]
+pub struct ServiceFailure {
+    pub category: String,
+    message: &'static str,
+}
+impl std::fmt::Display for ServiceFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.message)
+    }
+}
+impl std::error::Error for ServiceFailure {}
+
 fn failure(category: &str) -> anyhow::Error {
     if let Some(error) = ArchivePassword::category(category) {
         return error.into();
     }
     let message = match category {
+        "protocol_mismatch" => "SmartZip 协议版本不匹配，请同步升级",
+        "stale_catalog" => "来源已变化，请重新打开归档",
+        "ambiguous_payload" => "发现多个内嵌归档，请先选择载荷",
+        "needs_name_decision" => "文件名编码需要确认",
         "incomplete_volumes" => "分卷不完整，请一起选择所有分卷",
         "ambiguous_volumes" => "分卷顺序不明确，请检查选择的文件",
         "corrupt_archive" => "压缩包损坏或下载不完整",
@@ -70,7 +90,11 @@ fn failure(category: &str) -> anyhow::Error {
         "cancelled" => "解压已取消",
         _ => "SmartZip 未完成任务，请检查压缩包及可用空间",
     };
-    anyhow::anyhow!(message)
+    ServiceFailure {
+        category: category.to_owned(),
+        message,
+    }
+    .into()
 }
 
 fn check(report: &Report, success: bool, expected: &str) -> Result<()> {
@@ -89,25 +113,83 @@ impl Group {
     pub fn paths(&self) -> &[PathBuf] {
         &self.inputs
     }
-    fn request(&self, op: Operation) -> Result<Request> {
+    fn validate(&self) -> Result<()> {
+        ensure!(!self.inputs.is_empty(), "请选择文件");
         if let Some(issue) = &self.category {
             return Err(failure(issue));
         }
+        Ok(())
+    }
+    fn request(&self, op: Operation) -> Result<Request> {
+        self.validate()?;
         Ok(Request::selected(op, self.paths().to_vec()))
     }
 }
 
-#[derive(Clone, Copy)]
-pub enum Mode<'a> {
-    /// Expand archive trees, retaining domain containers for their consumer.
-    Recursive { keep: &'a [&'a str] },
-    /// Expand exactly one intact layer; the consumer decides if it is a wrapper.
+/// Detection evidence, not an assertion that the payload will decode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Evidence {
+    Volumes,
+    Named,
+    Header,
+    /// A bounded probe found nothing. This is not a negative deep scan.
+    NoHint,
+    Detected,
+    NotDetected,
+}
+impl Evidence {
+    pub fn should_open(self) -> bool {
+        !matches!(self, Self::NoHint | Self::NotDetected)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Traversal {
+    #[default]
     Layer,
+    Recursive,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Layout {
+    #[default]
+    Raw,
+    Smart,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Extraction<'a> {
+    pub traversal: Traversal,
+    pub layout: Layout,
+    pub keep_extensions: &'a [&'a str],
+    pub keep_nested: bool,
+    pub target: Target<'a>,
+}
+
+/// Limits cover a whole invocation, not each layer independently.
+#[derive(Debug, Clone, Copy)]
+pub struct Limits {
+    pub files: u64,
+    pub bytes: Option<u64>,
+    pub depth: usize,
+    pub nested: usize,
+}
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            files: 100_000,
+            bytes: None,
+            depth: 16,
+            nested: 4096,
+        }
+    }
 }
 
 #[must_use = "Retain the delivery only after publication succeeds"]
 pub struct Delivery {
     stage: tempfile::TempDir,
+    groups: Option<Vec<Group>>,
+    usage: Usage,
     pub task: String,
     /// A single raw layer uses its own directory. Independent embedded
     /// archives retain separate subdirectories below this common root.
@@ -168,7 +250,11 @@ pub struct Client {
     state: PathBuf,
     min_free_bytes: u64,
     detection: Detection,
+    nested_detection: Detection,
+    limits: Limits,
     temporary_password: bool,
+    require_name_decision: bool,
+    encoding: Option<String>,
 }
 
 impl Client {
@@ -182,7 +268,11 @@ impl Client {
             depth: 0,
             min_free_bytes: 1 << 30,
             detection: Detection::Auto,
+            nested_detection: Detection::Auto,
+            limits: Limits::default(),
             temporary_password: false,
+            require_name_decision: false,
+            encoding: None,
         }
     }
 
@@ -193,20 +283,55 @@ impl Client {
         self
     }
 
+    /// Use a reviewed decoder for this operation, including its catalog.
+    pub fn with_encoding(mut self, label: impl Into<String>) -> Self {
+        self.encoding = Some(label.into());
+        self
+    }
+
+    pub fn require_name_decision(mut self) -> Self {
+        self.require_name_decision = true;
+        self
+    }
+
+    fn credential(&self, request: &mut Request, secret: Option<&str>) -> Result<()> {
+        if let Some(value) = secret.filter(|s| !s.is_empty()) {
+            password(value)?;
+            request.password = Some(value.to_owned());
+            request.temporary = self.temporary_password;
+        }
+        Ok(())
+    }
+
     pub fn with_detection(mut self, detection: Detection) -> Self {
         self.detection = detection;
+        self.nested_detection = detection;
+        self
+    }
+
+    pub fn with_nested_detection(mut self, detection: Detection) -> Self {
+        self.nested_detection = detection;
+        self
+    }
+
+    pub fn with_limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
         self
     }
 
     /// For domain importers that already ruled out a finished product.
     /// Named archives and volume sets go straight to the actual decoder.
-    pub async fn is_archive(&self, group: &Group) -> Result<bool> {
+    pub async fn inspect(&self, group: &Group) -> Result<Evidence> {
         self.checkpoint().await?;
-        if group.paths().len() != 1
-            || group.category.is_some()
-            || probe::archive_name(&group.paths()[0])
-        {
-            return Ok(true);
+        if let Some(issue) = &group.category {
+            return Err(failure(issue));
+        }
+        ensure!(!group.paths().is_empty(), "所选卷组为空");
+        if group.paths().len() != 1 {
+            return Ok(Evidence::Volumes);
+        }
+        if probe::archive_name(&group.paths()[0]) {
+            return Ok(Evidence::Named);
         }
         let path = group.paths()[0].clone();
         let policy = self.detection;
@@ -217,9 +342,9 @@ impl Client {
         })
         .await??;
         match evidence {
-            Probe::NoHint => Ok(false),
-            Probe::Direct => Ok(true),
-            Probe::Inspect => self.detect(group).await,
+            Probe::NoHint => Ok(Evidence::NoHint),
+            Probe::Direct => Ok(Evidence::Header),
+            Probe::Inspect => Ok(self.discover(group).await?.evidence),
         }
     }
 
@@ -290,6 +415,7 @@ impl Client {
 
     async fn call(&self, request: Request) -> Result<(bool, Report)> {
         self.checkpoint().await?;
+        request.validate()?;
         let mut bytes = request.encode()?;
         let mut cmd = self.command()?;
         if let Some(out) = request.output {
@@ -306,32 +432,42 @@ impl Client {
             .spawn()
             .context("无法启动 SmartZip")?;
         let mut input = child.stdin.take().unwrap();
-        input.write_all(&bytes).await?;
         let stdout = child.stdout.take().unwrap();
-        let session = control::Session::default();
-        let report = if let Some(control) = control {
-            tokio::select! {
-                report=self.events(stdout,&session)=>report?,
-                ()=session.drive(control,input)=>unreachable!(),
-            }
-        } else if request.events {
-            drop(input);
-            self.events(stdout, &session).await?
-        } else {
-            drop(input);
-            let mut response = Vec::new();
-            stdout
-                .take(MAX_REPORT + 1)
-                .read_to_end(&mut response)
-                .await?;
-            ensure!(response.len() as u64 <= MAX_REPORT, "SmartZip 成员清单过大");
-            tokio::task::spawn_blocking(move || serde_json::from_slice(&response))
-                .await?
-                .context("SmartZip 没有返回有效报告")?
-        };
+        let result: Result<Report> = async {
+            input.write_all(&bytes).await?;
+            drop(bytes);
+            let session = control::Session::default();
+            let report = if let Some(control) = control {
+                tokio::select! {
+                    report=self.events(stdout,&session)=>report?,
+                    ()=session.drive(control,input)=>unreachable!(),
+                }
+            } else if request.events {
+                drop(input);
+                self.events(stdout, &session).await?
+            } else {
+                drop(input);
+                let mut response = Vec::new();
+                stdout
+                    .take(MAX_REPORT + 1)
+                    .read_to_end(&mut response)
+                    .await?;
+                ensure!(response.len() as u64 <= MAX_REPORT, "SmartZip 成员清单过大");
+                tokio::task::spawn_blocking(move || serde_json::from_slice(&response))
+                    .await?
+                    .context("SmartZip 没有返回有效报告")?
+            };
+            Ok(report)
+        }
+        .await;
+        // Even a truncated or malformed stream must not leave a writer
+        // running while the caller rolls the private directory back.
+        if result.is_err() {
+            let _ = child.start_kill();
+        }
         let status = child.wait().await?;
         self.checkpoint().await?;
-        Ok((status.success(), report))
+        Ok((status.success(), result?))
     }
 
     async fn events(
@@ -383,7 +519,9 @@ impl Client {
                 "phase" => Progress {
                     phase: e.phase.context("SmartZip 缺少阶段")?,
                     depth: self.depth
-                        + e.depth.filter(|n| *n <= 16).context("SmartZip 层数无效")?,
+                        + e.depth
+                            .filter(|n| *n <= self.limits.depth)
+                            .context("SmartZip 层数无效")?,
                     percent: None,
                 },
                 "progress" => Progress {
@@ -403,14 +541,22 @@ impl Client {
     }
 
     pub async fn groups(&self, paths: &[PathBuf]) -> Result<Vec<Group>> {
-        ensure!(!paths.is_empty(), "请选择文件");
         if let [path] = paths {
-            return Ok(vec![Group {
-                inputs: vec![path.clone()],
-                category: None,
-            }]);
+            if !probe::archive_name(path) {
+                return Ok(vec![Group {
+                    inputs: vec![path.clone()],
+                    category: None,
+                }]);
+            }
         }
-        self.phase(Phase::Grouping);
+        self.authorized_groups(paths).await
+    }
+
+    async fn authorized_groups(&self, paths: &[PathBuf]) -> Result<Vec<Group>> {
+        ensure!(!paths.is_empty(), "请选择文件");
+        if paths.len() > 1 {
+            self.phase(Phase::Grouping);
+        }
         let (success, report) = self
             .call(Request::selected(Operation::Groups, paths.to_vec()))
             .await?;
@@ -428,101 +574,35 @@ impl Client {
         Ok(report.groups)
     }
 
-    /// A negative probe alone permits automatic callers to keep a loose file.
-    pub async fn detect(&self, group: &Group) -> Result<bool> {
+    /// Request complete discovery even when an automatic probe would stop early.
+    pub async fn discover(&self, group: &Group) -> Result<Discovery> {
         self.phase(Phase::Detecting);
-        let (success, report) = self.call(group.request(Operation::Detect)?).await?;
+        let mut request = group.request(Operation::Detect)?;
+        request.rules.root_scan = Some("all".into());
+        let (success, report) = self.call(request).await?;
         if success && report.status == "not_found" {
-            return Ok(false);
+            return Ok(Discovery {
+                evidence: Evidence::NotDetected,
+                payloads: vec![],
+            });
         }
         check(&report, success, "detected")?;
-        // Executable section tables are also readable by 7-Zip. An actual
-        // embedded archive has its own format and remains a positive result.
         let format = report
             .detected_format
             .as_ref()
             .and_then(|v| v["Unknown"].as_str());
-        Ok(!matches!(
-            format,
-            Some("pe" | "elf" | "macho" | "coff" | "te")
-        ))
-    }
-
-    /// Peel a chain of single logical payloads, not every archive found in a
-    /// product tree. Each layer may be split or embedded and has to commit
-    /// before becoming a source. A negative root probe leaves no output.
-    pub async fn unpack_wrappers(
-        &self,
-        inputs: &[PathBuf],
-        out: &Path,
-        secret: Option<&str>,
-        on_challenge: impl Future<Output = Result<Option<String>>>,
-        force: bool,
-        discard: impl Fn(&Path) -> bool,
-    ) -> Result<bool> {
-        let mut paths = inputs.to_vec();
-        let mut previous = None;
-        let mut secret = secret.filter(|s| !s.is_empty()).map(str::to_owned);
-        let mut fallback = Some(on_challenge);
-        let parent = out.parent().context("缺少解压暂存目录")?;
-        fs::create_dir_all(parent)?;
-        ensure!(!out.try_exists()?, "预览解压目录已存在");
-        let mut layer = self.clone();
-        for depth in 0..=16 {
-            layer.depth = depth;
-            if paths.is_empty() || paths.iter().any(|p| p.parent() != paths[0].parent()) {
-                ensure!(!force || depth != 0, "请选择一个完整归档或同一组分卷");
-                break;
-            }
-            let groups = layer.groups(&paths).await?;
-            let [group] = groups.as_slice() else {
-                ensure!(!force || depth != 0, "请选择一个完整归档或同一组分卷");
-                if let Some(issue) = groups.iter().find_map(|g| g.category.as_deref()) {
-                    return Err(failure(issue));
-                }
-                break;
-            };
-            if !(force && depth == 0) && !layer.is_archive(group).await? {
-                break;
-            }
-            ensure!(depth < 16, "归档包装层数过多");
-            let delivery = loop {
-                match layer
-                    .extract(group, parent, secret.as_deref(), Mode::Layer)
-                    .await
-                {
-                    Ok(delivery) => break delivery,
-                    Err(error) if error.is::<ArchivePassword>() && secret.is_none() => {
-                        let Some(fetch) = fallback.take() else {
-                            return Err(error);
-                        };
-                        layer.phase(Phase::CheckingPassword);
-                        let Some(value) = fetch.await? else {
-                            return Err(error);
-                        };
-                        secret = Some(value);
-                    }
-                    Err(error) => return Err(error),
-                }
-            };
-            paths.clear();
-            for (path, _) in delivery.files {
-                if discard(&path) {
-                    fs::remove_file(path)?;
-                } else {
-                    paths.push(path);
-                }
-            }
-            ensure!(!paths.is_empty(), "压缩包内没有可用文件");
-            previous = Some((delivery.stage, delivery.root));
-        }
-        self.checkpoint().await?;
-        if let Some((_stage, root)) = previous {
-            fs::rename(root, out)?;
-            Ok(true)
+        // 7-Zip can open bare executable sections; an actual payload takes precedence.
+        let evidence = if report.payloads.is_empty()
+            && matches!(format, Some("pe" | "elf" | "macho" | "coff" | "te"))
+        {
+            Evidence::NotDetected
         } else {
-            Ok(false)
-        }
+            Evidence::Detected
+        };
+        Ok(Discovery {
+            evidence,
+            payloads: report.payloads,
+        })
     }
 
     /// Decode a group inside a fresh directory below an existing parent.
@@ -532,9 +612,33 @@ impl Client {
         group: &Group,
         parent: &Path,
         secret: Option<&str>,
-        mode: Mode<'_>,
+        options: Extraction<'_>,
     ) -> Result<Delivery> {
+        self.decode(group, parent, secret, options, false).await
+    }
+
+    async fn decode(
+        &self,
+        group: &Group,
+        parent: &Path,
+        secret: Option<&str>,
+        options: Extraction<'_>,
+        group_outputs: bool,
+    ) -> Result<Delivery> {
+        let recursive = options.traversal == Traversal::Recursive;
+        ensure!(
+            recursive || (options.keep_extensions.is_empty() && !options.keep_nested),
+            "单层解包不接受递归保留策略"
+        );
+        ensure!(
+            self.limits.files > 0
+                && self.limits.bytes != Some(0)
+                && self.limits.depth > 0
+                && (!recursive || self.limits.nested > 0),
+            "解包预算已用完"
+        );
         let mut request = group.request(Operation::Extract)?;
+        options.target.bind(&mut request)?;
         ensure!(
             parent.canonicalize()? == parent,
             "解压目录包含链接或相对路径"
@@ -543,45 +647,65 @@ impl Client {
             .prefix("expanded-")
             .tempdir_in(parent)?;
         request.output = Some(stage.path().to_owned());
-        if let Some(value) = secret.filter(|s| !s.is_empty()) {
-            password(value)?;
-            request.password = Some(value.to_owned());
-            request.temporary = self.temporary_password;
-        }
-        let mut rules = Rules {
+        self.credential(&mut request, secret)?;
+        let scan = |policy| match policy {
+            Detection::Skip => Some("off".to_owned()),
+            Detection::Deep => Some("all".to_owned()),
+            Detection::Auto => None,
+        };
+        request.rules = Rules {
             min_free_bytes: Some(self.min_free_bytes),
             reject_links: Some(true),
-            scan_embedded: Some(self.detection != Detection::Skip),
+            root_scan: scan(self.detection),
+            nested_scan: recursive.then(|| scan(self.nested_detection)).flatten(),
+            group_outputs,
+            require_name_decision: self.require_name_decision,
+            encoding: match options.target {
+                Target::Members { catalog, .. } => catalog.encoding.clone(),
+                _ => self.encoding.clone(),
+            },
+            recursive,
+            max_files: Some(self.limits.files),
+            max_depth: recursive.then_some(self.limits.depth),
+            max_output_bytes: self.limits.bytes,
+            max_nested_candidates: recursive.then_some(self.limits.nested),
+            layout: Some(
+                match options.layout {
+                    Layout::Raw => "raw",
+                    Layout::Smart => "smart",
+                }
+                .into(),
+            ),
+            keep_extensions: options
+                .keep_extensions
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            keep_nested: recursive.then_some(options.keep_nested),
             ..Default::default()
         };
-        match mode {
-            Mode::Recursive { keep } => {
-                rules.recursive = true;
-                rules.max_files = Some(100_000);
-                rules.max_depth = Some(16);
-                rules.max_nested_candidates = Some(4096);
-                rules.keep_extensions = keep.iter().map(|s| s.to_string()).collect();
-                rules.keep_nested = Some(false);
-            }
-            Mode::Layer => {
-                rules.max_files = Some(250_000);
-                rules.layout = Some("raw".into());
-            }
-        }
-        request.rules = rules;
         request.events = self.observer.is_some() || self.control.is_some();
         self.phase(Phase::Detecting);
         let (success, report) = self.call(request).await?;
         check(&report, success, "completed")?;
         self.phase(Phase::Verifying);
-        let raw = matches!(mode, Mode::Layer);
-        let carrier = match group.paths() {
-            [path] => Some(path.clone()),
-            _ => None,
-        };
+        options.target.verify(&report)?;
+        ensure!(
+            report.output_groups.is_some() == group_outputs,
+            "SmartZip 分组回执不完整"
+        );
+        ensure!(
+            recursive
+                || report
+                    .archive_results
+                    .iter()
+                    .all(|archive| archive.candidate.depth == 0),
+            "需要恰好一层归档"
+        );
+        let raw = !recursive && options.layout == Layout::Raw;
+        let inputs = group.inputs.clone();
         let delivery =
-            tokio::task::spawn_blocking(move || manifest(stage, report, raw, carrier.as_deref()))
-                .await??;
+            tokio::task::spawn_blocking(move || manifest(stage, report, raw, &inputs)).await??;
         self.checkpoint().await?;
         Ok(delivery)
     }
@@ -604,44 +728,75 @@ fn output_dir<'a>(target: &Path, archive: &'a Archive) -> Result<&'a Path> {
     Ok(dir)
 }
 
-// Multiple roots are only meaningful for distinct byte ranges in the
-// *requested* carrier. Do not infer that relationship from output names.
-fn embedded_roots(
-    target: &Path,
-    roots: &[&Archive],
-    carrier: Option<&Path>,
-) -> Result<HashSet<PathBuf>> {
-    let input = carrier.context("多个解压根必须来自同一输入文件")?;
-    let meta = input.symlink_metadata()?;
-    ensure!(meta.is_file(), "载体不是普通文件");
-    let mut ranges = Vec::with_capacity(roots.len());
-    let mut dirs = HashSet::new();
-    for archive in roots {
-        let candidate = &archive.candidate;
-        ensure!(
-            candidate.source.as_deref() == Some("EmbeddedFinding")
-                && candidate.path == input
-                && archive.volumes.as_slice() == [input],
-            "多个解压根的载体与所选文件不一致"
-        );
-        let start = candidate.embedded_offset.context("缺少内嵌归档起点")?;
-        let end = candidate
-            .embedded_size
-            .and_then(|size| start.checked_add(size))
+// A range belongs to a physical file, not an output directory. Validate
+// sibling findings together, including carriers in a recursive delivery.
+fn verify_sources(archives: &[Archive], inputs: &[PathBuf], target: &Path) -> Result<()> {
+    let mut ranges: HashMap<&Path, Vec<(u64, Option<u64>)>> = HashMap::new();
+    for archive in archives.iter().filter(|a| a.status == "extracted") {
+        let c = &archive.candidate;
+        // A spanned ZIP may open via its last volume, not its first.
+        ensure!(archive.volumes.contains(&c.path), "归档入口与分卷不一致");
+        if c.depth == 0 {
+            ensure!(archive.volumes == inputs, "归档来源与所选文件不一致");
+        }
+        if c.source.as_deref() == Some("EmbeddedFinding") {
+            ensure!(
+                archive.volumes.len() == 1
+                    && (c.depth == 0
+                        || c.path.starts_with(target) && c.path.canonicalize()? == c.path),
+                "内嵌归档载体无效"
+            );
+            ranges.entry(&c.path).or_default().push((
+                c.embedded_offset.context("缺少内嵌归档起点")?,
+                c.embedded_size,
+            ));
+        } else {
+            let source = if c.depth == 0 {
+                "RootInput"
+            } else {
+                "ExtractedFile"
+            };
+            ensure!(
+                c.source.as_deref() == Some(source)
+                    && c.embedded_offset.is_none()
+                    && c.embedded_size.is_none(),
+                "归档来源无效"
+            );
+        }
+    }
+    for (input, mut spans) in ranges {
+        let meta = input.symlink_metadata()?;
+        ensure!(meta.is_file(), "载体不是普通文件");
+        spans.sort_unstable();
+        let single = spans.len() == 1;
+        let mut end = 0;
+        for (start, size) in spans {
+            ensure!(start >= end, "内嵌归档范围重叠");
+            end = match size {
+                Some(size) => start.checked_add(size),
+                None if single => Some(meta.len()),
+                None => None,
+            }
             .filter(|&end| end > start && end <= meta.len())
             .context("内嵌归档范围无效")?;
-        ranges.push((start, end));
+        }
+    }
+    Ok(())
+}
+
+fn embedded_roots(target: &Path, roots: &[&Archive]) -> Result<HashSet<PathBuf>> {
+    let mut dirs = HashSet::new();
+    for archive in roots {
+        ensure!(
+            archive.candidate.source.as_deref() == Some("EmbeddedFinding"),
+            "多个解压根必须来自同一输入文件"
+        );
         let dir = output_dir(target, archive)?;
         ensure!(
             dir != target && dirs.insert(dir.to_owned()),
             "内嵌归档输出目录冲突"
         );
     }
-    ranges.sort_unstable();
-    ensure!(
-        ranges.windows(2).all(|pair| pair[0].1 <= pair[1].0),
-        "内嵌归档范围重叠"
-    );
     ensure!(
         dirs.iter()
             .all(|dir| !dir.ancestors().skip(1).any(|p| dirs.contains(p))),
@@ -654,7 +809,7 @@ fn manifest(
     stage: tempfile::TempDir,
     report: Report,
     raw: bool,
-    carrier: Option<&Path>,
+    inputs: &[PathBuf],
 ) -> Result<Delivery> {
     let target = stage.path();
     let task = report
@@ -672,6 +827,7 @@ fn manifest(
         !raw || roots.len() == report.archive_results.len(),
         "需要恰好一层归档"
     );
+    verify_sources(&report.archive_results, inputs, target)?;
     let mut root = target.to_owned();
     let embedded = if let [single] = roots.as_slice() {
         if raw {
@@ -679,12 +835,11 @@ fn manifest(
         }
         None
     } else {
-        Some(embedded_roots(target, &roots, carrier)?)
+        Some(embedded_roots(target, &roots)?)
     };
-    // Extracting a nested input does not imply removing it. In particular
-    // an embedded payload leaves its carrier intact. Verify it like any
-    // other written member, but publish only the leaves.
-    let consumed: HashSet<_> = report
+    // Child inputs must belong to the delivered tree. Whether they remain
+    // on disk and whether the receiver wants them are separate engine facts.
+    let child_sources: HashSet<_> = report
         .archive_results
         .iter()
         .filter(|a| a.candidate.depth > 0 && a.status == "extracted")
@@ -692,6 +847,7 @@ fn manifest(
         .cloned()
         .collect();
     let mut files = Vec::new();
+    let mut listed = HashMap::new();
     let mut expected = HashSet::new();
     for mut archive in report.archive_results {
         if archive.candidate.depth > 0
@@ -705,6 +861,16 @@ fn manifest(
             continue;
         }
         ensure!(archive.status == "extracted", "压缩包未完整展开");
+        let depth = archive.candidate.depth;
+        if depth > 0 {
+            ensure!(
+                archive
+                    .volumes
+                    .iter()
+                    .all(|p| listed.get(p) == Some(&(depth - 1))),
+                "嵌套来源不在上层解压清单中"
+            );
+        }
         let members = archive.manifest.take().context("缺少解压清单")?;
         let base = if let Some(dirs) = &embedded {
             let output = output_dir(target, &archive)?;
@@ -725,7 +891,11 @@ fn manifest(
         };
         let mut written = 0;
         for m in members {
-            if m.status == "directory" && embedded.is_none() {
+            if m.status == "filtered" {
+                ensure!(
+                    !m.deliver && !m.present && m.output.is_none(),
+                    "未选中成员被写出"
+                );
                 continue;
             }
             let path = m.output.context("解压成员缺少实际位置")?;
@@ -738,46 +908,67 @@ fn manifest(
                 "路径超出解压目录或布局已变化"
             );
             if m.status == "directory" {
-                ensure!(path.is_dir(), "缺少清单目录");
+                ensure!(!m.deliver && m.present && path.is_dir(), "缺少清单目录");
                 continue;
             }
             ensure!(m.status == "written", "有未确认写入的解压成员");
             written += 1;
-            ensure!(expected.insert(path.clone()), "重复的解压成员");
-            if !consumed.contains(&path) {
+            ensure!(
+                listed.insert(path.clone(), depth).is_none(),
+                "重复的解压成员"
+            );
+            ensure!(
+                m.deliver || child_sources.contains(&path),
+                "无来源的中间成员"
+            );
+            ensure!(!m.deliver || m.present, "待交付成员已被清理");
+            if m.present {
+                expected.insert(path.clone());
+            }
+            if m.deliver {
                 files.push((path, m.index));
             }
         }
         ensure!(written == archive.written, "SmartZip 成员清单不完整");
     }
     ensure!(!files.is_empty(), "没有可交付的解压结果");
-    ensure!(
-        embedded.is_none() || consumed.is_subset(&expected),
-        "嵌套来源不在解压清单中"
-    );
-    verify_tree(target, expected, &consumed)?;
+    let usage = verify_tree(target, expected)?;
+    let groups = report
+        .output_groups
+        .map(|groups| traversal::resolve_groups(groups, &files))
+        .transpose()?;
     Ok(Delivery {
         stage,
+        groups,
+        usage,
         task,
         root,
         files,
     })
 }
 
-fn verify_tree(
-    target: &Path,
-    mut expected: HashSet<PathBuf>,
-    consumed: &HashSet<PathBuf>,
-) -> Result<()> {
+#[derive(Default)]
+struct Usage {
+    entries: u64,
+    bytes: u64,
+}
+
+fn verify_tree(target: &Path, mut expected: HashSet<PathBuf>) -> Result<Usage> {
+    let mut usage = Usage::default();
     let mut stack = vec![target.to_owned()];
     while let Some(dir) = stack.pop() {
         for item in dir.read_dir()? {
             let entry = item?;
             let path = entry.path();
             let meta = path.symlink_metadata()?;
+            usage.entries = usage.entries.checked_add(1).context("成员数溢出")?;
             if meta.is_dir() {
                 stack.push(path);
             } else {
+                usage.bytes = usage
+                    .bytes
+                    .checked_add(meta.len())
+                    .context("解包大小溢出")?;
                 let relative = path.strip_prefix(target)?;
                 ensure!(
                     meta.is_file(),
@@ -797,10 +988,8 @@ fn verify_tree(
             }
         }
     }
-    // The engine may reclaim whole inner archives after decoding.
-    expected.retain(|path| !consumed.contains(path));
     ensure!(expected.is_empty(), "解压结果缺少清单成员");
-    Ok(())
+    Ok(usage)
 }
 
 #[cfg(test)]
@@ -847,11 +1036,11 @@ mod tests {
         serde_json::from_value(serde_json::json!({
             "status":"completed", "task_id":"test", "failed_count":0,
             "archive_results":[{
-                "candidate":{"path":"input","depth":0},
+                "candidate":{"path":"input","depth":0,"source":"RootInput"},"volumes":["input"],
                 "output":stage, "status":"extracted", "written":1,
                 "manifest":[{
                     "original":"entry", "output":stage.join("entry"),
-                    "index":0, "status":"written"
+                    "index":0, "status":"written", "present":true, "deliver":true
                 }]
             }]
         }))
@@ -897,16 +1086,16 @@ mod tests {
                 root.candidate.source = Some("EmbeddedFinding".into());
                 root.candidate.embedded_offset = Some(u64::from(n) * 50);
                 root.candidate.embedded_size = Some(50);
-                root.volumes.push(input.clone());
+                root.volumes = vec![input.clone()];
                 data.archive_results.push(root);
             }
-            let mut carrier = Some(input.as_path());
+            let mut carrier = std::slice::from_ref(&input);
             let [a, b] = data.archive_results.as_mut_slice() else {
                 unreachable!()
             };
             match invalid {
                 "valid" => (),
-                "multiple inputs" => carrier = None,
+                "multiple inputs" => carrier = &[],
                 "different file" => a.candidate.path = tmp.path().join("unselected"),
                 "extra volume" => a.volumes.push(tmp.path().join("other")),
                 "ordinary root" => a.candidate.source = Some("RootInput".into()),
@@ -946,28 +1135,51 @@ mod tests {
 
     #[test]
     fn nested_carriers_are_verified_but_not_published() -> Result<()> {
-        for mode in ["retained", "removed", "link", "extra", "missing"] {
+        for mode in [
+            "retained",
+            "removed",
+            "removed_but_present",
+            "outside_range",
+            "wrong_source",
+            "retained_but_missing",
+            "link",
+            "extra",
+            "missing",
+        ] {
             let stage = tempfile::tempdir()?;
             let root = stage.path();
             let input = root.join("entry");
             let leaf = root.join("page");
             let mut data = report(root);
+            let inner = &mut data.archive_results[0].manifest.as_mut().unwrap()[0];
+            inner.deliver = false;
+            inner.present = !matches!(mode, "removed" | "removed_but_present");
             data.archive_results
                 .push(serde_json::from_value(serde_json::json!({
-                    "candidate":{"path":input, "depth":1},
+                    "candidate":{"path":input, "depth":1, "source":"ExtractedFile"},"volumes":[input],
                     "output":root, "status":"extracted", "written":1,
-                    "manifest":[{"original":"page","output":leaf,"status":"written"}]
+                    "manifest":[{"original":"page","output":leaf,"status":"written", "present":true, "deliver":true}]
                 }))?);
             if mode != "missing" {
                 fs::write(&leaf, b"page")?;
             }
             match mode {
-                "removed" => (),
+                "removed" | "retained_but_missing" => (),
                 "link" => std::os::unix::fs::symlink(&leaf, &input)?,
                 "extra" => fs::write(root.join("unlisted"), b"extra")?,
                 _ => fs::write(input, b"carrier")?,
             }
-            let result = manifest(stage, data, false, None);
+            if mode == "outside_range" {
+                let candidate = &mut data.archive_results[1].candidate;
+                candidate.source = Some("EmbeddedFinding".into());
+                candidate.embedded_offset = Some(10);
+                candidate.embedded_size = Some(1);
+            }
+            if mode == "wrong_source" {
+                data.archive_results[0].candidate.path = "other".into();
+                data.archive_results[0].volumes = vec!["other".into()];
+            }
+            let result = manifest(stage, data, false, &["input".into()]);
             if matches!(mode, "retained" | "removed") {
                 assert_eq!(result?.files, [(leaf, None)]);
             } else {
@@ -1002,7 +1214,7 @@ mod tests {
                 }
                 _ => {}
             }
-            let delivery = manifest(stage, data, true, None);
+            let delivery = manifest(stage, data, true, &["input".into()]);
             if invalid == "valid" {
                 assert_eq!(delivery?.keep(), path);
                 assert_eq!(fs::read(path.join("entry"))?, b"fixture");

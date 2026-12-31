@@ -1,18 +1,30 @@
 //! One immutable raw-name catalog per input. Decode by original index, not by
 //! path, so duplicate names can be corrected independently and reversibly.
 use super::*;
-use smartzip_encoding::{Analysis, Choice, NameInput, NameRules, NameTransform};
+use smartzip_core::NameRules;
+use smartzip_encoding::{Analysis, Choice, NameInput, NameTransform};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub struct NameCatalog {
     entries: Vec<ZipName>,
-    analysis: Analysis,
+    analysis: std::sync::OnceLock<Analysis>,
+    id: String,
+}
+
+impl std::fmt::Debug for NameCatalog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NameCatalog")
+            .field("members", &self.len())
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, serde::Serialize)]
 pub struct NamePreview {
     pub index: u32,
     pub automatic: String,
+    pub evidence: smartzip_encoding::Evidence,
+    pub damage: smartzip_encoding::Damage,
     pub encoding: String,
     pub confidence: f32,
     /// None means the current rule cannot decode this item without loss.
@@ -28,7 +40,7 @@ fn error(detail: impl Into<String>) -> SmartZipError {
     }
 }
 fn analyze(entries: &[ZipName]) -> Analysis {
-    Analysis::new(entries.iter().map(|name| NameInput {
+    Analysis::paths(entries.iter().map(|name| NameInput {
         raw: &name.raw_name,
         native: name.native_name(),
     }))
@@ -36,14 +48,30 @@ fn analyze(entries: &[ZipName]) -> Analysis {
 
 impl NameCatalog {
     pub fn open(input: &ArchiveInput) -> Result<Self> {
-        Ok(Self::from_entries(read(input)?))
+        let (entries, id) = read_index(input)?;
+        Ok(Self {
+            entries,
+            analysis: Default::default(),
+            id,
+        })
     }
-    pub fn from_entries(entries: Vec<ZipName>) -> Self {
-        let analysis = analyze(&entries);
-        Self { entries, analysis }
+    pub fn id(&self) -> &str {
+        &self.id
     }
     pub fn analysis(&self) -> &Analysis {
-        &self.analysis
+        self.analysis.get_or_init(|| analyze(&self.entries))
+    }
+    pub(crate) fn entry(&self, index: u32) -> Option<&ZipName> {
+        self.entries.get(index as usize)
+    }
+    pub fn check(&self, rules: &NameRules) -> Result<()> {
+        if rules.catalog_id.as_ref().is_some_and(|id| *id != self.id) {
+            return Err(error("name rules belong to a different archive version"));
+        }
+        if !rules.valid_for(self.len()) {
+            return Err(error("unknown codec or ZIP member index in name rules"));
+        }
+        Ok(())
     }
     pub fn len(&self) -> usize {
         self.entries.len()
@@ -60,18 +88,24 @@ impl NameCatalog {
         self.name(index, &NameRules::default())
     }
     pub fn name(&self, index: u32, rules: &NameRules) -> Result<String> {
+        if rules.catalog_id.as_ref().is_some_and(|id| *id != self.id) {
+            return Err(error("name rules belong to a different archive version"));
+        }
         let i = index as usize;
         let entry = self
             .entries
             .get(i)
             .ok_or_else(|| error("unknown ZIP member index"))?;
         rules
-            .apply(
-                index,
-                &entry.raw_name,
-                entry.native_name(),
-                self.analysis.decisions[i].encoding,
-            )
+            .apply(index, &entry.raw_name, entry.native_name(), || {
+                self.analysis().decode(
+                    i,
+                    NameInput {
+                        raw: &entry.raw_name,
+                        native: None,
+                    },
+                )
+            })
             .ok_or_else(|| {
                 error(format!(
                     "ZIP name at index {index} cannot be decoded or repaired losslessly"
@@ -79,36 +113,47 @@ impl NameCatalog {
             })
     }
     pub fn names(&self, rules: &NameRules) -> Result<Vec<String>> {
-        if !rules.valid_for(self.len()) {
-            return Err(error("unknown codec or ZIP member index in name rules"));
-        }
+        self.check(rules)?;
         (0..self.len())
             .map(|i| self.name(i as u32, rules))
             .collect()
     }
     /// A single bad candidate does not erase the others. Coalesce identical
     /// strings (e.g. GBK and GB18030) to keep the chooser short.
-    pub fn preview(&self, index: u32, rules: &NameRules) -> Result<NamePreview> {
+    pub fn preview(
+        &self,
+        index: u32,
+        rules: &NameRules,
+        search: smartzip_encoding::Search<'_>,
+    ) -> Result<NamePreview> {
         let automatic = self.automatic(index)?;
-        let decision = self.analysis.decisions[index as usize];
+        let decision = self.analysis().decisions[index as usize];
         let raw = self.raw(index).unwrap();
-        let mut candidates = Vec::new();
-        for &label in std::iter::once(&decision.encoding).chain(smartzip_encoding::CANDIDATES) {
+        let mut candidates: Vec<Choice> = Vec::new();
+        for &label in std::iter::once(&decision.encoding).chain(
+            smartzip_encoding::CANDIDATES
+                .iter()
+                .filter(|&&name| name != decision.encoding),
+        ) {
             let Some(name) = smartzip_encoding::decode_name(raw, label) else {
                 continue;
             };
-            if candidates.iter().any(|v: &Choice| v.name == name) {
-                continue;
+            let transform = NameTransform::Decode {
+                encoding: label.into(),
+            };
+            if let Some(choice) = candidates.iter_mut().find(|c| c.name == name) {
+                choice.aliases.push(transform);
+            } else {
+                candidates.push(Choice {
+                    transform,
+                    name,
+                    aliases: Vec::new(),
+                });
             }
-            candidates.push(Choice {
-                transform: NameTransform::Decode {
-                    encoding: label.into(),
-                },
-                name,
-            });
         }
-        let selected = self.name(index, rules).ok();
-        let base = if rules.overrides.contains_key(&index) {
+        let base = if rules.default.is_none() {
+            Some(automatic.clone())
+        } else {
             self.name(
                 index,
                 &NameRules {
@@ -117,12 +162,19 @@ impl NameCatalog {
                 },
             )
             .ok()
-        } else {
-            selected.clone()
         };
+        let selected = if rules.overrides.contains_key(&index) {
+            self.name(index, rules).ok()
+        } else {
+            base.clone()
+        };
+        let damage = base
+            .as_deref()
+            .map(smartzip_encoding::diagnose)
+            .unwrap_or(smartzip_encoding::Damage::None);
         let repairs = base
             .as_deref()
-            .map(smartzip_encoding::repairs)
+            .map(|text| smartzip_encoding::repair_candidates(text, search))
             .unwrap_or_default();
         let encoding = if self.entries[index as usize].unicode_name.is_some() {
             "Unicode path"
@@ -132,6 +184,8 @@ impl NameCatalog {
         Ok(NamePreview {
             index,
             automatic,
+            evidence: decision.evidence,
+            damage,
             encoding: encoding.into(),
             confidence: decision.confidence,
             selected,
@@ -143,7 +197,7 @@ impl NameCatalog {
     /// Prefer one ambiguous item per codec, plus evenly spaced samples of
     /// non-ASCII paths. Avoid filling the chooser with identical duplicate names.
     pub fn representative(&self, limit: usize) -> Vec<u32> {
-        representative(&self.entries, &self.analysis, limit)
+        representative(&self.entries, self.analysis(), limit)
     }
 }
 
@@ -160,17 +214,14 @@ fn representative(entries: &[ZipName], analysis: &Analysis, limit: usize) -> Vec
     let mut eligible = Vec::new();
     let mut seen = BTreeSet::new();
     let mut repair = None;
-    // Try alternate encode/decode pairs on a bounded, spread-out sample.
-    // Running all codecs for every already-Unicode path dwarfs listing cost.
-    let repair_stride = entries.len().div_ceil(48);
     for (i, (entry, d)) in entries.iter().zip(&analysis.decisions).enumerate() {
         let native = entry.native_name();
         if native.is_some_and(str::is_ascii) || !seen.insert((&entry.raw_name, native)) {
             continue;
         }
         if repair.is_none()
-            && (eligible.len() < 4 || i % repair_stride == 0)
-            && native.is_some_and(|v| !smartzip_encoding::repairs(v).is_empty())
+            && native
+                .is_some_and(|v| smartzip_encoding::diagnose(v) != smartzip_encoding::Damage::None)
         {
             repair = Some(i);
         }

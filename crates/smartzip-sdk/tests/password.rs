@@ -1,5 +1,5 @@
 #![cfg(all(unix, feature = "client"))]
-use smartzip_sdk::client::{ArchivePassword, Client, Mode};
+use smartzip_sdk::client::{ArchivePassword, Client, Extraction};
 use std::{
     fs,
     io::Write,
@@ -41,19 +41,23 @@ fn temporary_password_is_not_a_future_candidate_but_history_is_readable() -> any
             let once = permanent.clone().with_temporary_password();
             let groups = once.groups(&[carrier]).await?;
             let group = &groups[0];
-            let first = once.extract(group, &dir, Some(secret), Mode::Layer).await?;
+            let first = once
+                .extract(group, &dir, Some(secret), Extraction::default())
+                .await?;
             assert_eq!(fs::read(&first.files[0].0)?, b"synthetic");
             drop(first);
             let error = once
-                .extract(group, &dir, None, Mode::Layer)
+                .extract(group, &dir, None, Extraction::default())
                 .await
                 .err()
                 .unwrap();
             assert!(error.is::<ArchivePassword>(), "{error:#}");
             let _ = permanent
-                .extract(group, &dir, Some(secret), Mode::Layer)
+                .extract(group, &dir, Some(secret), Extraction::default())
                 .await?;
-            let remembered = once.extract(group, &dir, None, Mode::Layer).await?;
+            let remembered = once
+                .extract(group, &dir, None, Extraction::default())
+                .await?;
             assert_eq!(fs::read(&remembered.files[0].0)?, b"synthetic");
             Ok(())
         })

@@ -1,5 +1,8 @@
 //! Private same-release worker protocol. Passwords travel only over stdin.
 use serde::{Deserialize, Serialize};
+
+// The first byte rejects an older worker before it can execute a request.
+pub(crate) const REQUEST_V2: u8 = b'2';
 use smartzip_sevenzip::{Control, Entry, Error, Library, OpenOptions, OutputFactory, RunReport};
 use std::{
     collections::HashSet,
@@ -444,14 +447,15 @@ fn read_requests(send: std::sync::mpsc::Sender<Request>, gate: &ControlGate) -> 
     let mut command = [0];
     while input.read_exact(&mut command).is_ok() {
         let action = match command[0] {
-            b'q' => {
+            REQUEST_V2 => {
                 let mut length = [0; 8];
                 input.read_exact(&mut length)?;
                 let length =
                     usize::try_from(u64::from_le_bytes(length)).map_err(io::Error::other)?;
                 let mut bytes = vec![0; length];
                 input.read_exact(&mut bytes)?;
-                let request: Request = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+                let request: Request = serde_json::from_slice(&bytes)
+                    .map_err(|_| io::Error::other("invalid worker request"))?;
                 *gate.0.lock().unwrap() = if request.paused { b'p' } else { b'r' };
                 send.send(request).map_err(io::Error::other)?;
                 continue;

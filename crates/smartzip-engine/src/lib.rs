@@ -12,6 +12,7 @@ pub mod history;
 pub mod integrity;
 pub mod layout;
 mod member_output;
+pub mod payload;
 pub mod planning;
 pub mod root_inputs;
 mod source_cleanup;
@@ -107,6 +108,8 @@ impl SmartZipEngine {
     pub fn new(scanner: EmbeddedScanner) -> Self {
         Self {
             scanner: Arc::new(scanner),
+            payload: None,
+            catalog_id: None,
             explicit_volumes: None,
             plan_options: Default::default(),
             nested_cleanup: None,
@@ -116,9 +119,20 @@ impl SmartZipEngine {
             archive_recycler: Arc::new(smartzip_platform::move_to_trash),
             recycle_sources: false,
             task_manager: None,
-            member_selection: Vec::new(),
             report_manifest: false,
         }
+    }
+
+    /// Re-resolve an opaque discovery choice before opening the selected root.
+    pub fn with_payload(mut self, id: Option<String>) -> Self {
+        self.payload = id;
+        self
+    }
+
+    /// Reject stale indices before writing any member.
+    pub fn with_catalog_id(mut self, id: Option<String>) -> Self {
+        self.catalog_id = id;
+        self
     }
 
     /// Bind a single root to these parts only. Nested archives use their own resolver.
@@ -138,17 +152,7 @@ impl SmartZipEngine {
     }
 
     pub fn with_plan_options(mut self, options: planning::PlanOptions) -> Self {
-        if !options.indices.is_empty() {
-            self = self.with_member_selection(options.indices.clone());
-        }
         self.plan_options = options;
-        self
-    }
-
-    pub fn with_member_selection(mut self, mut indices: Vec<u32>) -> Self {
-        indices.sort_unstable();
-        indices.dedup();
-        self.member_selection = indices;
         self
     }
 
@@ -223,6 +227,7 @@ impl SmartZipEngine {
             self.cancellation.clone(),
             self.run_policy.as_deref(),
             self.explicit_volumes.as_deref(),
+            self.payload.as_deref(),
             backend,
             passwords,
             request,
@@ -255,6 +260,7 @@ impl SmartZipEngine {
             self.cancellation.clone(),
             self.run_policy.as_deref(),
             self.explicit_volumes.as_deref(),
+            self.payload.as_deref(),
             backend,
             passwords,
             request,

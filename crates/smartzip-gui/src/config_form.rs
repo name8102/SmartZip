@@ -380,7 +380,10 @@ impl ConfigForm {
                     .when(!self.preset && field.kind != Kind::ReadOnly, |row| {
                         row.child(div().w(gpui::px(54.)).flex().justify_end().when(
                             draft.reset
-                                || !matches!(draft.origin.as_str(), "defaults-v1" | "内置默认"),
+                                || !matches!(
+                                    draft.origin.as_str(),
+                                    smartzip_config::DEFAULTS_ORIGIN | "内置默认"
+                                ),
                             |d| {
                                 d.child(
                                     Button::new(("setting-reset", index))

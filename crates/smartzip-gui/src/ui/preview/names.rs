@@ -1,6 +1,7 @@
 use super::*;
 use smartzip_archive::zip_names::{NameCatalog, NamePreview};
-use smartzip_encoding::{NameRules, NameTransform};
+use smartzip_core::NameRules;
+use smartzip_encoding::NameTransform;
 
 pub(super) struct Panel {
     names: Arc<NameCatalog>,
@@ -8,6 +9,7 @@ pub(super) struct Panel {
     index: u32,
     selected: Vec<u32>,
     local: bool,
+    explore: bool,
     rules: NameRules,
     previous: Vec<NameRules>,
     preview: Option<NamePreview>,
@@ -15,7 +17,12 @@ pub(super) struct Panel {
 impl Panel {
     fn sample(&mut self, index: u32) {
         self.index = index;
-        self.preview = self.names.preview(index, &self.rules).ok()
+        let search = if self.explore {
+            smartzip_encoding::Search::Explore
+        } else {
+            smartzip_encoding::Search::Suggested
+        };
+        self.preview = self.names.preview(index, &self.rules, search).ok()
     }
     pub fn follow(&mut self, nav: &Navigation) {
         self.selected = nav
@@ -106,6 +113,7 @@ impl ArchivePane {
                         selected: vec![],
                         rules: session.name_rules(),
                         local: false,
+                        explore: false,
                         names,
                         preview: None,
                         previous: vec![],
@@ -356,6 +364,32 @@ impl ArchivePane {
                 Rule::Use(c.transform.clone()),
                 active,
             ))
+        }
+        if preview.damage == smartzip_encoding::Damage::Lossy {
+            list = list.child(
+                div()
+                    .px_1()
+                    .text_sm()
+                    .child("含替换字符，需从原始字节重读。"),
+            );
+        } else if !preview.automatic.is_ascii() {
+            list = list.child(
+                Button::new("more-repairs")
+                    .small()
+                    .ghost()
+                    .label(if p.explore {
+                        "仅显示疑似乱码修复"
+                    } else {
+                        "比较全部可逆修复"
+                    })
+                    .on_click(cx.listener(|t, _, _, cx| {
+                        if let Some(panel) = &mut t.sheet.names {
+                            panel.explore = !panel.explore;
+                            panel.sample(panel.index)
+                        }
+                        cx.notify()
+                    })),
+            );
         }
         if !preview.repairs.is_empty() {
             list = list.child(div().px_1().mt_2().text_sm().child(if p.local {

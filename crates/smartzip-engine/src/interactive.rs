@@ -57,6 +57,7 @@ pub trait InteractiveEmbeddedPrompter: Send + Sync {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EncodingConfirmationChoice {
+    RequireDecision,
     AcceptDetected,
     Override(String),
     SkipArchive,

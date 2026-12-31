@@ -4,6 +4,7 @@
 
 ```json
 {
+  "protocol": "v2",
   "op": "extract",
   "inputs": ["/in/bundle.7z.001", "/in/bundle.7z.002"],
   "output": "/out/staging",
@@ -16,19 +17,23 @@
 
 Rust 服务优先用与安装包同版本的 [smartzip-sdk](../crates/smartzip-sdk/src/lib.rs)，无需链接解码器、数据库或引擎。Unix 下按需求启用特性：
 
-- `client`：[Client](../crates/smartzip-sdk/src/client.rs) 使用 Tokio 监督进程，`Client::new(私有状态目录)` 对应目录内的 `history.sqlite`。先把获准的规范文件路径传给 `groups`，对每组用 `detect` 或 `extract`；`Mode::Recursive` 将保留的业务容器视为成品。每次尝试都有独立暂存目录，退出状态、清单及实际文件全部匹配才返回 `Delivery`。登记完成调用 `keep()` 接管目录，否则随对象释放。不要把路径单独传给后台任务后丢弃对象。
+- `client`：[Client](../crates/smartzip-sdk/src/client.rs) 使用 Tokio 监督进程，`Client::new(私有状态目录)` 对应目录内的 `history.sqlite`。先将获准的规范路径交给 `groups`。直接解整包使用 `extract` 和 `Extraction`，布局与展开层次分别设置。选取内嵌载荷时，先用 `discover` 取得候选，再将选中的载荷交给 `catalog`，通过 `Target::Members { catalog, indices }` 绑定原始成员序号和目录版本。不要用显示行号、文件名或自行猜测的偏移代替。
+- 每次尝试都有独立暂存目录，退出状态、清单及实物全部匹配才返回 `Delivery`。成员的 `present` 表示清理后仍应在盘，`deliver` 表示交付给接收方。保留的载体仍要核对，但不自动成为成品。登记完成调用 `keep()` 接管目录，否则随对象释放。不要把路径单独传给后台任务后丢弃对象。
 - 单层模式下，单根归档的 `Delivery.root` 仍是该归档的输出目录。一个文件中若有多个独立归档，服务会为它们分别返回 `depth: 0`、`source: "EmbeddedFinding"` 的结果。SDK 只在各项均对应唯一所选载体、字节范围已知且互不重叠、输出目录相互独立、清单和实物逐项吻合时整体交付。此时 `Delivery.root` 是公共暂存根，保留各自子目录；不同归档可有同名成员和相同的成员索引，不能按索引合并。递归模式仍只交付叶子文件。
 - 需要进度时给 `Client` 注册 `on_progress`。回调只含当前阶段、从 0 开始的嵌套深度和可选的阶段百分比；切换阶段或归档时重新计量，不能当作整批完成度。直接调用 `service` 时，解压请求设 `"events": true` 复用 CLI 的 JSON Lines 流，最终 `result` 记录内的同名字段才是报告，仍需核对进程退出状态。
 - SDK 默认沿用服务的密码记忆。调用 `Client::with_temporary_password()` 后仍可读取已有候选，显式传给解压的密码不再保存或同步；这不关闭操作历史，也不影响显式 `add_password`。用 `error.downcast_ref::<ArchivePassword>()` 区分 `Required`、`Wrong` 和 `Indeterminate`，最后一种也可能是加密数据损坏。
-- 只需去掉产品外包装、不能拆开内部资源包时用 `unpack_wrappers`。只递进单个逻辑归档，遇到一组普通成品便停止。返回 `false` 表示保留来源；错误不视为普通文件。调用方可以传入遇到密码挑战才读取的凭据。
+- 需要逐层业务判断时用 [`Client::expand`](../crates/smartzip-sdk/src/client/traversal.rs)。同层分组由服务在已写出成员中完成；`output_groups[].members` 是按报告顺序拼接各清单中 `written` 成员后的零基位置，必须恰好覆盖每个文件一次。回调可保留、探测、展开或保留并展开一组。每个结果叶子保留原始选区索引。只需去掉一个作品的外包装时用 `peel`；`Boundary::Layer` 拆一层，`SingleChain` 遇到多个独立组或目录分支即停。返回 `None` 表示保留来源。
+- 两种遍历均用 `with_limits` 约束整个操作，限制层深、嵌套打开次数和累计暂存条目数，按需设置累计字节上限。只有遇到密码挑战才执行传入的凭据 future，之前已完成的层不会因补密码而重解。不可恢复的错误会撤销未接管的暂存；需要各自确认的作品应各自发起操作。
 - `stream`：[Decoder](../crates/smartzip-sdk/src/stream.rs) 通过原生成员流将指定成员交给调用方。写入暂存，`finish()` 成功后再发布。可通过 `SMARTZIP`、`SMARTZIP_STREAM` 固定两个可执行文件；默认在 PATH 查找。
 
 默认特性只有序列化契约，供自行监督进程的调用者使用 `Request::selected` 和 `Report`。直接嵌入时用 `smartzip_engine::root_inputs::group_selected_inputs`、`ExplicitVolumes` 和 `CompiledRunPolicy::without_root_discovery`。
 
-- **只授权部分文件**时，用 `{"op":"groups","inputs":[...]}` 按实际分卷顺序划分选择。输入是互不重复的绝对规范文件路径，不扫描相邻目录。检查每个组的 `category`，将同组的 `inputs` **按返回顺序一起**传给 `detect` 或 `extract`，带 `"selected_only":true`。即使只选了单个文件也要带此标志，才能禁止通过文件名补读其他卷。输出内部的分卷仍按策略自动整理。没有这个选项时沿用本地目录的自动发现。
-- `detect` 和 `list` 接收单个归档。探测的 `not_found` 表示没有归档证据；损坏、缺卷、后端故障不能当普通文件。列表内的 `entries[].native.reference.index` 是归档原始成员编号，不是显示行号。用 `test` 校验，读取各文件的报告。
-- 仅 `extract` 需要输出目录。使用新的私有目录，检查 `status == "completed"`、`failed_count == 0` 及 `archive_results[].manifest`，再由调用方发布。中途失败可能已写入部分文件。先看 `category`、卷组的 `error_category` 和 `member_failures[].category`，不要解析自然语言错误。原始布局 `layout: "raw"` 仍可按归档名生成子目录。
-- 单归档可指定非空的 `members: [0, 3]`，不再递归。默认只解一层；递归时除 `keep_extensions` 外还默认保留展开后的内部归档，显式设置 `keep_nested: false` 才删除本次完整交付的内部归档，用 `max_nested_candidates` 限制候选数。默认拒绝链接和特殊成员；确有需要可显式设 `reject_links: false`。可指定 `scan_embedded`、`encoding`、`layout`，规则名和取值见[配置](configuration.md)与 [Rules 定义](../crates/smartzip-sdk/src/lib.rs)。服务配置不包含特定业务的扩展名或发布策略。
+- `protocol: "v2"` 必填，版本不符时不能尝试整包回退。默认 `inputs_mode: "authorized"` 表示一个按物理顺序授权的卷组，即使单文件也不补读相邻文件。`groups` 对绝对规范路径分组，逐组检查 `category`。`selection` 用于一次处理多个来源，仅从选区配卷；只有受信任的本地调用才能指定 `discover` 从同目录补卷。
+- 用 `detect` 取得 `payloads`，探测的 `not_found` 表示没有归档证据，不等于文件损坏。一个载体有多个独立归档时，`list` 返回 `ambiguous_payload` 和候选，重试时传 `payload: 候选.id`。不要传偏移量。用 `test` 校验显式来源。
+- 成员选取必须把 `list` 的 `catalog_id` 和非空 `members` 一起传给 `extract`，索引来自 `entries[].native.reference.index`。选定了载荷，还需传相同 `payload`。收到 `stale_catalog` 后重新列出，请用户确认，不要重放旧索引。全选也可带目录版本。递归仅从选中的成员出发，索引不传给下一层。
+- 仅 `extract` 需要输出目录。使用新的私有目录，检查进程与 `status == "completed"`、`failed_count == 0`、根身份及 `archive_results[].manifest` 再发布。失败时可能已写入部分文件。使用 `category`、卷组的 `error_category` 和 `member_failures[].category`，不要解析自然语言。输出策略 `destination` 可选 `parent`、`exact`、`merge`，与 `layout` 分开设置。
+- 默认只解一层。用 `recursive` 展开后代；`keep_extensions` 保留指定后缀；`keep_nested: false` 才删除完整交付的内部归档。`root_scan`、`nested_scan` 分别控制外层与内层扫描；`max_nested_candidates` 限制候选数。默认拒绝链接和特殊成员。详见[配置](configuration.md)与 [Rules 定义](../crates/smartzip-sdk/src/lib.rs)。
+- `require_name_decision: true` 或 `Client::require_name_decision()` 遇到混合或可疑名称会返回 `needs_name_decision`。检查后用 `encoding` 或 `Client::with_encoding` 指定编码，或在确认后接受自动判断。通用字节识别、文本和元数据修复不需要启动归档进程，见[名称判断](name-encoding.md)。
 - `list`、`test`、`extract` 的可选 `password` 是非空单行字符串，空格原样保留。默认先作为候选保存，验证成功再建立归档关联；`temporary: true` 不保存新密码。无需持久状态时用 `--stateless` 代替 `--db`。
 
 ## 控制正在执行的解压
@@ -43,7 +48,7 @@ Rust 服务优先用与安装包同版本的 [smartzip-sdk](../crates/smartzip-s
 
 ## 私有目录会话中的解压控制
 
-`smartzip session` 在同一进程保留调用方显式授权的卷和目录。先用 `open` 打开目录，密码只随该请求传入，不读写历史库。普通 `read`、`extract` 和 `extract_partial` 不发控制事件。要在本次解压期间接收命令，将请求换为例如：
+`smartzip session` 在同一进程保留调用方显式授权的卷和目录。首帧为 `{"protocol":"v2","op":"open","inputs":["/in/data.zip"]}`。若只返回 `payloads`，当前尚未打开目录；选择候选，在同一请求中加上 `payload` 后再打开。密码只随该请求传入，不读写历史库。普通 `read`、`extract` 和 `extract_partial` 不发控制事件。要在本次解压期间接收命令，将请求换为例如：
 
 ```json
 {"op":"extract_partial_controlled","members":[0,1],"output":"/tmp/work"}
@@ -55,6 +60,6 @@ Rust 服务优先用与安装包同版本的 [smartzip-sdk](../crates/smartzip-s
 
 ## 导入选区的隐藏包探测
 
-SDK 客户端用 `with_detection` 选择 `auto`、`deep` 或 `skip`，再对尚未确认为作品的卷组调用 `is_archive`。正常包装、分卷及文件头能识别的改名包不受隐藏检测开关限制。结果为真只表示应交给解码器，仍须校验解包终态。单层模式适合每开一层重新判断边界的调用方。
+SDK 客户端用 `with_detection` 选择 `auto`、`deep` 或 `skip`，再对尚未确认为作品的卷组调用 `inspect`。可用 `with_nested_detection` 单独覆盖后代策略。正常包装、分卷及文件头能识别的改名包不受隐藏检测开关限制。`Evidence::should_open()` 为真只表示应交给解码器，仍须校验解包终态。单层模式适合每开一层重新判断边界的调用方。
 
 `probe::probe` 也可直接在已打开的可定位文件上使用。自动模式只对至少 10 MiB 的文件检查头尾及有限的媒体结构边界；不命中并非完整排除。隐藏头尾均无明显标记、任意填充或超出检查范围时，请用 deep。对大量普通文件无需逐件启动探测进程。

@@ -21,13 +21,10 @@ impl ExtractionPlan {
         output: &Path,
         options: PlanOptions,
     ) -> Result<Vec<Self>> {
-        if sessions.len() != 1
-            && (!options.indices.is_empty()
-                || !options.omit_indices.is_empty()
-                || !options.renames.is_empty())
-        {
+        if sessions.len() != 1 && options.indexed() {
             return Err(invalid("index selection and renames require one session"));
         }
+        options.validate_destination(sessions.len())?;
         let mut reserved = Reservations::default();
         let mut protected = HashSet::new();
         for session in sessions {
@@ -36,11 +33,16 @@ impl ExtractionPlan {
                 protected.insert(path.canonicalize().map_err(|e| at(path, e))?);
             }
         }
-        let base = destination(output)?;
+        let base = if options.destination == DestinationIntent::Beside {
+            PathBuf::new()
+        } else {
+            destination(output)?
+        };
         let mut plans = Vec::with_capacity(sessions.len());
         for session in sessions {
             session.validate()?;
             let archive = &session.input().path;
+            let base = options.base_for(archive, &base)?;
             let planner = Planner::new(
                 session.listing(),
                 archive,
@@ -145,7 +147,7 @@ impl ExtractionPlan {
             };
             match row.action {
                 Write | Overwrite => indices.push(row.index),
-                Reuse => {
+                Reuse | SkipSize => {
                     let parent = target.parent().ok_or_else(|| invalid("missing parent"))?;
                     if destination(parent)? != parent
                         || smartzip_archive::write::Version::read(target).ok().as_ref()
@@ -159,7 +161,11 @@ impl ExtractionPlan {
                             ),
                         );
                     } else {
-                        report.reused.push(target.clone());
+                        if row.action == Reuse {
+                            report.reused.push(target.clone());
+                        } else {
+                            report.skipped.push(row.index);
+                        }
                     }
                 }
                 Skip => report.skipped.push(row.index),

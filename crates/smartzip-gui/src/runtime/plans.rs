@@ -23,7 +23,7 @@ impl Eq for OpenSelection {}
 pub(crate) struct Selection {
     pub input: smartzip_core::ArchiveInput,
     pub catalog: String,
-    pub rules: smartzip_encoding::NameRules,
+    pub rules: smartzip_core::NameRules,
     pub temporary_source: bool,
     #[serde(skip)]
     pub live: Option<Arc<OpenSelection>>,

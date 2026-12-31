@@ -13,6 +13,21 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Where the logical tree belongs; independent of the layout inside the tree.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DestinationIntent {
+    /// Allocate a logical root under the supplied directory.
+    #[default]
+    Parent,
+    /// The supplied directory replaces the root chosen by the layout.
+    Exact,
+    /// Place unwrapped member paths directly in the supplied directory.
+    Merge,
+    /// Allocate roots next to their respective sources.
+    Beside,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct PlanOptions {
@@ -25,7 +40,7 @@ pub struct PlanOptions {
     pub exclude: Vec<String>,
     pub relative_to: Option<PathBuf>,
     pub flatten: bool,
-    pub here: bool,
+    pub destination: DestinationIntent,
     pub name: Option<String>,
     pub renames: BTreeMap<u32, PathBuf>,
     pub layout: Option<OutputLayoutPolicy>,
@@ -66,6 +81,38 @@ impl PlanOptions {
         }
     }
 
+    pub(crate) fn validate_destination(&self, roots: usize) -> Result<()> {
+        use DestinationIntent::*;
+        if self.name.is_some() && (self.flatten || matches!(self.destination, Exact | Merge)) {
+            return Err(invalid(
+                "a named root conflicts with flatten, exact or merge",
+            ));
+        }
+        if self.batch_root.is_some() && matches!(self.destination, Exact | Beside) {
+            return Err(invalid("a relative batch root requires a shared parent"));
+        }
+        if roots > 1 && (self.name.is_some() || self.destination == Exact) {
+            return Err(invalid("a named or exact destination requires one root"));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn base_for(&self, source: &Path, base: &Path) -> Result<PathBuf> {
+        if self.destination == DestinationIntent::Beside {
+            destination(
+                source
+                    .parent()
+                    .ok_or_else(|| invalid("missing source parent"))?,
+            )
+        } else {
+            Ok(base.to_owned())
+        }
+    }
+
+    pub(crate) fn indexed(&self) -> bool {
+        !self.indices.is_empty() || !self.omit_indices.is_empty() || !self.renames.is_empty()
+    }
+
     pub(crate) fn selective(&self) -> bool {
         !self.indices.is_empty()
             || !self.omit_indices.is_empty()
@@ -86,6 +133,7 @@ pub enum PlanAction {
     Write,
     Directory,
     Reuse,
+    SkipSize,
     Skip,
     Overwrite,
     Ask,
@@ -165,6 +213,7 @@ pub(crate) enum Placement {
     #[default]
     Root,
     SingleChild,
+    BoundChild,
     SeparateChild,
 }
 
@@ -209,6 +258,7 @@ pub(crate) fn destination(path: &Path) -> Result<PathBuf> {
 }
 
 pub(crate) use decisions::Planner;
+pub(crate) use selection::system;
 
 use crate::{ExtractWorkflowRequest, ExtractionCandidate, SmartZipEngine};
 impl SmartZipEngine {
@@ -218,7 +268,6 @@ impl SmartZipEngine {
         candidate: &ExtractionCandidate,
     ) -> PlanOptions {
         let mut options = self.plan_options.clone();
-        options.indices = self.member_selection.clone();
         options.layout.get_or_insert(request.layout_policy);
         options
             .naming
@@ -244,7 +293,7 @@ impl SmartZipEngine {
             options.include.clear();
             options.exclude.clear();
             options.relative_to = None;
-            options.here = false;
+            options.destination = DestinationIntent::Parent;
             options.flatten = false;
         }
         options
@@ -272,14 +321,16 @@ impl SmartZipEngine {
         if request.inputs.is_empty() {
             return Err(invalid("no input archives"));
         }
-        if (!self.member_selection.is_empty()
-            || !self.plan_options.omit_indices.is_empty()
-            || !self.plan_options.renames.is_empty())
+        if (self.payload.is_some() || self.catalog_id.is_some() || self.plan_options.indexed())
             && request.inputs.len() != 1
         {
             return Err(invalid("index selection and renames require one input"));
         }
-        let base = destination(&request.output_dir)?;
+        let base = if self.plan_options.destination == DestinationIntent::Beside {
+            PathBuf::new()
+        } else {
+            destination(&request.output_dir)?
+        };
         let mut protected = HashSet::new();
         let paths = if let Some(explicit) = &self.explicit_volumes {
             explicit.validate_root(&request.inputs)?;
@@ -307,6 +358,7 @@ impl SmartZipEngine {
             }
             paths
         };
+        self.plan_options.validate_destination(paths.len())?;
         let mut plans = Vec::new();
         let mut reserved = Reservations::default();
         for path in paths {
@@ -329,6 +381,13 @@ impl SmartZipEngine {
                     None,
                 )
                 .await?;
+            if self
+                .catalog_id
+                .as_ref()
+                .is_some_and(|id| result.catalog_id.as_ref() != Some(id))
+            {
+                return Err(SmartZipError::StaleCatalog);
+            }
             let listing = smartzip_archive::ArchiveListing {
                 format: result.detected_format,
                 physical: result.physical,
@@ -337,6 +396,7 @@ impl SmartZipEngine {
             };
             let candidate = ExtractionCandidate::root(path.clone());
             let options = self.options_for(&request, &candidate);
+            let base = options.base_for(&path, &base)?;
             let planner = Planner::new(
                 &listing,
                 &path,
@@ -346,10 +406,7 @@ impl SmartZipEngine {
                 Placement::Root,
             )?;
             let mut plan = planner.calculate(&reserved, &protected, &BTreeMap::new(), false)?;
-            if request.recursion_limit == Some(0)
-                || plan.options.selective()
-                || !plan.options.renames.is_empty()
-            {
+            if request.recursion_limit == Some(0) {
                 for row in &mut plan.paths {
                     row.nested_pending = false;
                 }

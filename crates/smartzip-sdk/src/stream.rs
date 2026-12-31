@@ -1,4 +1,4 @@
-//! SZS1: one native session lists a container and decodes the retained indices.
+//! SZS2: one native session lists a container and decodes the retained indices.
 //! Output is provisional until the worker confirms the complete batch.
 use anyhow::{ensure, Context};
 use serde::Deserialize;
@@ -124,7 +124,7 @@ impl Decoder {
             .take(64 << 20)
             .read_until(b'\n', &mut header)?;
         ensure!(
-            header.starts_with(b"SZS1") && header.ends_with(b"\n"),
+            header.starts_with(b"SZS2") && header.ends_with(b"\n"),
             "Missing or oversized SmartZip catalog"
         );
         let members: Vec<Member> = serde_json::from_slice(&header[4..])?;

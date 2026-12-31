@@ -241,6 +241,7 @@ pub(super) async fn list_archive(
     cancellation: tokio_util::sync::CancellationToken,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let ListCommand {
+        payload,
         io,
         volumes,
         path,
@@ -263,6 +264,7 @@ pub(super) async fn list_archive(
         ..scanner_config(deep, max_scan_bytes)
     };
     let engine = SmartZipEngine::with_scanner_config(config.clone())
+        .with_payload(payload)
         .with_cancellation_token(cancellation.clone())
         .with_run_policy(policy.clone());
     let engine = bind_parts(engine, std::slice::from_ref(&path), volumes)?;
@@ -324,6 +326,8 @@ pub(super) async fn extract(
     controlled: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let ExtractCommand {
+        payload,
+        catalog_id,
         io,
         planning,
         discard_incomplete,
@@ -350,6 +354,7 @@ pub(super) async fn extract(
         force,
         members,
         manifest,
+        group_outputs,
         no_history: _,
     } = request;
     let json = json || io.events;
@@ -358,6 +363,13 @@ pub(super) async fn extract(
 
     if paths.is_empty() {
         return Err("no paths provided".into());
+    }
+    if matches!(
+        planning.destination,
+        super::command_requests::DestinationArg::Beside
+    ) && output.is_some()
+    {
+        return Err("beside conflicts with an explicit output directory".into());
     }
     let paths = paths
         .into_iter()
@@ -403,6 +415,8 @@ pub(super) async fn extract(
         lock: stdin_lock.clone(),
     };
     let engine = SmartZipEngine::default()
+        .with_payload(payload)
+        .with_catalog_id(catalog_id)
         .with_cancellation_token(cancellation.clone())
         .with_plan_options(planning.into_options(members, policy.values())?)
         .with_incomplete_retention(!discard_incomplete)
@@ -476,8 +490,14 @@ pub(super) async fn extract(
         current_work.await?
     };
     let exit_code = result.status.exit_code() as i32;
+    let output_groups = if group_outputs && exit_code == 0 {
+        Some(grouping::outputs(&result)?)
+    } else {
+        None
+    };
     print_extract_result(
         &result,
+        output_groups,
         json,
         io.events,
         db.is_some() && policy.reads_state(),

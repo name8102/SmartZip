@@ -13,7 +13,7 @@ smartzip x A/同名.zip B/同名.zip --batch-root . -o 结果 --dry-run
 返回的 JSON 中，`plans[]` 是按输入顺序分组的根归档。每项 `paths[]` 给出原始序号、当前解码或修正后的 `source`、目标绝对路径 `target` 及动作。过滤、折叠、拒绝的项可能没有目标。重复的源输入只规划一次。需要读取内容才能确定是否还有下一层，`nested_pending` 表示尚待分析，不能把外层规划当作所有递归结果的清单。
 
 - `write` / `directory`：发布文件或创建目录。已用名称加 ` (2)`、` (3)` 等区分，保留扩展名。
-- `reuse`：已有文件符合增量策略。默认按路径、大小判断，并不证明内容相同；重视内容一致性时用 `--set "extraction.output.incremental='crc'"`，没有可用 CRC 则不复用。设为 `off` 可禁止复用；`--force` 只绕过历史判断。
+- `reuse`：已有文件符合增量策略。默认同时核对路径、大小和 CRC。没有 CRC 就按正常冲突处理。显式选择 `size` 时仅记为 `skip_size`，不继续解包、不作成功交付凭据、不清理来源。设为 `off` 可禁止复用；`--force` 只绕过历史判断。
 - `overwrite` / `skip` / `ask`：按冲突策略替换已有普通文件、跳过或待确认。覆盖不适用于输入归档、目录、链接或其他本批成员。写入前重查已记录的目标版本，新文件以不覆盖方式提交。
 - `reject`：路径不安全或当前提取方式不支持；查看 `reason`。同名、同批、磁盘、规范化、受保护的源文件与不安全路径分别标记为 `archive`、`batch`、`disk`、`normalized`、`protected`、`unsafe`，可并存。不同文件系统的大小写及 Unicode 名称等价性可能不同。
 
@@ -21,16 +21,16 @@ smartzip x A/同名.zip B/同名.zip --batch-root . -o 结果 --dry-run
 
 ```sh
 smartzip x 相册.zip --directory 旅行 --include '**/*.jpg' --exclude '旅行/草稿/**' --relative-to 旅行 -o 相片
-smartzip x 材料.zip --member 7 --rename-member '7=整理后的说明.txt' --here -o ./结果
-smartzip x 记录.zip --flatten --name 日志 --clean-system --clean-pattern '**/*.tmp' -o 结果
+smartzip x 材料.zip --member 7 --rename-member '7=整理后的说明.txt' --destination merge -o ./结果
+smartzip x 记录.zip --flatten --clean-system --clean-pattern '**/*.tmp' -o 结果
 ```
 
 桌面端从已打开的归档提取所选成员时，先沿用当前会话。目录可见不代表内容未加密；需要数据密码时，按任务的密码来源设置尝试手动输入和密码库。已验证的文件只写入一次，不会因为其他成员需要不同密码而重新提取。选区和路径决定不会被改成整包解压。
 
 - `--member` 用目录清单中的原序号，不是排序后的行号。选目录序号或用 `--directory` 均包括后代，后者也支持归档里没有独立目录记录的路径。序号选择和按序号改名只用于单个输入。`--rename-member` 可修改整个目录树的输出前缀，不改源包。
-- `--include` 和 `--exclude` 对当前解码的成员路径和祖先目录匹配；排除优先。`*` 不跨目录，`**` 可以。选择子集、使用相对起点或按序号改名时只提取当前层。
-- 默认 `conservative` 使用包名目录，并合并一层唯一包装目录；`raw` 保留包名和内部目录。`smart` / `flat-single` 折叠多层公共包装目录，保留有意义的内层名称；仅剩单个文件时平铺。可用 `--single-root-name archive|inner|preserve-both` 调整。智能模式下单一内层归档继续折叠；同层有多个归档时按各自名称隔离，不合并。
-- `--here` 不加包名目录；`--relative-to` 只保留指定目录下的相对路径；`--flatten` 只保留文件名。`--name` 设置单个外层目录名。`--batch-root` 在输出位置重建每个输入相对此根的父目录；越界输入报错。
+- `--include` 和 `--exclude` 对当前解码的成员路径和祖先目录匹配；排除优先。`*` 不跨目录，`**` 可以。选区、路径过滤和按序号重命名只作用于当前目录；递归开关独立，`--no-recursive` 只提取本层。下一层只在本层可用成员中配卷，不从目标旁边找其他文件。
+- 默认 `conservative` 使用包名目录，并合并一层唯一包装目录；`raw` 保留包名和内部目录。`smart` 折叠多层公共包装目录，保留有意义的内层名称；仅剩单个文件时平铺。成套目录冲突时整体改名。`flat-single` 还会去掉单链中子包的输出目录。保留的系统元数据不参与单链判断。可用 `--single-root-name archive|inner|preserve-both` 调整。智能模式下单一内层归档继续折叠；同层有多个归档时按各自名称隔离，不合并。
+- `--destination parent` 在目标下安排输出，`exact` 用目标本身代替布局选出的根，`merge` 把原始成员路径直接合入目标，`beside` 逐个放在来源旁；`--relative-to` 只保留指定目录下的相对路径；`--flatten` 只保留文件名。`--name` 设置单个外层目录名，不能与平铺、exact 或 merge 同用。exact 和显式命名只接受一个根。`--batch-root` 在输出位置重建每个输入相对此根的父目录；越界输入报错。
 
 ## 清理和保留
 

@@ -226,6 +226,10 @@ impl ArchiveSession {
                 context = context.with_header_password(Arc::from(key));
             }
         }
+        let names = std::sync::OnceLock::new();
+        if let Some(catalog) = backend.name_catalog(context.task_id(), &catalog_id) {
+            let _ = names.set(catalog);
+        }
         let session = Self {
             options,
             listing: Arc::new(listing),
@@ -233,7 +237,7 @@ impl ArchiveSession {
             backend,
             context,
             cache: Default::default(),
-            names: Default::default(),
+            names: Arc::new(names),
         };
         session.validate()?;
         Ok(session)
@@ -283,10 +287,10 @@ impl ArchiveSession {
         Ok(self.names.get_or_init(|| Arc::new(catalog)).clone())
     }
 
-    pub fn name_rules(&self) -> smartzip_encoding::NameRules {
+    pub fn name_rules(&self) -> smartzip_core::NameRules {
         match &self.options.encoding {
             EncodingMode::PerMember(rules) => rules.clone(),
-            EncodingMode::Override(codec) => smartzip_encoding::NameRules {
+            EncodingMode::Override(codec) => smartzip_core::NameRules {
                 default: Some(codec.clone()),
                 ..Default::default()
             },
@@ -296,11 +300,20 @@ impl ArchiveSession {
 
     /// Change only the view. Index-scoped content caches, access rights and
     /// validated identities stay the same; the original view remains usable.
-    pub fn with_name_rules(&self, rules: smartzip_encoding::NameRules) -> Result<Self> {
-        let names = self.name_catalog()?.names(&rules)?;
+    pub fn with_name_rules(&self, rules: smartzip_core::NameRules) -> Result<Self> {
+        let catalog = self.name_catalog()?;
+        catalog.check(&rules)?;
+        let previous = self.name_rules();
         let mut listing = (*self.listing).clone();
-        for (entry, name) in listing.entries.iter_mut().zip(names) {
-            entry.path = name.into();
+        for (i, entry) in listing.entries.iter_mut().enumerate() {
+            let index = i as u32;
+            if self.options.encoding != EncodingMode::Auto
+                && previous.default == rules.default
+                && rules.overrides.get(&index) == previous.overrides.get(&index)
+            {
+                continue;
+            }
+            entry.path = catalog.name(index, &rules)?.into();
         }
         let mut options = self.options.clone();
         options.encoding = EncodingMode::PerMember(rules);

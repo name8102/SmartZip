@@ -2,7 +2,7 @@
 //! Score exact decoded names (not encoding aliases) and confident mistakes.
 //! The grouped cases and baseline method are documented in docs/name-encoding.md.
 use encoding_rs::Encoding;
-use smartzip_encoding::{decode_name, Analysis, NameInput};
+use smartzip_encoding::{Analysis, NameInput};
 
 const SOURCES: &[(&str, &[&str])] = &[
     (
@@ -142,14 +142,26 @@ fn encode(label: &str, expected: &'static str) -> Entry {
     }
 }
 fn predictions(input: &[Entry]) -> Vec<(Option<String>, f32)> {
-    let detected = Analysis::new(input.iter().map(|e| NameInput {
+    let detected = Analysis::paths(input.iter().map(|e| NameInput {
         raw: &e.bytes,
         native: None,
     }));
     input
         .iter()
-        .zip(detected.decisions)
-        .map(|(e, d)| (decode_name(&e.bytes, d.encoding), d.confidence))
+        .zip(&detected.decisions)
+        .enumerate()
+        .map(|(i, (e, d))| {
+            (
+                detected.decode(
+                    i,
+                    NameInput {
+                        raw: &e.bytes,
+                        native: None,
+                    },
+                ),
+                d.confidence,
+            )
+        })
         .collect()
 }
 fn score(label: &str, archives: &[Vec<Entry>]) {

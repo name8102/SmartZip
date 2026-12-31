@@ -1,5 +1,6 @@
 mod bridge;
 mod database;
+mod grouping;
 mod integrity;
 mod names;
 mod pipes;
@@ -132,8 +133,9 @@ fn command_exit(code: i32) -> Result<(), Box<dyn std::error::Error>> {
     }
 }
 
-#[derive(Debug, Clone, Copy, ValueEnum)]
+#[derive(Debug, Clone, Copy, ValueEnum, Default)]
 enum EmbeddedModeArg {
+    #[default]
     Auto,
     Ask,
     Largest,
@@ -438,15 +440,17 @@ enum HistoryCmd {
     },
 }
 
-#[derive(Debug, Clone, Copy, ValueEnum)]
+#[derive(Debug, Clone, Copy, ValueEnum, Default)]
 enum ConfidenceArg {
     Low,
+    #[default]
     Medium,
     High,
 }
 
-#[derive(Debug, Clone, Copy, ValueEnum)]
+#[derive(Debug, Clone, Copy, ValueEnum, Default)]
 enum DiagnoseArg {
+    #[default]
     Auto,
     Off,
 }
@@ -461,8 +465,9 @@ impl From<ConfidenceArg> for Confidence {
     }
 }
 
-#[derive(Debug, Clone, Copy, ValueEnum)]
+#[derive(Debug, Clone, Copy, ValueEnum, Default)]
 enum LayoutPolicyArg {
+    #[default]
     Conservative,
     Smart,
     Raw,
@@ -480,8 +485,9 @@ impl From<LayoutPolicyArg> for smartzip_engine::layout::OutputLayoutPolicy {
     }
 }
 
-#[derive(Debug, Clone, Copy, ValueEnum)]
+#[derive(Debug, Clone, Copy, ValueEnum, Default)]
 enum SingleRootNameArg {
+    #[default]
     Auto,
     Archive,
     Inner,
@@ -525,7 +531,7 @@ async fn main() -> std::process::ExitCode {
         } else if json {
             println!(
                 "{}",
-                serde_json::json!({"schema_version": 1, "command":matches.subcommand_name(),"status": if cancelled { "cancelled" } else { "failed" }, "exit_code": code, "error": error.to_string(),"category":error.downcast_ref::<smartzip_core::SmartZipError>().map(|e|e.category())})
+                serde_json::json!({"schema_version": 1, "command":matches.subcommand_name(),"status": if cancelled { "cancelled" } else { "failed" }, "exit_code": code, "error": error.to_string(),"category":error.downcast_ref::<smartzip_core::SmartZipError>().map(|e|e.category()), "payloads":stream::payloads(error.as_ref())})
             );
         } else {
             eprintln!("error: {error}");
@@ -585,9 +591,10 @@ async fn run(
     if matches!(cli.command, Command::Session) {
         return Ok(session::run().await?);
     }
+    let mut require_name_decision = false;
     let mut selected_only = false;
     let controlled = matches!(cli.command, Command::Service { controlled: true });
-    let (mut cli, service_matches) = if matches!(cli.command, Command::Service { .. }) {
+    let (mut cli, service_config) = if matches!(cli.command, Command::Service { .. }) {
         let request = service::read(controlled)?;
         // Volume validation can fail before an engine task is even created.
         // Use the requested framing for *every* exit, including setup errors.
@@ -603,17 +610,22 @@ async fn run(
         if request.op == smartzip_sdk::Operation::Groups {
             return service::groups(request);
         }
-        selected_only = request.selected_only;
-        service::prepare(cli, request)?
+        require_name_decision = request.rules.require_name_decision;
+        selected_only = request.inputs_mode != smartzip_sdk::InputMode::Discover;
+        let (cli, config) = service::prepare(cli, request)?;
+        (cli, Some(config))
     } else {
         (cli, None)
     };
-    let matches = service_matches.as_ref().unwrap_or(matches);
+    let service_call = service_config.is_some();
     let (selected, default_path) = config_selection(&cli)?;
     if let Command::Config(command) = &cli.command {
         return config_command(command, selected.as_deref(), &default_path);
     }
-    let mut resolved = smartzip_config::ResolvedConfig::load(selected.as_deref())?;
+    let mut resolved = match service_config {
+        Some(config) => config,
+        None => smartzip_config::ResolvedConfig::load(selected.as_deref())?,
+    };
     if let Command::Presets { put, remove, .. } = &cli.command {
         if cli.no_config && (put.is_some() || remove.is_some()) {
             return Err("cannot modify presets with --no-config".into());
@@ -630,13 +642,16 @@ async fn run(
         }
         resolved.apply_preset(name, smartzip_config::PresetAction::Extract)?;
     }
-    apply_cli_overrides(&cli, matches, &mut resolved)?;
-    if service_matches.is_some() {
+    if service_call {
         service::configure(&mut resolved.values.backends)?;
     } else {
+        apply_cli_overrides(&cli, matches, &mut resolved)?;
         pipes::configure(&cli, &mut resolved)?;
     }
     let mut policy = smartzip_engine::CompiledRunPolicy::compile(resolved)?;
+    if require_name_decision {
+        policy = policy.require_name_decision();
+    }
     if selected_only {
         policy = policy.without_root_discovery();
     }
@@ -733,7 +748,7 @@ async fn run(
 
     // Service stdin has already supplied the complete request. Its password
     // candidates are values, not CLI placeholders for additional input lines.
-    let _spool = if service_matches.is_some() {
+    let _spool = if service_call {
         None
     } else {
         pipes::prepare(&mut cli.command, cancellation.clone()).await?

@@ -63,11 +63,12 @@ pub fn init_config(path: &Path, full: bool) -> io::Result<()> {
     }
     let text = if full {
         format!(
-            "# SmartZip defaults v1. Root inputs are always preserved.\n{}",
+            "# SmartZip defaults v{}.\n{}",
+            crate::DEFAULTS_VERSION,
             toml::to_string_pretty(&SmartZipConfig::default()).map_err(invalid)?
         )
     } else {
-        "# Omitted fields inherit defaults-v1.\nschema_version = 1\ndefaults_version = 1\n".into()
+        format!("# Omitted fields inherit current defaults.\nschema_version = {}\ndefaults_version = {}\n", crate::SCHEMA_VERSION, crate::DEFAULTS_VERSION)
     };
     write_atomic(path, None, &text)
 }
@@ -134,6 +135,11 @@ pub fn edit_config_fields(path: &Path, patches: &[(String, Option<String>)]) -> 
         } else {
             table.remove(leaf);
         }
+    }
+    if doc.get("defaults_version").and_then(Item::as_integer) == Some(1) {
+        let previous = doc["defaults_version"].as_value().unwrap().decor().clone();
+        doc["defaults_version"] = toml_edit::value(i64::from(crate::DEFAULTS_VERSION));
+        *doc["defaults_version"].as_value_mut().unwrap().decor_mut() = previous;
     }
     let content = doc.to_string();
     let config: SmartZipConfig = toml::from_str(&content).map_err(invalid)?;

@@ -32,7 +32,7 @@ smartzip --db ./state.sqlite migrate ./new-state.sqlite --same-device --json
 
 ## 冲突、历史和非交互
 
-默认合并目录，按目标路径与大小跳过已有成员，有不同内容的冲突自动改名。需要 CRC 校验时使用 `--set 'extraction.output.incremental="crc"'`。只有用户明确选择覆盖才替换对应的普通文件；不能覆盖源归档或沿归档路径逃逸。取消保留已经验证并发布的成员，不用旧任务恢复状态重新运行。
+默认合并目录，按目标路径、大小与 CRC 复用已有成员，有不同内容的冲突自动改名。没有 CRC 则按正常冲突处理。只有用户明确选择覆盖才替换对应的普通文件；不能覆盖源归档或沿归档路径逃逸。取消保留已经验证并发布的成员，不用旧任务恢复状态重新运行。
 
 历史重复默认询问，旧输出不存在仍算命中。`--force` 只跳过历史确认；也可用 `--set 'extraction.reuse.history="extract"'` 或 `"skip"`。JSON、无终端 stdin 或 `--non-interactive` 不询问；默认 `ask` 在这些情况下返回待决策项，其他归档仍运行。可疑编码默认采用最佳检测结果并提示；`--suspicious-encoding ask|skip|accept` 可覆盖。
 
@@ -40,7 +40,7 @@ smartzip --db ./state.sqlite migrate ./new-state.sqlite --same-device --json
 
 ## 扫描与预算
 
-默认递归识别新产物及增量跳过的归档，不按后缀或载荷占比排除伪装文件。真实业务容器默认保留。`--no-recursive` 关闭递归，`--embedded ignore` 关闭根深度搜索。显式 `--max-scan-bytes` 限制签名搜索范围，不是可解压归档的大小上限。切片与分卷使用原生范围流，不复制源数据。
+默认递归识别新产物及CRC 复用的归档，不按后缀或载荷占比排除伪装文件。真实业务容器默认保留。`--no-recursive` 关闭递归，`--embedded ignore` 关闭根深度搜索。显式 `--max-scan-bytes` 限制签名搜索范围，不是可解压归档的大小上限。切片与分卷使用原生范围流，不复制源数据。
 
 `--recursion-limit`、`--max-files`、`--max-output-bytes`、`--min-free-bytes`、`--max-nested-candidates` 和 `--password-limit` 可显式限制工作。默认不限（空闲空间检查关闭）。资源拒绝保留已经发布的成员，不写不完整文件到最终路径。
 

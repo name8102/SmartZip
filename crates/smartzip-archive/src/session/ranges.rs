@@ -1,5 +1,5 @@
 use super::*;
-use crate::{source::InputReader, zip_names, ReadExtent};
+use crate::{source::InputReader, ReadExtent};
 use std::{
     collections::VecDeque,
     io::{Read, Seek, SeekFrom},
@@ -14,7 +14,6 @@ pub(super) struct Cache {
     // file before decoding the next, including on cancellation or disk full.
     disk: Option<VerifiedBatch>,
     memory: VecDeque<(u32, Vec<u8>)>,
-    stored: Option<Vec<zip_names::ZipName>>,
     last_preview: Option<u32>,
 }
 
@@ -212,7 +211,7 @@ impl ArchiveSession {
         keys
     }
 
-    fn direct(&self, cache: &mut Cache, index: u32) -> Option<(InputReader, u64, u64)> {
+    fn direct(&self, index: u32) -> Option<(InputReader, u64, u64)> {
         let input = &self.options.input;
         let entry = self.file(index).ok()?;
         let native = entry.native.as_ref()?;
@@ -223,25 +222,19 @@ impl ArchiveSession {
         {
             return None;
         }
-        let names = cache
-            .stored
-            .get_or_insert_with(|| zip_names::read(input).unwrap_or_default());
-        if names.len() != self.listing.entries.len() {
-            return None;
-        }
+        let names = self.name_catalog().ok()?;
         let mut reader = InputReader::open(input).ok()?;
         let size = entry.uncompressed_size?;
         let start = names
-            .get(index as usize)?
+            .entry(index)?
             .stored_offset(&mut reader, size, native.crc?)?;
         Some((reader, start, size))
     }
 
     pub async fn access_cost(&self, index: u32) -> Result<AccessCost> {
-        let mut cache = self.cache.lock().await;
         self.validate()?;
         let entry = self.file(index)?;
-        Ok(if self.direct(&mut cache, index).is_some() {
+        Ok(if self.direct(index).is_some() {
             AccessCost::Direct
         } else if entry
             .uncompressed_size
@@ -351,7 +344,7 @@ impl ArchiveSession {
                 true,
             );
         }
-        if let Some((reader, start, size)) = self.direct(&mut cache, index) {
+        if let Some((reader, start, size)) = self.direct(index) {
             let chunk = read(reader, start, 0, size, bytes, false)?;
             self.validate()?;
             self.backend
@@ -404,7 +397,7 @@ impl ArchiveSession {
         }
         if let Some((reader, start, size)) = (offset != 0
             || size.is_some_and(|n| n > length as u64))
-        .then(|| self.direct(&mut cache, index))
+        .then(|| self.direct(index))
         .flatten()
         {
             if (length as u64).min(size.saturating_sub(offset)) > self.options.byte_limit {

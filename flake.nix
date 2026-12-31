@@ -41,12 +41,18 @@
             overlays = [ rust-overlay.overlays.default ];
           };
           toolchain = (builtins.fromTOML (builtins.readFile ./rust-toolchain.toml)).toolchain;
-          rustToolchain = pkgs.rust-bin.stable.${toolchain.channel}.minimal.override {
-            extensions = toolchain.components ++ [
-              "rust-src"
-              "rust-analyzer"
-            ];
-          };
+          rustToolchain = mkToolchain [ ];
+          mkToolchain =
+            extra:
+            pkgs.rust-bin.stable.${toolchain.channel}.minimal.override {
+              extensions =
+                toolchain.components
+                ++ extra
+                ++ [
+                  "rust-src"
+                  "rust-analyzer"
+                ];
+            };
           rustPlatform = pkgs.makeRustPlatform {
             cargo = rustToolchain;
             rustc = rustToolchain;
@@ -61,6 +67,7 @@
             dependencies
             smartzip
             sevenzip
+            mkToolchain
             rustToolchain
             ;
         };
@@ -105,32 +112,37 @@
             pkgs
             dependencies
             rustToolchain
+            mkToolchain
             sevenzip
             ;
+          shell =
+            compiler:
+            pkgs.mkShell {
+              nativeBuildInputs = dependencies.nativeBuildInputs;
+              buildInputs = dependencies.buildInputs;
+              packages = with pkgs; [
+                compiler
+                just
+                python314
+                git
+                ripgrep
+                _7zz-rar
+                zip
+                unzip
+              ];
+              SMARTZIP_7Z_LIBRARY = "${sevenzip}/lib/smartzip/${sevenzip.libraryName}";
+              shellHook = ''
+                export CARGO_TARGET_DIR="''${CARGO_TARGET_DIR:-$PWD/target/nix}"
+              ''
+              + pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+                # GPUI loads graphics libraries at runtime; GPU drivers belong to the host.
+                export LD_LIBRARY_PATH="/run/opengl-driver/lib:${dependencies.libraryPath}"
+              '';
+            };
         in
         {
-          default = pkgs.mkShell {
-            nativeBuildInputs = dependencies.nativeBuildInputs;
-            buildInputs = dependencies.buildInputs;
-            packages = with pkgs; [
-              rustToolchain
-              just
-              python314
-              git
-              ripgrep
-              _7zz-rar
-              zip
-              unzip
-            ];
-            SMARTZIP_7Z_LIBRARY = "${sevenzip}/lib/smartzip/${sevenzip.libraryName}";
-            shellHook = ''
-              export CARGO_TARGET_DIR="''${CARGO_TARGET_DIR:-$PWD/target/nix}"
-            ''
-            + pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-              # GPUI loads graphics libraries at runtime; GPU drivers belong to the host.
-              export LD_LIBRARY_PATH="/run/opengl-driver/lib:${dependencies.libraryPath}"
-            '';
-          };
+          default = shell rustToolchain;
+          coverage = shell (mkToolchain [ "llvm-tools-preview" ]);
         }
       );
 

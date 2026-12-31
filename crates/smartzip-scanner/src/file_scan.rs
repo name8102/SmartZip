@@ -142,14 +142,8 @@ impl EmbeddedScanner {
     ) -> io::Result<Vec<EmbeddedArchiveFinding>> {
         let end = end.min(self.scan_limit().unwrap_or(u64::MAX));
         let mut input = Input::new(reader, end, cancelled);
-        let overlap = self
-            .binwalk
-            .patterns
-            .iter()
-            .map(Vec::len)
-            .max()
-            .unwrap_or(1)
-            - 1;
+        let compiled = self.compiled();
+        let overlap = compiled.overlap;
         let mut cursor = 0;
         let mut accepted_end = 0;
         let mut last_unbounded_zip = None;
@@ -163,7 +157,7 @@ impl EmbeddedScanner {
                 break;
             };
             let mut next = window_end;
-            for magic in self.matcher.find_overlapping_iter(bytes.as_slice()) {
+            for magic in compiled.matcher.find_overlapping_iter(bytes.as_slice()) {
                 let offset = cursor + magic.start() as u64;
                 if offset >= window_end {
                     break;
@@ -171,7 +165,8 @@ impl EmbeddedScanner {
                 if offset < accepted_end {
                     continue;
                 }
-                let signature = &self.binwalk.pattern_signature_table[&magic.pattern().as_usize()];
+                let signature = &compiled.binwalk.pattern_signature_table
+                    [&compiled.signature_ids[magic.pattern().as_usize()]];
                 let Some(format) = binwalk_name_to_format(&signature.name) else {
                     continue;
                 };

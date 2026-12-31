@@ -9,6 +9,13 @@ pub mod stream;
 use serde::{Deserialize, Serialize};
 use std::{io, path::PathBuf};
 
+/// Both directions fail closed: v1 rejected unknown fields and v2 requires this marker.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Protocol {
+    #[serde(rename = "v2")]
+    V2,
+}
+
 pub const MAX_REQUEST: u64 = 4 * 1024 * 1024;
 
 #[derive(Serialize, Deserialize, PartialEq, Eq, Clone, Copy)]
@@ -24,6 +31,10 @@ pub enum Operation {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
+    pub protocol: Protocol,
+    /// Opaque discovery result for one authorized source version. Never an offset.
+    pub payload: Option<String>,
+    pub catalog_id: Option<String>,
     pub op: Operation,
     pub inputs: Vec<PathBuf>,
     pub output: Option<PathBuf>,
@@ -33,9 +44,8 @@ pub struct Request {
     pub members: Option<Vec<u32>>,
     #[serde(default)]
     pub rules: Rules,
-    /// One ordered root group. No discovery outside the selected paths.
     #[serde(default)]
-    pub selected_only: bool,
+    pub inputs_mode: InputMode,
     /// Stream extraction events followed by a single result record.
     #[serde(default)]
     pub events: bool,
@@ -44,11 +54,16 @@ pub struct Request {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Rules {
+    pub destination: Option<String>,
+    pub root_scan: Option<String>,
+    pub nested_scan: Option<String>,
+    pub require_name_decision: bool,
+    /// Return same-layer volume groups by written-member position.
+    pub group_outputs: bool,
     pub recursive: bool,
     pub max_depth: Option<usize>,
     pub keep_extensions: Vec<String>,
     pub layout: Option<String>,
-    pub scan_embedded: Option<bool>,
     pub encoding: Option<String>,
     pub max_files: Option<u64>,
     pub max_output_bytes: Option<u64>,
@@ -58,12 +73,27 @@ pub struct Rules {
     pub reject_links: Option<bool>,
 }
 
+#[derive(Serialize, Deserialize, Debug, Default, PartialEq, Eq, Clone, Copy)]
+#[serde(rename_all = "snake_case")]
+pub enum InputMode {
+    /// One ordered set. No volume discovery beyond the caller's grant.
+    #[default]
+    Authorized,
+    /// Group and process only the selected roots, without reading siblings.
+    Selection,
+    /// Local callers may explicitly allow discovery in the input directory.
+    Discover,
+}
+
 impl Request {
     pub fn selected(op: Operation, inputs: Vec<PathBuf>) -> Self {
         Self {
+            protocol: Protocol::V2,
+            payload: None,
+            catalog_id: None,
             op,
             inputs,
-            selected_only: true,
+            inputs_mode: InputMode::Authorized,
             events: false,
             output: None,
             password: None,
@@ -71,6 +101,74 @@ impl Request {
             members: None,
             rules: Rules::default(),
         }
+    }
+
+    /// Apply the same operation constraints in the service and in independent hosts.
+    pub fn validate(&self) -> io::Result<()> {
+        use Operation::*;
+        let extract = self.op == Extract;
+        let invalid = |reason| io::Error::new(io::ErrorKind::InvalidInput, reason);
+        if self.inputs.is_empty()
+            || self.inputs.iter().any(|p| !p.is_absolute())
+            || (self.inputs_mode != InputMode::Authorized
+                && matches!(self.op, List | Detect)
+                && self.inputs.len() != 1)
+            || (self.op == Groups && self.inputs_mode != InputMode::Authorized)
+            || (self.events && !extract)
+            || self.output.is_some() != extract
+            || self.output.as_ref().is_some_and(|p| !p.is_absolute())
+            || self.members.as_ref().is_some_and(|m| {
+                self.catalog_id.is_none()
+                    || m.is_empty()
+                    || !extract
+                    || (self.inputs_mode != InputMode::Authorized && self.inputs.len() != 1)
+            })
+            || self.payload.as_ref().is_some_and(|id| {
+                !matches!(self.op, List | Extract)
+                    || self.inputs.len() != 1
+                    || id.is_empty()
+                    || self.rules.root_scan.as_deref() == Some("off")
+            })
+            || self.catalog_id.as_ref().is_some_and(|id| {
+                !extract
+                    || id.is_empty()
+                    || (self.inputs_mode != InputMode::Authorized && self.inputs.len() != 1)
+            })
+            || (self.rules.group_outputs && (!extract || self.rules.recursive))
+        {
+            return Err(invalid(
+                "invalid service inputs, member selection or output",
+            ));
+        }
+        if [self.payload.as_deref(), self.catalog_id.as_deref()]
+            .into_iter()
+            .flatten()
+            .any(|id| id.len() != 64 || !id.bytes().all(|c| c.is_ascii_hexdigit()))
+        {
+            return Err(invalid("invalid catalog or payload identifier"));
+        }
+        if self.password.as_ref().is_some_and(|p| {
+            matches!(self.op, Detect | Groups)
+                || p.is_empty()
+                || p.len() > 2048
+                || p.contains(['\n', '\r', '\0'])
+        }) {
+            return Err(invalid("invalid service credential"));
+        }
+        let r = &self.rules;
+        if !extract
+            && (r.destination.is_some()
+                || r.recursive
+                || r.max_depth.is_some()
+                || !r.keep_extensions.is_empty()
+                || r.layout.is_some()
+                || r.nested_scan.is_some()
+                || r.keep_nested.is_some()
+                || r.reject_links.is_some())
+        {
+            return Err(invalid("extraction rules require extract"));
+        }
+        Ok(())
     }
 
     pub fn encode(&self) -> io::Result<Vec<u8>> {
@@ -83,14 +181,29 @@ impl Request {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Clone)]
 pub struct Group {
     pub inputs: Vec<PathBuf>,
     pub category: Option<String>,
 }
 
+/// Positions in the ordered concatenation of written manifests, not
+/// archive entry indices (which can repeat across embedded payloads).
+#[derive(Serialize, Deserialize)]
+pub struct OutputGroup {
+    pub members: Vec<usize>,
+    pub category: Option<String>,
+}
+
 #[derive(Deserialize)]
 pub struct Report {
+    pub output_groups: Option<Vec<OutputGroup>>,
+    #[serde(default)]
+    pub payloads: Vec<Payload>,
+    pub payload: Option<String>,
+    pub catalog_id: Option<String>,
+    #[serde(default)]
+    pub entries: Vec<CatalogEntry>,
     pub status: String,
     pub category: Option<String>,
     pub task_id: Option<String>,
@@ -102,8 +215,33 @@ pub struct Report {
     pub archive_results: Vec<Archive>,
 }
 
+#[derive(Deserialize, Debug)]
+pub struct CatalogEntry {
+    pub path: PathBuf,
+    pub is_dir: bool,
+    pub compressed_size: Option<u64>,
+    pub uncompressed_size: Option<u64>,
+    pub native: NativeEntry,
+}
+
+#[derive(Deserialize, Debug)]
+pub struct NativeEntry {
+    pub reference: MemberRef,
+    pub kind: String,
+    pub encrypted: Option<bool>,
+    pub crc: Option<u32>,
+}
+
+#[derive(Deserialize, Debug)]
+pub struct MemberRef {
+    pub catalog_id: String,
+    pub index: u32,
+}
+
 #[derive(Deserialize)]
 pub struct Archive {
+    pub payload: Option<String>,
+    pub catalog_id: Option<String>,
     pub candidate: Candidate,
     #[serde(default)]
     pub volumes: Vec<PathBuf>,
@@ -119,6 +257,7 @@ pub struct Archive {
 
 #[derive(Deserialize)]
 pub struct Candidate {
+    pub detected_format: Option<serde_json::Value>,
     pub path: PathBuf,
     pub depth: usize,
     pub source: Option<String>,
@@ -128,6 +267,8 @@ pub struct Candidate {
 
 #[derive(Deserialize)]
 pub struct Member {
+    pub deliver: bool,
+    pub present: bool,
     pub original: PathBuf,
     pub index: Option<u32>,
     pub output: Option<PathBuf>,
@@ -153,4 +294,12 @@ impl Report {
                 )
             }))
     }
+}
+
+#[derive(Deserialize, Serialize, Debug, Clone, PartialEq, Eq)]
+pub struct Payload {
+    pub id: String,
+    pub offset: u64,
+    pub size: Option<u64>,
+    pub format: serde_json::Value,
 }

@@ -181,7 +181,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         }
     }
     let mut output = io::stdout().lock();
-    output.write_all(b"SZS1")?;
+    output.write_all(b"SZS2")?;
     serde_json::to_writer(&mut output, &entries)?;
     output.write_all(b"\n")?;
     output.flush()?;

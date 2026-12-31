@@ -326,7 +326,7 @@ async fn history_requires_a_decision_even_after_output_is_moved() {
 }
 
 #[tokio::test]
-async fn explicit_encoding_is_saved_for_future_known_file_reuse() {
+async fn explicit_encoding_is_a_hint_not_a_permanent_override() {
     let archive = fixture_path("enc_utf8.zip");
     let backend = backend();
     let db = SmartZipDb::in_memory().unwrap();
@@ -400,8 +400,8 @@ async fn explicit_encoding_is_saved_for_future_known_file_reuse() {
         .into_iter()
         .find(|row| row.status == "extracted")
         .unwrap();
-    assert_eq!(reused_row.encoding.as_deref(), Some("utf-8"));
-    assert!(reused_row.encoding_corrected);
+    assert!(reused_row.encoding.unwrap().eq_ignore_ascii_case("utf-8"));
+    assert!(!reused_row.encoding_corrected);
 }
 
 #[tokio::test]

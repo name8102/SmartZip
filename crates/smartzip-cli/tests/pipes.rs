@@ -364,7 +364,12 @@ fn session_park_cancel_resume_and_reuse_catalog() {
         input.read_line(&mut line).unwrap();
         serde_json::from_str(&line).unwrap()
     }
-    writeln!(send, "{}", json!({"op":"open","inputs":[path]})).unwrap();
+    writeln!(
+        send,
+        "{}",
+        json!({"protocol":"v2","op":"open","inputs":[path]})
+    )
+    .unwrap();
     assert_eq!(next(&mut reader)["ok"], true);
     for (op, action) in [
         ("extract_controlled", "c"),

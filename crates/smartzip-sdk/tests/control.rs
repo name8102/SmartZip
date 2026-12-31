@@ -1,5 +1,5 @@
 #![cfg(all(unix, feature = "client"))]
-use smartzip_sdk::client::{Client, Control, Mode, Phase, State};
+use smartzip_sdk::client::{Client, Control, Extraction, Phase, State};
 use std::{
     fs,
     process::Command,
@@ -69,7 +69,8 @@ fn controlled_delivery_waits_for_resume_and_cleans_up_on_cancel() -> anyhow::Res
                 control.cancel();
                 panic!("no park acknowledgment");
             });
-            let delivery = rt.block_on(client.extract(&groups[0], &out, None, Mode::Layer));
+            let delivery =
+                rt.block_on(client.extract(&groups[0], &out, None, Extraction::default()));
             signal.join().unwrap();
             delivery
         });

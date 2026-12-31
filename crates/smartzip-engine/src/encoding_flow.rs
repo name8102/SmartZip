@@ -57,6 +57,9 @@ pub(crate) async fn resolve_encoding_mode(
     if force || !assessment.suspicious_reasons.is_empty() {
         if let Some(prompter) = prompter {
             match prompter.prompt(archive_path, assessment).await {
+                EncodingConfirmationChoice::RequireDecision => {
+                    return Err(smartzip_core::SmartZipError::NameDecisionRequired);
+                }
                 EncodingConfirmationChoice::AcceptDetected => {}
                 EncodingConfirmationChoice::Override(encoding) => {
                     return Ok(Some(EncodingMode::Override(encoding)));
@@ -89,7 +92,7 @@ pub fn assess_zip_names(
     }
     let (analysis, indices) = smartzip_archive::zip_names::assess(entries, 6);
     let native_names = analysis.counts.is_empty();
-    let mixed = analysis.counts.len() > 1;
+    let mixed = analysis.counts.len() > 1 || analysis.has_mixed_paths();
     let selected = if mixed {
         EncodingMode::PerMember(Default::default())
     } else {
@@ -107,9 +110,13 @@ pub fn assess_zip_names(
         .iter()
         .filter_map(|&index| {
             let i = index as usize;
-            entries[i]
-                .decode(analysis.decisions[i].encoding)
-                .map(|v| v.into_owned())
+            analysis.decode(
+                i,
+                smartzip_encoding::NameInput {
+                    raw: &entries[i].raw_name,
+                    native: entries[i].native_name(),
+                },
+            )
         })
         .collect();
     let mut suspicious_reasons = Vec::new();
@@ -124,16 +131,17 @@ pub fn assess_zip_names(
     }
     if preview_names
         .iter()
-        .any(|s| s.contains('\u{fffd}') || !smartzip_encoding::repairs(s).is_empty())
+        .any(|s| smartzip_encoding::diagnose(s) != smartzip_encoding::Damage::None)
     {
         suspicious_reasons
             .push("possible previous decoding damage; review reversible repairs".into());
     }
     let mut candidates = Vec::new();
     let mut alternatives = Vec::new();
+    let total = analysis.counts.values().sum::<usize>();
     for (&label, &count) in &analysis.counts {
         let confidence = if mixed {
-            count as f32 / analysis.counts.values().sum::<usize>() as f32
+            count as f32 / total as f32
         } else {
             analysis.confidence
         };

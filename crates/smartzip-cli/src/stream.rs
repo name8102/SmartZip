@@ -61,7 +61,7 @@ impl Events {
         let _ = self.emit(json!({
             "event":"result", "exit_code":code, "status":status(code),
             "category":category, "error":error.to_string(),
-            "result":{"status":status(code),"exit_code":code,"category":category},
+            "result":{"status":status(code),"exit_code":code,"category":category,"payloads":payloads(error)},
         }));
     }
     fn task(&self, task: &TaskEvent) -> io::Result<()> {
@@ -170,4 +170,13 @@ pub(super) fn binary_result(command: &'static str, bytes: u64) -> io::Result<()>
         binary: true,
     }
     .emit(json!({"event":"result","status":"completed","exit_code":0,"bytes":bytes}))
+}
+
+pub(super) fn payloads<'a>(
+    error: &'a (dyn std::error::Error + 'static),
+) -> &'a [smartzip_core::PayloadRef] {
+    match error.downcast_ref::<SmartZipError>() {
+        Some(SmartZipError::PayloadRequired { payloads }) => payloads,
+        _ => &[],
+    }
 }

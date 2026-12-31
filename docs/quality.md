@@ -1,0 +1,37 @@
+# 定向验证
+
+在仓库根目录执行。常规命令用 direnv 开发壳；Cargo 子命令、Verus 和 rustup 来自宿主。只有覆盖率壳额外启用生产 Rust 同版本的 LLVM 工具，不改安装包和默认工具链。
+
+## 找到值得改的判断
+
+```sh
+direnv exec . just modules smartzip-engine
+direnv exec . just quick
+nix develop .#coverage -c just coverage smartzip-encoding
+nix develop .#coverage -c just coverage smartzip-cli native:planning
+nix develop .#coverage -c just coverage smartzip-archive native:member_read
+```
+
+模块图在 `target/quality/<包名>.dot`。检查纯判断是否依赖文件系统或任务控制，不按环的数量拆模块。quick 没有覆盖数据，只看 CC。coverage 默认只跑指定包的库测试；`native:名称` 单独构建同一源码的 worker，运行指定集成测试（含 ignored），不统计该外部 worker 自身的覆盖率。每次采集后再用 cargo-crap 分析所选包，LCOV 按包和套件分存在 `target/crap/`。不同套件不要并发采集或直接比较总分。
+
+## 检查错误是否会被发现
+
+```sh
+direnv exec . just verify-ranges
+direnv exec . just mutants
+direnv exec . just mutants crates/smartzip-engine/src/payload/ranges.rs --re '30:18: replace < with <= in ordered'
+```
+
+第二条只列候选；第三条实际运行，先按列表更新行列号。把相邻误判为重叠属于可观察变化。cargo-mutants 跑 Rust 测试，不会运行 Verus。区间证明约束生产函数的非空、有界、全体有序不重叠和端点溢出；无需再为同一不等式逐个添加整数样例。仍要验证调用方如何排序、映射来源，及使用前如何核对实际文件。
+
+## 模糊测试
+
+独立的 `fuzz/` 工作区使用 rustup 的 `nightly-2026-10-20` 和 cargo-fuzz。默认每次 1,000 轮，指定参数会替换默认上限。
+
+```sh
+direnv exec . just fuzz zip
+direnv exec . just fuzz names -runs=5000
+direnv exec . just fuzz volumes
+```
+
+ZIP 从小型 ZIP/ZIP64、截断和重复签名出发，检查扫描结果不越界；名称对照标准 UTF-8 解码及 CP437、Latin-1 字节往返，不假设编码猜测正确。分卷按输入顺序逐字节展开小样本，对照实际物理范围映射，不代替真实卷组发现、乱序拒绝和文件身份测试。语料和失败输入分别在 `fuzz/corpus/`、`fuzz/artifacts/`，均不自动提交。将失败输入缩小后连同触发条件放入对应模块的回归测试。

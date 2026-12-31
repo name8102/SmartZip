@@ -1,7 +1,7 @@
 //! A single, bounded stdin request. Use the same policy compiler and execution
 //! path as the CLI, without argv secrets or caller-controlled backend discovery.
 use super::*;
-use smartzip_sdk::{Group, Operation, Request, MAX_REQUEST};
+use smartzip_sdk::{Operation, Request, MAX_REQUEST};
 use std::io::{BufRead, Read};
 
 type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
@@ -21,39 +21,25 @@ pub(super) fn read(controlled: bool) -> Result<Request> {
         return Err("service request too large".into());
     }
     // A serde error may include a supplied value. Never echo the request.
-    let request: Request = serde_json::from_slice(&data).map_err(|_| "invalid service request")?;
+    let request: Request =
+        serde_json::from_slice(&data).map_err(|_| -> Box<dyn std::error::Error> {
+            #[derive(serde::Deserialize)]
+            struct Header {
+                #[serde(rename = "protocol")]
+                _protocol: smartzip_sdk::Protocol,
+            }
+            if serde_json::from_slice::<Header>(&data).is_err() {
+                smartzip_core::SmartZipError::IncompatibleProtocol.into()
+            } else {
+                "invalid service request".into()
+            }
+        })?;
     Ok(request)
 }
 
 pub(super) fn groups(request: Request) -> Result<()> {
-    if request.inputs.is_empty()
-        || request.events
-        || request.output.is_some()
-        || request.password.is_some()
-        || request.members.is_some()
-    {
-        return Err("expected a file selection".into());
-    }
-    let selected = smartzip_engine::root_inputs::group_selected_inputs(&request.inputs)?;
-    let groups: Vec<Group> = selected
-        .into_iter()
-        .map(|mut group| {
-            let (inputs, category) = match group.candidates.len() {
-                0 => {
-                    let category =
-                        smartzip_archive::session::OpenOptions::authorized(group.members.clone())
-                            .err()
-                            .map(|error| error.category().to_owned());
-                    (group.members, category)
-                }
-                1 if group.candidates[0].len() == group.members.len() => {
-                    (group.candidates.pop().unwrap(), None)
-                }
-                _ => (group.members, Some("ambiguous_volumes".into())),
-            };
-            Group { inputs, category }
-        })
-        .collect();
+    request.validate()?;
+    let groups = grouping::selected(&request.inputs)?;
     println!(
         "{}",
         serde_json::json!({"status":"completed","groups":groups})
@@ -78,11 +64,23 @@ pub(super) fn configure(config: &mut smartzip_config::BackendConfig) -> Result<(
     Ok(())
 }
 
-pub(super) fn prepare(original: Cli, request: Request) -> Result<(Cli, Option<clap::ArgMatches>)> {
+pub(super) fn prepare(
+    mut cli: Cli,
+    request: Request,
+) -> Result<(Cli, smartzip_config::ResolvedConfig)> {
+    use command_requests::DestinationArg;
+    use smartzip_config as config;
+    if request.members.is_some() && request.catalog_id.is_none() {
+        return Err(smartzip_core::SmartZipError::StaleCatalog.into());
+    }
+    request.validate()?;
     let Request {
+        protocol: _,
         op,
         mut inputs,
-        selected_only,
+        payload,
+        catalog_id,
+        inputs_mode,
         events,
         output,
         members,
@@ -90,110 +88,125 @@ pub(super) fn prepare(original: Cli, request: Request) -> Result<(Cli, Option<cl
         temporary,
         rules,
     } = request;
-    if (events && op != Operation::Extract)
-        || inputs.is_empty()
-        || inputs.iter().any(|p| !p.is_absolute())
-        || (!selected_only
-            && matches!(op, Operation::List | Operation::Detect)
-            && inputs.len() != 1)
-        || output.is_some() != (op == Operation::Extract)
-        || output.as_ref().is_some_and(|p| !p.is_absolute())
-        || members
-            .as_ref()
-            .is_some_and(|m| m.is_empty() || inputs.len() != 1 || op != Operation::Extract)
-    {
-        return Err("invalid service inputs, member selection or output".into());
-    }
-    let mut args = vec![
-        "smartzip".to_owned(),
-        "--no-config".into(),
-        "--non-interactive".into(),
-        "--suspicious-encoding=accept".into(),
-    ];
-    if original.stateless {
-        args.push("--stateless".into());
-    }
-    for (name, value) in [
-        ("max-files", rules.max_files),
-        ("max-output-bytes", rules.max_output_bytes),
-        ("min-free-bytes", rules.min_free_bytes),
-        (
-            "max-nested-candidates",
-            rules.max_nested_candidates.map(|n| n as u64),
-        ),
-    ] {
-        if let Some(value) = value {
-            args.push(format!("--{name}={value}"));
-        }
-    }
-    match op {
-        Operation::Extract => {
-            args.extend(["extract".into(), "--force".into(), "--manifest".into()]);
-            args.push("--discard-incomplete".into());
-            args.push(format!("--output={}", output.unwrap().display()));
-            if rules.reject_links.unwrap_or(true) {
-                args.push("--set=extraction.output.reject_links=true".into());
-            }
-            if !rules.recursive || members.is_some() {
-                args.push("--no-recursive".into());
-            }
-            if rules.scan_embedded == Some(false) {
-                args.push("--embedded=ignore".into());
-            }
-            if let Some(layout) = rules.layout {
-                args.push(format!("--layout={layout}"));
-            }
-            if let Some(n) = rules.max_depth {
-                args.push(format!("--recursion-limit={n}"));
-            }
-            if !rules.keep_extensions.is_empty() {
-                args.push(format!(
-                    "--set=extraction.recursion.keep_extensions={}",
-                    toml::Value::try_from(rules.keep_extensions)?
-                ));
-            }
-            if let Some(keep) = rules.keep_nested {
-                args.push(format!(
-                    "--set=extraction.cleanup.nested_archives='{}'",
-                    if keep { "keep" } else { "delete" }
-                ));
-            }
-        }
-        Operation::List => args.push("list".into()),
-        Operation::Test => args.push("test".into()),
-        Operation::Detect => args.extend(["detect".into(), "--deep".into()]),
-        Operation::Groups => return Err("expected a task operation".into()),
-    }
-    // clap propagates a global repeatable option from only one command
-    // level. Keep all --set patches together below the subcommand.
-    if temporary {
-        args.extend([
-            "--set=passwords.save_success=false".into(),
-            "--set=passwords.record_statistics=false".into(),
-        ]);
-    }
-    if let Some(encoding) = rules.encoding {
-        args.push(format!("--encoding={encoding}"));
-    }
-    if selected_only {
-        // Validate the explicit set before binding it. Do not infer adjacent parts.
+    let volumes = if inputs_mode == smartzip_sdk::InputMode::Authorized {
         smartzip_archive::session::OpenOptions::authorized(inputs.clone())?;
-        for part in inputs.drain(1..) {
-            args.push(format!("--volume={}", part.display()));
+        inputs.split_off(1)
+    } else {
+        Vec::new()
+    };
+
+    // A service call is isolated from host presets, environment and CLI switches.
+    // Compile one typed policy; neither paths nor credentials go through argv.
+    let mut resolved = config::ResolvedConfig::load(None)?;
+    let c = &mut resolved.values;
+    c.interaction.mode = config::InteractionMode::Never;
+    c.state.database = cli.db.clone().map(std::path::absolute).transpose()?;
+    if cli.stateless {
+        c.state.mode = config::StateMode::Off;
+    }
+    if temporary {
+        c.passwords.save_success = false;
+        c.passwords.record_statistics = false;
+    }
+    let x = &mut c.extraction;
+    x.encoding.on_suspicious = if rules.require_name_decision {
+        config::SuspiciousEncoding::Skip
+    } else {
+        config::SuspiciousEncoding::Accept
+    };
+    if let Some(value) = rules.encoding {
+        x.encoding.mode = value;
+    }
+    if let Some(mode) = rules.root_scan {
+        x.embedded.root =
+            serde_json::from_value(mode.into()).map_err(|_| "invalid root scan mode")?;
+    }
+    if let Some(mode) = rules.nested_scan {
+        x.embedded.nested =
+            serde_json::from_value(mode.into()).map_err(|_| "invalid nested scan mode")?;
+    }
+    if let Some(n) = rules.max_files {
+        c.limits.max_files = n;
+    }
+    if let Some(n) = rules.max_output_bytes {
+        c.limits.max_output_bytes = n;
+    }
+    if let Some(n) = rules.min_free_bytes {
+        c.limits.min_free_bytes = n;
+    }
+    if let Some(n) = rules.max_nested_candidates {
+        c.limits.max_nested_candidates = n;
+    }
+
+    cli.command = match op {
+        Operation::Extract => {
+            x.output.destination = config::Destination::Directory;
+            x.output.incremental = config::Incremental::Off;
+            x.output.directory = output.clone();
+            x.output.reject_links = rules.reject_links.unwrap_or(true);
+            if let Some(layout) = rules.layout {
+                x.output.layout =
+                    serde_json::from_value(layout.into()).map_err(|_| "invalid layout")?;
+            }
+            x.recursion.enabled = rules.recursive;
+            if let Some(n) = rules.max_depth {
+                x.recursion.max_depth = Some(n);
+            }
+            x.recursion.keep_extensions = rules.keep_extensions;
+            if let Some(keep) = rules.keep_nested {
+                x.cleanup.nested_archives = if keep {
+                    config::Cleanup::Keep
+                } else {
+                    config::Cleanup::Delete
+                };
+            }
+            let mut command = ExtractCommand {
+                paths: inputs,
+                volumes,
+                output,
+                payload,
+                catalog_id,
+                members: members.unwrap_or_default(),
+                json: !events,
+                manifest: true,
+                force: true,
+                discard_incomplete: true,
+                group_outputs: rules.group_outputs,
+                ..Default::default()
+            };
+            command.io.events = events;
+            command.planning.destination = match rules.destination.as_deref() {
+                Some("exact") => DestinationArg::Exact,
+                Some("merge") => DestinationArg::Merge,
+                None | Some("parent") => DestinationArg::Parent,
+                _ => return Err("invalid service destination".into()),
+            };
+            Command::Extract(command)
         }
-    }
-    args.push(if events { "--events" } else { "--json" }.into());
-    args.extend(inputs.into_iter().map(|p| p.display().to_string()));
-    let matches = Cli::command().try_get_matches_from(args)?;
-    let mut cli = Cli::from_arg_matches(&matches)?;
-    cli.db = original.db;
-    if let (Command::Extract(x), Some(selection)) = (&mut cli.command, members) {
-        x.members = selection;
-    }
+        Operation::List => Command::List(ListCommand {
+            path: inputs.remove(0),
+            volumes,
+            payload,
+            json: true,
+            ..Default::default()
+        }),
+        Operation::Detect => Command::Detect(DetectCommand {
+            path: inputs.remove(0),
+            volumes,
+            deep: true,
+            json: true,
+            ..Default::default()
+        }),
+        Operation::Test => Command::Test(TestCommand {
+            paths: inputs,
+            volumes,
+            json: true,
+            ..Default::default()
+        }),
+        Operation::Groups => return Err("expected a task operation".into()),
+    };
+    c.validate()?;
     if let Some(value) = password {
-        if value.is_empty() || value.len() > 2048 || value.contains(['\n', '\r', '\0']) {
-            return Err("expected a non-empty single line password".into());
-        }
         let candidates = match &mut cli.command {
             Command::Extract(x) => &mut x.password,
             Command::Test(x) => &mut x.password,
@@ -201,7 +214,7 @@ pub(super) fn prepare(original: Cli, request: Request) -> Result<(Cli, Option<cl
             _ => return Err("operation does not accept a password".into()),
         };
         if !temporary && !cli.stateless {
-            let db = open_state_db(cli.db.clone(), smartzip_config::StateMode::ReadWrite)?;
+            let db = open_state_db(cli.db.clone(), config::StateMode::ReadWrite)?;
             let repo = PasswordRepository::new(db.connection());
             if repo.get_by_value(&value)?.is_none() {
                 repo.upsert(smartzip_db::password::NewPassword {
@@ -213,7 +226,13 @@ pub(super) fn prepare(original: Cli, request: Request) -> Result<(Cli, Option<cl
         }
         candidates.push(value);
     }
-    Ok((cli, Some(matches)))
+    cli.config = None;
+    cli.preset = None;
+    cli.no_config = true;
+    cli.explain = false;
+    cli.backend = None;
+    cli.verbose_routing = false;
+    Ok((cli, resolved))
 }
 
 // This future is dropped before emitting the result; no control frame may follow it.
@@ -275,7 +294,7 @@ mod tests {
     use serde_json::json;
     #[test]
     fn selected_members_never_silently_turn_into_full_extraction() {
-        let mut req = json!({"op":"extract","inputs":["/in"],"output":"/out","members":[]});
+        let mut req = json!({"protocol":"v2","inputs_mode":"selection","op":"extract","inputs":["/in"],"output":"/out","members":[]});
         let resolve = |req| {
             prepare(
                 Cli::parse_from(["sz", "--stateless", "service"]),
@@ -284,14 +303,14 @@ mod tests {
         };
         assert!(resolve(req.clone()).is_err());
         req["members"] = json!([9, 7]);
+        assert!(resolve(req.clone()).is_err());
+        req["catalog_id"] = json!("a".repeat(64));
         req["password"] = json!("  example  ");
         req["temporary"] = json!(true);
         req["rules"] =
             json!({"recursive":true, "keep_extensions":["cbz"],"max_files":123, "layout":"raw"});
-        let (cli, matches) = resolve(req).unwrap();
-        assert!(cli.no_recursive);
-        let mut cfg = smartzip_config::ResolvedConfig::load(None).unwrap();
-        apply_cli_overrides(&cli, &matches.unwrap(), &mut cfg).unwrap();
+        let (cli, cfg) = resolve(req).unwrap();
+        assert!(cfg.values.extraction.recursion.enabled);
         assert_eq!(cfg.values.extraction.recursion.keep_extensions, ["cbz"]);
         assert_eq!(cfg.values.limits.max_files, 123);
         assert!(!cfg.values.passwords.save_success);

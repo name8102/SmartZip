@@ -578,7 +578,7 @@ fn real_backend_selected_members_use_password_library_without_republishing() {
     assert!(!session.has_password());
     let output = temp.path().join("selected");
     let mut plan = smartzip_engine::planning::PlanOptions {
-        here: true,
+        destination: smartzip_engine::planning::DestinationIntent::Merge,
         ..Default::default()
     };
     plan.indices = session

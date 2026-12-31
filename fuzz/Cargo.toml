@@ -1,0 +1,39 @@
+[package]
+name = "smartzip-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[workspace]
+
+[dependencies]
+smartzip-archive = { path = "../crates/smartzip-archive", optional = true }
+libfuzzer-sys = "0.4"
+smartzip-core = { path = "../crates/smartzip-core" }
+smartzip-encoding = { path = "../crates/smartzip-encoding" }
+smartzip-scanner = { path = "../crates/smartzip-scanner" }
+
+[[bin]]
+name = "zip"
+path = "fuzz_targets/zip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "names"
+path = "fuzz_targets/names.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "volumes"
+path = "fuzz_targets/volumes.rs"
+required-features = ["smartzip-archive"]
+test = false
+doc = false
+bench = false

@@ -22,7 +22,7 @@ pub(super) struct Input {
     #[arg(long,value_parser=clap::value_parser!(u64).range(1..))]
     pub max_input_bytes: Option<u64>,
 }
-#[derive(Debug, Args)]
+#[derive(Debug, Args, Default)]
 pub(super) struct ArchiveIo {
     #[command(flatten)]
     pub input: Input,

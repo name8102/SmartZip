@@ -334,22 +334,17 @@ fn decode(bytes: &[u8], name: &str, kind: PreviewKind, clipped: bool) -> Result<
     if kind == PreviewKind::Image {
         return Ok(Content::External);
     }
-    let (text, encoding) = if let Some((enc, skip)) = encoding_rs::Encoding::for_bom(bytes) {
-        (
-            enc.decode(&bytes[skip..]).0.into_owned(),
-            enc.name().to_owned(),
-        )
-    } else if let Ok(text) = std::str::from_utf8(bytes) {
-        (text.to_owned(), "UTF-8".into())
-    } else if clipped && std::str::from_utf8(&bytes[..bytes.len().saturating_sub(3)]).is_ok() {
-        (String::from_utf8_lossy(bytes).into_owned(), "UTF-8".into())
+    let extent = if clipped {
+        smartzip_encoding::Extent::Prefix
     } else {
-        let detected = smartzip_encoding::ArchiveEncodingDetector::new().detect(bytes);
-        let Some(text) = smartzip_encoding::decode_name(bytes, &detected.selected) else {
-            return Ok(Content::External);
-        };
-        (text, detected.selected)
+        smartzip_encoding::Extent::Complete
     };
+    let Some(document) =
+        smartzip_encoding::decode_document(bytes, extent, smartzip_encoding::CANDIDATES)
+    else {
+        return Ok(Content::External);
+    };
+    let (text, encoding) = (document.text, document.encoding.to_owned());
     if text
         .chars()
         .any(|ch| ch.is_control() && !matches!(ch, '\n' | '\r' | '\t' | '\u{c}'))

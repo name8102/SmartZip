@@ -40,6 +40,7 @@ pub struct ListArchiveRequest {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FileAwareDetectResult {
+    pub payloads: Vec<smartzip_core::PayloadRef>,
     pub task_id: TaskId,
     pub path: PathBuf,
     pub detected_format: Option<ArchiveFormat>,
@@ -58,6 +59,8 @@ pub struct FileAwareDetectResult {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ListArchiveResult {
+    pub payload: Option<String>,
+    pub catalog_id: Option<String>,
     #[serde(default)]
     pub physical: smartzip_archive::PhysicalArchive,
     pub input: smartzip_core::ArchiveInput,
@@ -83,7 +86,6 @@ pub(crate) struct PreparedArchive {
     pub(crate) sample_size: Option<i64>,
     pub(crate) known_hit: Option<crate::history::KnownArchiveHit>,
     pub(crate) encoding_mode: EncodingMode,
-    pub(crate) reused_confirmed_encoding: bool,
     pub(crate) zip_encoding_assessment: Option<EncodingConfirmationContext>,
 }
 
@@ -104,11 +106,12 @@ pub(crate) struct ArchiveAccessOutcome {
 }
 
 pub struct SmartZipEngine {
+    pub(crate) payload: Option<String>,
+    pub(crate) catalog_id: Option<String>,
     pub(crate) keep_incomplete: bool,
     pub(crate) nested_cleanup: Option<smartzip_config::Cleanup>,
     pub(crate) plan_options: crate::planning::PlanOptions,
     pub(crate) explicit_volumes: Option<Arc<crate::volumes::ExplicitVolumes>>,
-    pub(crate) member_selection: Vec<u32>,
     pub(crate) report_manifest: bool,
     pub(crate) task_manager: Option<Arc<crate::task_manager::TaskManager>>,
     pub(crate) run_policy: Option<Arc<crate::CompiledRunPolicy>>,
@@ -187,6 +190,10 @@ pub struct ExtractWorkflowResult {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ArchiveResult {
+    pub payload: Option<String>,
+    pub catalog_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub payloads: Vec<smartzip_core::PayloadRef>,
     pub candidate: ExtractionCandidate,
     pub status: String,
     pub output: Option<PathBuf>,
@@ -218,6 +225,9 @@ impl ArchiveResult {
     pub(crate) fn new(candidate: ExtractionCandidate, status: &str) -> Self {
         Self {
             candidate,
+            payloads: vec![],
+            payload: None,
+            catalog_id: None,
             status: status.into(),
             output: None,
             written: 0,
@@ -309,6 +319,10 @@ pub struct DuplicateArchive {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct MemberResult {
+    /// Intended for the receiver, rather than only an expanded carrier.
+    pub deliver: bool,
+    /// Still expected on disk after this task's cleanup.
+    pub present: bool,
     pub index: Option<u32>,
     pub original: PathBuf,
     pub output: Option<PathBuf>,

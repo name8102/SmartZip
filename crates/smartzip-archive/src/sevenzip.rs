@@ -139,6 +139,19 @@ impl SevenZipBackend {
         isolated
     }
 
+    pub(crate) fn name_catalog(
+        &self,
+        task: &smartzip_core::TaskId,
+        id: &str,
+    ) -> Option<Arc<crate::zip_names::NameCatalog>> {
+        self.idle
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|worker| &worker.task == task && worker.catalog.as_deref() == Some(id))
+            .and_then(|worker| worker.names.clone())
+    }
+
     pub(crate) fn release_idle(&self) {
         self.idle.lock().unwrap().clear();
     }
@@ -354,10 +367,18 @@ impl SevenZipBackend {
                 NativeWorker::spawn(&worker, context.task_id().clone())?
             }
         };
-        let NativeWorker { stdin, stdout, .. } = &mut active;
+        if active.catalog.as_deref() != Some(catalog_id.as_str()) {
+            active.names = None;
+        }
+        let NativeWorker {
+            stdin,
+            stdout,
+            names,
+            ..
+        } = &mut active;
         let encoded = serde_json::to_vec(&request).map_err(|e| self.protocol(e.to_string()))?;
         let token = context.cancellation_token();
-        let mut header = [b'q'; 9];
+        let mut header = [worker::REQUEST_V2; 9];
         header[1..].copy_from_slice(&(encoded.len() as u64).to_le_bytes());
         stdin
             .write_all(&header)
@@ -411,7 +432,7 @@ impl SevenZipBackend {
                                 .filter_map(|e| e.encrypted)
                                 .reduce(|a, b| a || b);
                             let zip = if list || (output.is_extract() && !indexed) {
-                                zip_names(&input, &format, encoding, item_count)?
+                                zip_names(&input, &format, encoding, item_count, names)?
                             } else {
                                 None
                             };
@@ -762,6 +783,7 @@ struct NativeWorker {
     stdin: tokio::process::ChildStdin,
     stdout: BufReader<tokio::process::ChildStdout>,
     catalog: Option<String>,
+    names: Option<Arc<crate::zip_names::NameCatalog>>,
 }
 
 impl NativeWorker {
@@ -799,6 +821,7 @@ impl NativeWorker {
             stdin,
             stdout,
             catalog: None,
+            names: None,
         })
     }
 }
@@ -883,6 +906,7 @@ fn zip_names(
     format: &ArchiveFormat,
     encoding: &EncodingMode,
     item_count: u32,
+    names: &mut Option<Arc<crate::zip_names::NameCatalog>>,
 ) -> Result<Option<Vec<String>>> {
     if *format != ArchiveFormat::Zip
         && matches!(encoding, EncodingMode::PerMember(r) if !r.is_auto())
@@ -895,38 +919,36 @@ fn zip_names(
     if *format != ArchiveFormat::Zip || *encoding == EncodingMode::Auto {
         return Ok(None);
     }
-    let entries = match crate::zip_names::read(input) {
-        Ok(entries) => entries,
-        // A damaged directory may still be readable by the native handler.
-        // Never silently ignore explicit corrections.
-        Err(_) if matches!(encoding, EncodingMode::PerMember(r) if r.is_auto()) => return Ok(None),
-        Err(e) => return Err(e),
+    let catalog = match names {
+        Some(catalog) => catalog,
+        None => match crate::zip_names::NameCatalog::open(input) {
+            Ok(catalog) => names.insert(Arc::new(catalog)),
+            // Damaged directories may still be readable by the native handler.
+            Err(_) if matches!(encoding, EncodingMode::PerMember(r) if r.is_auto()) => {
+                return Ok(None)
+            }
+            Err(e) => return Err(e),
+        },
     };
-    if entries.len() != item_count as usize {
+    if catalog.len() != item_count as usize {
         return Err(SmartZipError::BackendProtocolError {
             backend: "native-name-view".into(),
             detail: "ZIP metadata and native index count differ".into(),
         });
     }
-    let names = match encoding {
+    let override_rules;
+    let rules = match encoding {
         EncodingMode::Auto => unreachable!(),
-        EncodingMode::Override(codec) => entries
-            .iter()
-            .enumerate()
-            .map(|(i, e)| {
-                e.decode(codec).map(Cow::into_owned).ok_or_else(|| {
-                    SmartZipError::BackendProtocolError {
-                        backend: "native-name-view".into(),
-                        detail: format!("ZIP name at index {i} cannot be decoded as {codec}"),
-                    }
-                })
-            })
-            .collect::<Result<_>>()?,
-        EncodingMode::PerMember(rules) => {
-            crate::zip_names::NameCatalog::from_entries(entries).names(rules)?
+        EncodingMode::Override(codec) => {
+            override_rules = smartzip_core::NameRules {
+                default: Some(codec.clone()),
+                ..Default::default()
+            };
+            &override_rules
         }
+        EncodingMode::PerMember(rules) => rules,
     };
-    Ok(Some(names))
+    catalog.names(rules).map(Some)
 }
 
 fn entry_name<'a>(entry: &'a Entry, zip: Option<&'a [String]>) -> Result<Cow<'a, str>> {
@@ -1318,6 +1340,7 @@ impl ArchiveAdapter for SevenZipBackend {
                 &parse_format(&verification.format),
                 &r.encoding,
                 verification.item_count,
+                &mut None,
             )
             .ok()
             .flatten()

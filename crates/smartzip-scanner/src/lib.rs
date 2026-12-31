@@ -73,15 +73,33 @@ pub struct EmbeddedArchiveFinding {
     pub description: String,
 }
 
-/// Scanner wrapper that owns a configured `binwalk::Binwalk` instance.
+/// Engine construction does not imply a scan. Build only the requested mode.
 pub struct EmbeddedScanner {
-    binwalk: binwalk::Binwalk,
     config: ScannerConfig,
+    compiled: std::sync::OnceLock<Compiled>,
+}
+
+struct Compiled {
+    // Many physical patterns share the same parser and its complete magic table.
+    signature_ids: Vec<usize>,
+    binwalk: binwalk::Binwalk,
+    overlap: usize,
     matcher: aho_corasick::AhoCorasick,
 }
 
 impl EmbeddedScanner {
     pub fn new(config: ScannerConfig) -> Self {
+        Self {
+            config,
+            compiled: Default::default(),
+        }
+    }
+
+    fn compiled(&self) -> &Compiled {
+        self.compiled.get_or_init(|| Self::compile(&self.config))
+    }
+
+    fn compile(config: &ScannerConfig) -> Compiled {
         let include = if config.include_formats.is_empty() {
             None
         } else {
@@ -99,17 +117,21 @@ impl EmbeddedScanner {
         let mut binwalk = binwalk::Binwalk::configure(None, None, include, None, None, full_search)
             .unwrap_or_else(|_| binwalk::Binwalk::new());
 
-        if let Some(signature) = binwalk
+        let mut signature_ids: Vec<_> = (0..binwalk.patterns.len()).collect();
+        if let Some(id) = binwalk
             .pattern_signature_table
-            .values()
-            .find(|signature| signature.name == "lzma")
-            .cloned()
+            .iter()
+            .find_map(|(id, s)| (s.name == "lzma").then_some(*id))
         {
+            let mut seen: std::collections::HashSet<[u8; 5]> = binwalk
+                .patterns
+                .iter()
+                .filter_map(|p| p.as_slice().try_into().ok())
+                .collect();
             for magic in lzma::magic() {
-                if !binwalk.patterns.contains(&magic) {
-                    binwalk
-                        .pattern_signature_table
-                        .insert(binwalk.patterns.len(), signature.clone());
+                if seen.insert(magic) {
+                    let magic = magic.to_vec();
+                    signature_ids.push(id);
                     binwalk.patterns.push(magic);
                 }
             }
@@ -117,9 +139,10 @@ impl EmbeddedScanner {
 
         let matcher = aho_corasick::AhoCorasick::new(&binwalk.patterns)
             .expect("built-in archive signatures form a valid matcher");
-        Self {
+        Compiled {
+            overlap: matcher.max_pattern_len().saturating_sub(1),
+            signature_ids,
             binwalk,
-            config,
             matcher,
         }
     }
@@ -136,7 +159,7 @@ impl EmbeddedScanner {
     /// Patterns used by the current scan policy. A streaming producer may
     /// use these as a negative filter, but a hit is not archive evidence.
     pub fn signature_patterns(&self) -> &[Vec<u8>] {
-        &self.binwalk.patterns
+        &self.compiled().binwalk.patterns
     }
 
     pub fn scan_bytes(&self, data: &[u8]) -> Vec<EmbeddedArchiveFinding> {

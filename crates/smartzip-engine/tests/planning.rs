@@ -174,13 +174,21 @@ async fn changing_an_existing_file_invalidates_overwrite_and_reuse() {
     let s = archive(&root.join("sample.zip"), &[("file", b"new")]).await;
     let file = root.join("file");
     let mut opts = PlanOptions {
-        here: true,
+        destination: smartzip_engine::planning::DestinationIntent::Merge,
         conflict: Some(Conflict::Overwrite),
         incremental: Some(Incremental::Off),
         ..Default::default()
     };
-    for action in [PlanAction::Write, PlanAction::Overwrite, PlanAction::Reuse] {
+    for action in [
+        PlanAction::Write,
+        PlanAction::Overwrite,
+        PlanAction::Reuse,
+        PlanAction::SkipSize,
+    ] {
         if action == PlanAction::Reuse {
+            fs::write(&file, b"new").unwrap();
+            opts.incremental = Some(Incremental::Crc);
+        } else if action == PlanAction::SkipSize {
             fs::write(&file, b"old").unwrap();
             opts.incremental = Some(Incremental::Size);
         }
@@ -209,7 +217,7 @@ async fn newly_inserted_directory_link_is_not_followed() {
     let s = archive(&root.join("sample.zip"), &[("sub/file", b"safe")]).await;
     let out = root.join("out");
     let opts = PlanOptions {
-        here: true,
+        destination: smartzip_engine::planning::DestinationIntent::Merge,
         ..Default::default()
     };
     let plan = ExtractionPlan::for_session(&s, &out, opts.clone()).unwrap();
@@ -233,18 +241,20 @@ async fn newly_inserted_directory_link_is_not_followed() {
 #[tokio::test]
 #[ignore = "native 7-Zip and worker"]
 async fn corrected_catalog_names_are_the_names_on_disk_and_old_plans_expire() {
-    use smartzip_encoding::{NameRules, NameTransform};
+    use smartzip_core::NameRules;
+    use smartzip_encoding::NameTransform;
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().canonicalize().unwrap();
     let s = archive(&root.join("garbled.zip"), &[("caf├⌐.txt", b"hello")]).await;
     let out = root.join("out");
     let opts = PlanOptions {
-        here: true,
+        destination: smartzip_engine::planning::DestinationIntent::Merge,
         ..Default::default()
     };
     let original = ExtractionPlan::for_session(&s, &out, opts.clone()).unwrap();
     let fixed = s
         .with_name_rules(NameRules {
+            catalog_id: None,
             default: None,
             overrides: [(
                 0,
@@ -316,7 +326,7 @@ async fn excluding_one_child_does_not_remove_its_selected_parent_or_restore_all_
     .await;
     let out = root.join("dst");
     let mut options = PlanOptions {
-        here: true,
+        destination: smartzip_engine::planning::DestinationIntent::Merge,
         indices: vec![0],
         omit_indices: [1].into(),
         ..Default::default()

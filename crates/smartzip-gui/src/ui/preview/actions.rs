@@ -250,7 +250,7 @@ impl ArchivePane {
             plan.indices = indices;
             // A selection is usually being copied out, not reorganizing the archive.
             if !all {
-                plan.here = true;
+                plan.destination = smartzip_engine::planning::DestinationIntent::Merge;
                 plan.relative_to = relative.clone();
             }
             let dest = &resolved.values.extraction.output;

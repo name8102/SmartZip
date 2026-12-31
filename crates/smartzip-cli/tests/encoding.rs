@@ -36,8 +36,9 @@ fn preview_rules_are_portable_across_commands_but_not_silently_overwritten() {
     let out = cli(root, &args);
     assert!(out.status.success(), "{out:?}");
     let value: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(value[0]["samples"][0]["selected"], good);
-    assert_eq!(value[0]["names"][0], good);
+    assert_eq!(value["samples"][0]["selected"], good);
+    assert_eq!(value["count"], 1);
+    assert!(value.get("names").is_none());
     let saved = fs::read_to_string(root.join("view.json")).unwrap();
     assert!(!saved.contains(good));
     assert!(!saved.contains("test.zip"));
@@ -49,6 +50,21 @@ fn preview_rules_are_portable_across_commands_but_not_silently_overwritten() {
     assert!(list.status.success(), "{list:?}");
     let value: serde_json::Value = serde_json::from_slice(&list.stdout).unwrap();
     assert_eq!(value["entries"][0]["path"], good);
+    fs::copy(root.join("test.zip"), root.join("unrelated.zip")).unwrap();
+    // This ZIP has the same bytes but a different file identity on Unix.
+    #[cfg(unix)]
+    assert!(!cli(
+        root,
+        &[
+            "list",
+            "unrelated.zip",
+            "--name-rules",
+            "view.json",
+            "--json"
+        ]
+    )
+    .status
+    .success());
     let extract = cli(
         root,
         &[

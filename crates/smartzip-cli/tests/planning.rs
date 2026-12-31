@@ -153,6 +153,8 @@ fn incremental_cleanup_and_partial_selection_preserve_unconfirmed_sources() {
         "out",
         "--set",
         "extraction.cleanup.sources='delete'",
+        "--set",
+        "extraction.output.incremental='size'",
     ];
     cli(&root, &args);
     assert!(root.join("input.zip").is_file());
@@ -166,7 +168,8 @@ fn incremental_cleanup_and_partial_selection_preserve_unconfirmed_sources() {
             "selected",
             "--include",
             "data",
-            "--here",
+            "--destination",
+            "merge",
             "--set",
             "extraction.cleanup.sources='delete'",
         ],
@@ -212,6 +215,8 @@ fn a_reused_leaf_preserves_the_whole_recursive_source_chain() {
             "smart",
             "--set",
             "extraction.cleanup.sources='delete'",
+            "--set",
+            "extraction.output.incremental='size'",
             "--set",
             "extraction.cleanup.nested_archives='delete'",
         ],
@@ -261,7 +266,8 @@ fn damaged_plaintext_isolated_only_for_a_user_extraction() {
                 .stdout(Stdio::piped())
                 .spawn()
                 .unwrap();
-            let request = serde_json::json!({"op":"extract","inputs":[archive],"output":out});
+            let request =
+                serde_json::json!({"protocol":"v2","op":"extract","inputs":[archive],"output":out});
             child
                 .stdin
                 .take()

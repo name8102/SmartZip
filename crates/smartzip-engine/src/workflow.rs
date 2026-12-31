@@ -105,10 +105,11 @@ pub(crate) async fn inspect_file_with_listener(
 
     let mut probe = StorageProbe::new();
     let control = RootControl::new(task_context.cancellation_token());
-    let (preparation, findings) = discover_root(
+    let (preparation, findings, payloads) = discover_root(
         &request.path,
         &request.scanner,
         explicit,
+        Discovery::Inspect,
         run_policy,
         &events,
         &task_id,
@@ -183,10 +184,7 @@ pub(crate) async fn inspect_file_with_listener(
         if encrypted == Some(true) {
             needs_password = true;
         }
-        if resolved.reused_confirmed_encoding {
-            encoding = resolved.known_hit.and_then(|hit| hit.confirmed_encoding);
-            encoding_confidence = Some(1.0);
-        } else if let Some(assessment) = resolved.zip_encoding_assessment {
+        if let Some(assessment) = resolved.zip_encoding_assessment {
             encoding = Some(encoding_mode_label(&assessment.detected.selected));
             encoding_confidence = Some(assessment.detected.confidence);
         }
@@ -211,7 +209,6 @@ pub(crate) async fn inspect_file_with_listener(
                     sample_hash: resolved.sample_hash.as_deref(),
                     file_size: resolved.sample_size,
                     encoding: encoding.as_deref(),
-                    encoding_corrected: resolved.reused_confirmed_encoding,
                     ..crate::history::FileExtractionRow::detected(
                         &candidate.path,
                         candidate.embedded_offset,
@@ -245,6 +242,7 @@ pub(crate) async fn inspect_file_with_listener(
 
     completion.complete();
     Ok(FileAwareDetectResult {
+        payloads,
         task_id,
         path: request.path,
         detected_format,
@@ -266,6 +264,7 @@ pub(crate) async fn list_archive_with_listener_interactive(
     cancellation: tokio_util::sync::CancellationToken,
     run_policy: Option<&crate::CompiledRunPolicy>,
     explicit: Option<&crate::volumes::ExplicitVolumes>,
+    payload: Option<&str>,
     backend: &dyn ArchiveExecutor,
     passwords: &PasswordService<'_>,
     request: ListArchiveRequest,
@@ -310,10 +309,11 @@ pub(crate) async fn list_archive_with_listener_interactive(
     // List and extract share the same resolver/materialization entrypoint.
     let mut probe = StorageProbe::new();
     let control = RootControl::new(task_context.cancellation_token());
-    let (preparation, _) = discover_root(
+    let (preparation, _, payloads) = discover_root(
         &request.path,
         &request.scanner,
         explicit,
+        Discovery::List(payload),
         run_policy,
         &events,
         &task_id,
@@ -353,6 +353,9 @@ pub(crate) async fn list_archive_with_listener_interactive(
     )
     .await?;
 
+    if let Some(id) = payload {
+        crate::payload::verify(&request.path, crate::payload::resolve(&payloads, id)?)?;
+    }
     let listing = outcome.listing;
     let encoding = applied_encoding_label(
         &outcome.encoding_mode,
@@ -378,8 +381,7 @@ pub(crate) async fn list_archive_with_listener_interactive(
                 encoding: Some(&encoding),
                 has_password: listing.header_password_verified,
                 password_id: outcome.header_password_id,
-                encoding_corrected: resolved.reused_confirmed_encoding
-                    || matches!(request.encoding_mode, EncodingMode::Override(_)),
+                encoding_corrected: matches!(request.encoding_mode, EncodingMode::Override(_)),
                 ..crate::history::FileExtractionRow::detected(
                     history_input_path,
                     candidate.embedded_offset,
@@ -420,6 +422,12 @@ pub(crate) async fn list_archive_with_listener_interactive(
     completion.complete();
     Ok((
         ListArchiveResult {
+            payload: payload.map(str::to_owned),
+            catalog_id: listing
+                .entries
+                .first()
+                .and_then(|e| e.native.as_ref())
+                .map(|n| n.reference.catalog_id.clone()),
             input: resolved.input.clone(),
             task_id,
             path: request.path,
@@ -439,10 +447,16 @@ pub(crate) async fn list_archive_with_listener_interactive(
     ))
 }
 
+enum Discovery<'a> {
+    Inspect,
+    List(Option<&'a str>),
+}
+
 async fn discover_root(
     path: &std::path::Path,
     scanner: &smartzip_scanner::ScannerConfig,
     explicit: Option<&crate::volumes::ExplicitVolumes>,
+    selection: Discovery<'_>,
     run_policy: Option<&crate::CompiledRunPolicy>,
     events: &EventSink,
     task_id: &TaskId,
@@ -450,12 +464,16 @@ async fn discover_root(
 ) -> smartzip_core::Result<(
     crate::volumes::VolumePreparation,
     Vec<smartzip_scanner::EmbeddedArchiveFinding>,
+    Vec<smartzip_core::PayloadRef>,
 )> {
     use crate::volumes::VolumePreparation;
     let root = crate::ExtractionCandidate::root(path.to_owned());
     if let Some(group) = explicit {
         group.validate_root(std::slice::from_ref(&root.path))?;
-        return Ok((group.prepare(root), vec![]));
+        if matches!(selection, Discovery::List(Some(_))) {
+            return Err(smartzip_core::SmartZipError::StaleCatalog);
+        }
+        return Ok((group.prepare(root), vec![], vec![]));
     }
     // A stored member (e.g. a complete ZIP inside a split 7z) must never
     // replace a structurally established outer volume group.
@@ -465,10 +483,14 @@ async fn discover_root(
         crate::volumes::VolumeResolver::new().prepare(root)
     };
     if matches!(preparation, VolumePreparation::Resolved { .. }) {
-        return Ok((preparation, vec![]));
+        if matches!(selection, Discovery::List(Some(_))) {
+            return Err(smartzip_core::SmartZipError::StaleCatalog);
+        }
+        return Ok((preparation, vec![], vec![]));
     }
     let scan = run_policy
         .is_none_or(|p| p.values().extraction.embedded.root != smartzip_config::RootScan::Off);
+    let version = crate::payload::stamp(path)?;
     let findings = if scan {
         let mut probe = StorageProbe::new();
         let storage = IoPlan::read(|path| probe.probe(path), [path]);
@@ -482,6 +504,18 @@ async fn discover_root(
     } else {
         Vec::new()
     };
+    let payloads = crate::payload::describe(path, &version, &findings)?;
+    if let Discovery::List(requested) = selection {
+        if let Some(id) = requested {
+            let chosen = crate::payload::resolve(&payloads, id)?;
+            let candidate =
+                crate::payload::bind(crate::ExtractionCandidate::root(path.to_owned()), chosen);
+            return Ok((VolumePreparation::Single(candidate), findings, payloads));
+        }
+        if payloads.len() > 1 {
+            return Err(smartzip_core::SmartZipError::PayloadRequired { payloads });
+        }
+    }
     let candidate = resolve_root_candidate(path, &findings, events, task_id, scan);
     let preparation = match candidate {
         Some(candidate)
@@ -496,7 +530,7 @@ async fn discover_root(
         }
         _ => preparation,
     };
-    Ok((preparation, findings))
+    Ok((preparation, findings, payloads))
 }
 
 fn prepare_root(

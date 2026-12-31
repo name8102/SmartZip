@@ -157,7 +157,8 @@ pub(super) fn print_detect_result(
     }
     if !result.embedded_findings.is_empty() {
         println!("embedded findings:");
-        for finding in &result.embedded_findings {
+        for (finding, payload) in result.embedded_findings.iter().zip(&result.payloads) {
+            println!("  --payload {}", payload.id);
             println!(
                 "  - {} @ 0x{:X} size={} confidence={:?} {}",
                 finding.format.as_str(),
@@ -308,6 +309,7 @@ pub(super) fn build_extract_json_output(
         "skipped": result.skipped,
         "enqueued": result.enqueued,
         "events": result.events,
+        "payloads": result.archive_results.iter().flat_map(|a|&a.payloads).collect::<Vec<_>>(),
         "archive_results": result.archive_results,
         "duplicates": result.duplicates,
         "history_duplicate_skipped_count": result.duplicates.iter().filter(|d| !d.pending).count(),
@@ -376,14 +378,19 @@ pub(super) fn print_test_result(
 
 pub(super) fn print_extract_result(
     result: &smartzip_engine::ExtractWorkflowResult,
+    output_groups: Option<Vec<smartzip_sdk::OutputGroup>>,
     json: bool,
     events: bool,
     show_task_id: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     if json {
+        let mut response = build_extract_json_output(result);
+        if let Some(groups) = output_groups {
+            response["output_groups"] = serde_json::to_value(groups)?;
+        }
         super::stream::report(
             "extract",
-            &build_extract_json_output(result),
+            &response,
             result.status.exit_code() as i32,
             events,
         )?;

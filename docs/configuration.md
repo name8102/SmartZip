@@ -8,7 +8,7 @@ GUI 的“成功后回收原包”是默认关闭的快速配置开关，不是�
 
 ## 选择与覆盖
 
-生效顺序为内置 defaults-v1、选中的一个 TOML 文件、CLI 显式参数。文件按 `--config PATH`、`SMARTZIP_CONFIG`、平台默认位置的顺序选择，不叠加多个文件，也不读取工作目录、归档旁边或解压产物里的配置。
+生效顺序为内置 defaults-v2、选中的一个 TOML 文件、CLI 显式参数。文件按 `--config PATH`、`SMARTZIP_CONFIG`、平台默认位置的顺序选择，不叠加多个文件，也不读取工作目录、归档旁边或解压产物里的配置。
 
 | 平台 | 默认配置 |
 | --- | --- |
@@ -16,7 +16,7 @@ GUI 的“成功后回收原包”是默认关闭的快速配置开关，不是�
 | macOS | `~/Library/Application Support/SmartZip/config.toml` |
 | Windows | `%APPDATA%/SmartZip/config.toml` |
 
-默认文件不存在时直接使用默认值，不创建文件；显式指定的文件不存在、语法错误、未知字段或版本不支持时，任务启动前报错。缺失字段继承，`false` 关闭，空数组清空，数组整体替换。文件内相对路径相对配置文件，CLI 相对路径相对调用目录。
+旧配置中缺省的增量策略改为校验 CRC，明确写入的值保持不变；读取不改文件，下次保存时更新默认值版本。默认文件不存在时直接使用默认值，不创建文件；显式指定的文件不存在、语法错误、未知字段或版本不支持时，任务启动前报错。缺失字段继承，`false` 关闭，空数组清空，数组整体替换。文件内相对路径相对配置文件，CLI 相对路径相对调用目录。
 
 默认只读取当前标准目录，不探测旧应用目录。显式配置文件和数据库路径仍可指定；内容必须符合现行模型。旧目录和文件保持原样。
 
@@ -50,7 +50,7 @@ smartzip extract archive.zip --no-recursive --stateless
 
 ```toml
 schema_version = 1
-defaults_version = 1
+defaults_version = 2
 
 [extraction.recursion]
 enabled = true
@@ -83,7 +83,7 @@ mode = "off"
 | `extraction.output.layout` | `conservative/smart/raw/flat-single` |
 | `extraction.output.single_root_name` | `auto/archive/inner/preserve-both` |
 | `extraction.output.on_conflict` | `ask/skip/rename/overwrite`；默认 `rename` |
-| `extraction.output.incremental` | `size`（默认，路径与大小）、`crc`、`off` |
+| `extraction.output.incremental` | `crc`（默认，无校验值不复用）、`size`（只跳过，不用于递归或清源）、`off` |
 | `extraction.output.independent` | 每次使用独立输出位置，不合并已有目录 |
 | `extraction.reuse.history` | `ask`（默认）、`skip`、`extract`；不依赖旧输出仍存在 |
 | `extraction.recursion.keep_extensions` | 默认 `[]`。例如 `["cbz", "cbr"]` 将解出的漫画包视作最终文件，忽略后缀大小写及开头的点；显式提交的根文件仍按实际格式识别。 |

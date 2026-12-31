@@ -328,3 +328,39 @@ fn cleanup_is_opt_in_and_syncs_only_archive_relative_patterns() {
         assert!(portable::validate("extraction.cleanup.patterns", Some(value)).is_err());
     }
 }
+
+#[test]
+fn old_defaults_upgrade_without_overwriting_explicit_incremental_choices() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("config.toml");
+    for (setting, expected) in [
+        ("", Incremental::Crc),
+        ("incremental='size'", Incremental::Size),
+        ("incremental='off'", Incremental::Off),
+    ] {
+        let original =
+            format!("defaults_version=1 # user comment\n[extraction.output]\n{setting}\n");
+        fs::write(&path, &original).unwrap();
+        let loaded = SmartZipConfig::load(&path).unwrap();
+        assert_eq!(loaded.defaults_version, DEFAULTS_VERSION);
+        assert_eq!(loaded.extraction.output.incremental, expected);
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+        edit_config(&path, "extraction.output.independent", Some("true")).unwrap();
+        assert_eq!(
+            SmartZipConfig::load(&path)
+                .unwrap()
+                .extraction
+                .output
+                .incremental,
+            expected
+        );
+        let saved = fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("user comment"));
+        assert_eq!(
+            toml::from_str::<SmartZipConfig>(&saved)
+                .unwrap()
+                .defaults_version,
+            DEFAULTS_VERSION
+        );
+    }
+}

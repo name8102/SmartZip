@@ -3,7 +3,8 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 pub const SCHEMA_VERSION: u32 = 1;
-pub const DEFAULTS_VERSION: u32 = 1;
+pub const DEFAULTS_VERSION: u32 = 2;
+pub const DEFAULTS_ORIGIN: &str = "defaults-v2";
 pub const DEFAULT_PASSWORD_LIMIT: usize = 0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -210,7 +211,7 @@ impl Default for Output {
             layout: Layout::Conservative,
             single_root_name: SingleRootName::Auto,
             on_conflict: Conflict::Rename,
-            incremental: Incremental::Size,
+            incremental: Incremental::Crc,
             independent: false,
             reject_links: false,
         }
@@ -485,7 +486,7 @@ pub enum DuplicatePolicy {
 #[serde(rename_all = "kebab-case")]
 pub enum Incremental {
     Off,
-    #[default]
     Size,
+    #[default]
     Crc,
 }

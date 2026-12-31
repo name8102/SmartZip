@@ -223,12 +223,19 @@ pub(crate) fn catalog_id(input: &ArchiveInput, library: &std::path::Path) -> io:
     let mut hash = blake3::Hasher::new();
     hash.update(library.as_os_str().as_encoded_bytes());
     hash.update(&input.offset.to_le_bytes());
-    hash.update(&input.length.unwrap_or(u64::MAX).to_le_bytes());
+    let main = std::fs::metadata(&input.path)?;
+    // Detection can supply exact EOF while direct open leaves length absent.
+    // Those views of a single physical file have the same member identity.
+    let bound = if input.volumes.is_empty() && input.offset == 0 {
+        input.length.unwrap_or(main.len())
+    } else {
+        input.length.unwrap_or(u64::MAX)
+    };
+    hash.update(&bound.to_le_bytes());
     for name in input.volumes.keys() {
         hash.update(&(name.len() as u64).to_le_bytes());
         hash.update(name.as_bytes());
     }
-    let main = std::fs::metadata(&input.path)?;
     for path in std::iter::once(&input.path).chain(input.volumes.values()) {
         let metadata = if path == &input.path {
             main.clone()

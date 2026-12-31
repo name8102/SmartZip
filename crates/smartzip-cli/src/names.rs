@@ -1,7 +1,8 @@
 //! CLI spelling only. The actual previews and corrections are SDK operations.
 use smartzip_archive::zip_names::NameCatalog;
 use smartzip_core::EncodingMode;
-use smartzip_encoding::{NameRules, NameTransform};
+use smartzip_core::NameRules;
+use smartzip_encoding::NameTransform;
 use std::{
     fs::File,
     io::{self, Read, Write},
@@ -34,7 +35,11 @@ impl Changes {
             if file.metadata()?.len() > 16 * 1024 * 1024 {
                 return Err("name rules file too large".into());
             }
-            serde_json::from_reader(file.take(16 * 1024 * 1024 + 1))?
+            let rules: NameRules = serde_json::from_reader(file.take(16 * 1024 * 1024 + 1))?;
+            if rules.catalog_id.is_none() {
+                return Err("name rules lack a catalog version; regenerate them with enc".into());
+            }
+            rules
         } else {
             NameRules::default()
         };
@@ -95,6 +100,9 @@ pub(super) struct Preview {
     /// Include every entry in the detailed comparison.
     #[arg(long, conflicts_with = "index")]
     all: bool,
+    /// Show all reversible reinterpretations, even for apparently clean text.
+    #[arg(long)]
+    explore_repairs: bool,
     /// Save only codec rules (no names, secrets or archive paths); never overwrite.
     #[arg(long)]
     save_name_rules: Option<PathBuf>,
@@ -123,25 +131,34 @@ impl Preview {
             if !self.changes.empty() || self.encoding.is_some() || self.save_name_rules.is_some() {
                 return Err("name rules require ZIP metadata".into());
             }
-            let names: Vec<_> = result
-                .entries
-                .iter()
-                .map(|e| e.path.to_string_lossy())
-                .collect();
+            let count = result.entries.len();
+            let mut samples = Vec::new();
+            let indices = if self.index.is_empty() {
+                (0..if self.all { count } else { count.min(8) })
+                    .map(|i| i as u32)
+                    .collect()
+            } else {
+                self.index.clone()
+            };
+            for index in indices {
+                let entry = result
+                    .entries
+                    .get(index as usize)
+                    .ok_or("unknown member index")?;
+                let name = entry.path.to_string_lossy();
+                if json {
+                    samples.push(
+                        serde_json::json!({"index":index,"encoding":"backend","selected":name}),
+                    );
+                } else {
+                    println!("#{index} {name:?}");
+                }
+            }
             if json {
                 println!(
                     "{}",
-                    serde_json::json!([{"encoding":"auto","ok":true,"names":names,"error":null}])
-                )
-            } else {
-                for (i, name) in
-                    names
-                        .iter()
-                        .enumerate()
-                        .take(if self.all { usize::MAX } else { 12 })
-                {
-                    println!("#{i} {name:?}");
-                }
+                    serde_json::json!({"count":count,"samples":samples,"rules":null})
+                );
             }
             return Ok(());
         }
@@ -149,14 +166,13 @@ impl Preview {
         if result.entries.len() != catalog.len() {
             return Err("ZIP metadata and native index count differ".into());
         }
-        let rules = self.changes.rules(
+        let mut rules = self.changes.rules(
             self.encoding
                 .clone()
                 .filter(|s| !s.eq_ignore_ascii_case("auto")),
         )?;
-        if !rules.valid_for(catalog.len()) {
-            return Err("unknown ZIP member index".into());
-        }
+        catalog.check(&rules)?;
+        rules.catalog_id = Some(catalog.id().into());
         let mut indices = if self.all {
             (0..catalog.len() as u32).collect()
         } else if self.index.is_empty() {
@@ -164,22 +180,40 @@ impl Preview {
         } else {
             self.index.clone()
         };
+        let mut unique = std::collections::HashSet::new();
         if !self.all {
-            for &i in rules.overrides.keys() {
-                if !indices.contains(&i) {
-                    indices.push(i)
-                }
-            }
+            indices.extend(rules.overrides.keys().copied());
+            indices.retain(|i| unique.insert(*i));
         }
-        let mut samples = Vec::new();
-        for i in indices {
-            let preview = catalog.preview(i, &rules)?;
-            let raw = catalog.raw(i).unwrap();
+        if indices.iter().any(|&i| i as usize >= catalog.len()) {
+            return Err("unknown ZIP member index".into());
+        }
+        let search = if self.explore_repairs {
+            smartzip_encoding::Search::Explore
+        } else {
+            smartzip_encoding::Search::Suggested
+        };
+        let mut out = io::BufWriter::new(io::stdout().lock());
+        if json {
+            write!(out, "{{\"count\":{},\"rules\":", catalog.len())?;
+            serde_json::to_writer(&mut out, &rules)?;
+            out.write_all(b",\"samples\":[")?;
+        }
+        for (pos, i) in indices.into_iter().enumerate() {
+            let preview = catalog.preview(i, &rules, search)?;
             if json {
+                if pos > 0 {
+                    out.write_all(b",")?;
+                }
+                let raw = catalog.raw(i).unwrap();
                 let mut value = serde_json::to_value(preview)?;
-                value["raw_hex"] =
-                    serde_json::Value::String(raw.iter().map(|b| format!("{b:02x}")).collect());
-                samples.push(value);
+                let mut hex = String::with_capacity(2 * raw.len());
+                for b in raw {
+                    use std::fmt::Write;
+                    write!(&mut hex, "{b:02x}")?;
+                }
+                value["raw_hex"] = serde_json::Value::String(hex);
+                serde_json::to_writer(&mut out, &value)?;
             } else {
                 println!(
                     "#{i}  {}  {:.0}%  {:?}",
@@ -216,37 +250,8 @@ impl Preview {
             file.sync_all()?;
         }
         if json {
-            // Keep the historical array schema, but do not hold all full
-            // name variants simultaneously on a large directory.
-            let mut output = io::BufWriter::new(io::stdout().lock());
-            output.write_all(b"[")?;
-            for label in
-                std::iter::once("auto").chain(smartzip_encoding::CANDIDATES.iter().copied())
-            {
-                let rule = NameRules {
-                    default: Some(label.to_owned()),
-                    ..Default::default()
-                };
-                let active = if label == "auto" { &rules } else { &rule };
-                let mut entry = match catalog.names(active) {
-                    Ok(names) => {
-                        serde_json::json!({"encoding":label,"ok":true,"names":names,"error":null})
-                    }
-                    Err(error) => {
-                        serde_json::json!({"encoding":label,"ok":false,"names":[],"error":error.to_string()})
-                    }
-                };
-                if label == "auto" {
-                    entry["samples"] = serde_json::Value::Array(std::mem::take(&mut samples));
-                    entry["rules"] = serde_json::to_value(&rules)?;
-                }
-                if label != "auto" {
-                    output.write_all(b",")?;
-                }
-                serde_json::to_writer(&mut output, &entry)?;
-            }
-            output.write_all(b"]\n")?;
-            output.flush()?;
+            out.write_all(b"]}\n")?;
+            out.flush()?;
         }
         Ok(())
     }

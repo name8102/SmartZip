@@ -158,17 +158,8 @@ pub(crate) fn prepare_resolved_archive(
         EncodingMode::PerMember(_) if candidate.depth > 0 => EncodingMode::Auto,
         other => other,
     };
-    let confirmed_encoding = if requested_encoding == EncodingMode::Auto
-        && run_policy.is_none_or(|policy| policy.values().extraction.encoding.mode != "backend")
-    {
-        known_hit
-            .as_ref()
-            .and_then(|hit| hit.confirmed_encoding.clone())
-    } else {
-        None
-    };
-    let reused_confirmed_encoding = confirmed_encoding.is_some();
-    let encoding_mode = confirmed_encoding.map_or(requested_encoding, EncodingMode::Override);
+    // Historical confirmation is a hint, not an override for the current directory.
+    let encoding_mode = requested_encoding;
     let mut zip_encoding_assessment = None;
     if run_policy.is_none_or(|p| p.values().extraction.encoding.mode == "auto")
         && encoding_mode == EncodingMode::Auto
@@ -184,7 +175,6 @@ pub(crate) fn prepare_resolved_archive(
         sample_size,
         known_hit,
         encoding_mode,
-        reused_confirmed_encoding,
         zip_encoding_assessment,
     })
 }

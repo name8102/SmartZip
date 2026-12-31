@@ -36,7 +36,7 @@ fn indexed_stream_preserves_member_boundaries_and_verifies_the_batch() {
     writer.finish().unwrap();
     let listing = read(&path, b"");
     assert!(listing.status.success());
-    assert!(listing.stdout.starts_with(b"SZS1["));
+    assert!(listing.stdout.starts_with(b"SZS2["));
     let catalog: Vec<smartzip_sevenzip::Entry> =
         serde_json::from_slice(&listing.stdout[4..]).unwrap();
     assert_eq!(catalog[1].name, "a\nb");

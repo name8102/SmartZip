@@ -24,7 +24,7 @@ pub enum SingleRootNamePolicy {
 pub(crate) struct Layout {
     pub prefix: PathBuf,
     strip: PathBuf,
-    replacement: Option<PathBuf>,
+    replacement: Option<(PathBuf, PathBuf)>,
 }
 
 impl Layout {
@@ -80,7 +80,7 @@ impl Layout {
         if single {
             layout.prefix.clear();
             if naming == SingleRootNamePolicy::PreferArchiveName {
-                layout.replacement = Some(with_file_extension(stem, first));
+                layout.replacement = Some((first.to_owned(), with_file_extension(stem, first)));
             }
         } else if naming != SingleRootNamePolicy::PreferArchiveName {
             if let Some(inner) = common.file_name() {
@@ -104,8 +104,10 @@ impl Layout {
         if self.strip.starts_with(path) {
             return self.prefix.clone();
         }
-        if let Some(name) = &self.replacement {
-            return self.prefix.join(name);
+        if let Some((original, name)) = &self.replacement {
+            if path == original {
+                return self.prefix.join(name);
+            }
         }
         self.prefix
             .join(path.strip_prefix(&self.strip).unwrap_or(path))

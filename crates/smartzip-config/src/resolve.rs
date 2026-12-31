@@ -78,12 +78,22 @@ impl ResolvedConfig {
     pub fn load(path: Option<&Path>) -> io::Result<Self> {
         let mut value = toml::Value::try_from(SmartZipConfig::default()).map_err(invalid)?;
         let mut origins = BTreeMap::new();
-        record(&value, "", "defaults-v1", &mut origins);
+        record(&value, "", crate::DEFAULTS_ORIGIN, &mut origins);
         let path = path.map(|p| std::path::absolute(p)).transpose()?;
         if let Some(path) = &path {
             let raw = std::fs::read_to_string(path)?;
             let mut patch = toml::from_str::<toml::Value>(&raw)
                 .map_err(|e| invalid(format!("{}: {e}", path.display())))?;
+            // A sparse v1 file inherits the corrected CRC default. An
+            // explicit value (including size) is a user setting, not a
+            // default to guess at. Read-only configs need no write access.
+            if patch
+                .get("defaults_version")
+                .and_then(toml::Value::as_integer)
+                == Some(1)
+            {
+                patch.as_table_mut().unwrap().remove("defaults_version");
+            }
             // Resolve file paths before CLI patches. Bare backend names stay PATH lookups.
             for key in ["state.database", "extraction.output.directory"] {
                 if let Some(p) = value_at(&patch, key).and_then(toml::Value::as_str) {

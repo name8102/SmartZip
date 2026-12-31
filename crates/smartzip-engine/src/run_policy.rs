@@ -9,6 +9,7 @@ use smartzip_config as config;
 pub struct CompiledRunPolicy {
     resolved: config::ResolvedConfig,
     explicit_roots: bool,
+    pub(crate) require_name_decision: bool,
 }
 impl CompiledRunPolicy {
     pub fn compile(resolved: config::ResolvedConfig) -> std::io::Result<Self> {
@@ -16,6 +17,7 @@ impl CompiledRunPolicy {
         Ok(Self {
             resolved,
             explicit_roots: false,
+            require_name_decision: false,
         })
     }
 
@@ -23,6 +25,11 @@ impl CompiledRunPolicy {
     /// the task's own output tree is unaffected.
     pub fn without_root_discovery(mut self) -> Self {
         self.explicit_roots = true;
+        self
+    }
+
+    pub fn require_name_decision(mut self) -> Self {
+        self.require_name_decision = true;
         self
     }
 
@@ -229,7 +236,7 @@ impl CompiledRunPolicy {
                 .origins
                 .get(key)
                 .cloned()
-                .unwrap_or_else(|| "defaults-v1".into()),
+                .unwrap_or_else(|| config::DEFAULTS_ORIGIN.into()),
             detail: None,
         }
     }
@@ -253,6 +260,9 @@ impl crate::InteractiveEncodingPrompter for PolicyEncodingPrompter<'_> {
         use crate::EncodingConfirmationChoice as Choice;
         if let Some(delegate) = self.delegate.filter(|_| self.force_preview()) {
             return delegate.prompt(path, context).await;
+        }
+        if self.policy.require_name_decision {
+            return Choice::RequireDecision;
         }
         match self.policy.values().extraction.encoding.on_suspicious {
             config::SuspiciousEncoding::Accept => Choice::AcceptDetected,

@@ -8,6 +8,8 @@ use crate::{
 use smartzip_config::{ResolvedConfig, StateMode};
 use std::{collections::HashMap, path::PathBuf, sync::mpsc};
 
+const DRAFT_VERSION: u32 = 2;
+
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Draft {
     version: u32,
@@ -142,7 +144,7 @@ impl QueueStore {
                 t.write.snapshot.clone()
             } else {
                 match serde_json::to_string(&Draft {
-                    version: 1,
+                    version: DRAFT_VERSION,
                     request: job.request.clone(),
                 }) {
                     Ok(s) => s,
@@ -252,6 +254,53 @@ pub fn load(config: &ResolvedConfig) -> Result<Vec<JobRequest>, String> {
     restore(&path).map_err(|e| e.to_string())
 }
 
+// Upgrade only persisted drafts, never accept old plan fields at runtime.
+// Migration and replacing both task snapshots share restore's transaction.
+fn decode_draft(snapshot: &str) -> Result<(Draft, bool), Box<dyn std::error::Error>> {
+    let mut value: serde_json::Value = serde_json::from_str(snapshot)?;
+    let legacy = value["version"] == 1;
+    if legacy {
+        if let Some(plan) = value
+            .pointer_mut("/request/settings/plan")
+            .and_then(|p| p.as_object_mut())
+        {
+            if let Some(here) = plan.remove("here") {
+                if plan.contains_key("destination") {
+                    return Err("ambiguous destination".into());
+                }
+                let intent = if here.as_bool().ok_or("invalid destination")? {
+                    "merge"
+                } else {
+                    "parent"
+                };
+                plan.insert("destination".into(), intent.into());
+            }
+        }
+        value["version"] = DRAFT_VERSION.into();
+    }
+    let mut draft: Draft = serde_json::from_value(value)?;
+    if legacy {
+        if let Some(config) = &mut draft.request.resolved {
+            if config.values.defaults_version == 1 {
+                if config
+                    .origins
+                    .get("extraction.output.incremental")
+                    .is_some_and(|s| s == "defaults-v1")
+                {
+                    config.values.extraction.output.incremental = smartzip_config::Incremental::Crc;
+                    // An explicit setting frozen in an approved plan has no
+                    // separate origin; never overwrite that snapshot.
+                }
+                for origin in config.origins.values_mut().filter(|v| *v == "defaults-v1") {
+                    *origin = smartzip_config::DEFAULTS_ORIGIN.into();
+                }
+                config.values.defaults_version = smartzip_config::DEFAULTS_VERSION;
+            }
+        }
+    }
+    Ok((draft, legacy))
+}
+
 fn restore(path: &std::path::Path) -> Result<Vec<JobRequest>, Box<dyn std::error::Error>> {
     let mut db = smartzip_db::SmartZipDb::open(path)?;
     let tx = db.connection_mut().transaction()?;
@@ -274,14 +323,25 @@ fn restore(path: &std::path::Path) -> Result<Vec<JobRequest>, Box<dyn std::error
     };
     let mut requests = vec![];
     for (id, snapshot, status) in rows {
-        let mut draft: Draft = serde_json::from_str(&snapshot)
+        let (mut draft, migrated) = decode_draft(&snapshot)
             .map_err(|_| format!("保存的队列 {id} 无法读取，原记录未改动"))?;
-        if draft.version != 1
+        if draft.version != DRAFT_VERSION
             || !draft.request.durable()
             || draft.request.settings.queued_task_id.as_ref() != Some(&id)
             || draft.request.paths.is_empty()
         {
             return Err(format!("保存的队列 {id} 版本或身份无效").into());
+        }
+        if migrated && status == "queued_gui" {
+            let updated = serde_json::to_string(&draft)?;
+            tx.execute(
+                "UPDATE tasks SET config_snapshot_json=?1 WHERE id=?2 AND status='queued_gui'",
+                (&updated, &id),
+            )?;
+            tx.execute(
+                "UPDATE desktop_requests SET request_json=?1 WHERE task=?2 AND profile=?3",
+                (&updated, &id, &owner),
+            )?;
         }
         if status != "queued_gui" {
             // Keep the prior attempt's real events and results. A manually
@@ -437,7 +497,7 @@ mod tests {
             id: "stable-task".into(),
             path: database_path(&resolved).unwrap().unwrap(),
             snapshot: serde_json::to_string(&Draft {
-                version: 1,
+                version: DRAFT_VERSION,
                 request,
             })
             .unwrap(),

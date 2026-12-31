@@ -1,5 +1,7 @@
 //! Catalog planning, selected decode and publication.
-use super::{has_volume_ordinal, io_at, password_error, Lane};
+use super::{
+    has_volume_ordinal, io_at, password_error, ChildSource, Lane, Placement, SourceSnapshot,
+};
 use crate::{
     budget::{ExtractionLimits, TaskBudget, Usage},
     member_output::{self, Names, PlannedMember},
@@ -75,6 +77,8 @@ struct Targets {
     metadata: MetadataTargets,
     report: ArchiveResult,
     outputs: Vec<PathBuf>,
+    content_files: Option<usize>,
+    bound: bool,
     failures: Vec<MemberFailure>,
     pending_conflicts: bool,
 }
@@ -83,6 +87,7 @@ impl Lane<'_, '_> {
     pub(super) async fn extract_members(
         &self,
         candidate: &ExtractionCandidate,
+        placement: Placement,
         archive_path: &Path,
         source_paths: &[PathBuf],
         listing: ArchiveListing,
@@ -118,9 +123,13 @@ impl Lane<'_, '_> {
             metadata,
             mut report,
             mut outputs,
+            content_files,
+            bound,
             mut failures,
             pending_conflicts,
-        } = self.plan_targets(candidate, &listing, source_paths).await?;
+        } = self
+            .plan_targets(candidate, placement, &listing, source_paths)
+            .await?;
         let storage = IoPlan::new(
             |path| self.storage(path),
             candidate_paths(context, source_paths),
@@ -396,15 +405,29 @@ impl Lane<'_, '_> {
                     let target = base.join(&member.target);
                     if recursive && (signature_hits.contains(index) || has_volume_ordinal(&target))
                     {
-                        if let Ok(snapshot) =
-                            crate::source_cleanup::SourceSnapshot::capture(&target)
-                        {
-                            self.batch
-                                .delivered
-                                .borrow_mut()
-                                .insert(target.clone(), snapshot);
+                        match SourceSnapshot::capture(&target) {
+                            Ok(snapshot) => {
+                                self.batch.children.borrow_mut().insert(
+                                    target.clone(),
+                                    ChildSource {
+                                        snapshot,
+                                        written: true,
+                                        content_files: content_files.filter(|_| {
+                                            !crate::planning::system(&member.entry.path)
+                                        }),
+                                        bound,
+                                    },
+                                );
+                                outputs.push(target.clone());
+                            }
+                            Err(error) => {
+                                failures.push(MemberFailure::from_error(
+                                    &member.entry,
+                                    &io_at(&target, error),
+                                ));
+                                continue;
+                            }
                         }
-                        outputs.push(target.clone());
                     }
                     record_member(&mut report, &member.entry, Some(&target), "written");
                     add_mapping(
@@ -468,6 +491,8 @@ impl Lane<'_, '_> {
         report.error = latest_error;
         if let Some(manifest) = &mut report.manifest {
             manifest.extend(failures.iter().map(|failure| MemberResult {
+                deliver: false,
+                present: false,
                 original: failure.path.clone(),
                 index: failure.index,
                 output: None,
@@ -512,6 +537,7 @@ impl Lane<'_, '_> {
     async fn plan_targets(
         &self,
         candidate: &ExtractionCandidate,
+        placement: Placement,
         listing: &ArchiveListing,
         source_paths: &[PathBuf],
     ) -> Result<Targets> {
@@ -531,7 +557,7 @@ impl Lane<'_, '_> {
             .into(),
         );
         let base = if candidate.depth == 0 {
-            self.batch.base.clone()
+            options.base_for(&candidate.path, &self.batch.base)?
         } else {
             candidate
                 .path
@@ -539,13 +565,15 @@ impl Lane<'_, '_> {
                 .unwrap_or(&self.batch.base)
                 .to_owned()
         };
-        let placement = self
+        let bound = options.name.is_some()
+            || options.destination == crate::planning::DestinationIntent::Exact
+            || options.independent
+            || matches!(placement, Placement::BoundChild | Placement::SeparateChild);
+        let recursive = self
             .batch
-            .placements
-            .borrow()
-            .get(&candidate.path)
-            .copied()
-            .unwrap_or_default();
+            .request
+            .recursion_limit
+            .is_none_or(|limit| candidate.depth < limit);
         let planner = Planner::new(
             listing,
             &candidate.path,
@@ -554,6 +582,7 @@ impl Lane<'_, '_> {
             options,
             placement,
         )?;
+        let content_files = planner.content_files();
         let turns = self.batch.turns.as_ref().filter(|_| candidate.depth == 0);
         if let Some(turns) = turns {
             turns.wait(self.order, &self.control).await?;
@@ -676,15 +705,46 @@ impl Lane<'_, '_> {
             let native = entry.native.as_ref().unwrap();
             let kind = native.kind;
             let index = row.index;
-            if row.action == PlanAction::Reuse {
+            if matches!(row.action, PlanAction::Reuse | PlanAction::SkipSize) {
+                let verified = row.action == PlanAction::Reuse;
+                let snapshot =
+                    SourceSnapshot::capture(&absolute).map_err(|e| io_at(&absolute, e))?;
+                if Version::read(&absolute).ok().as_ref() != plan.overwrite_versions.get(&index) {
+                    failures.push(MemberFailure::for_entry(
+                        entry,
+                        "output_conflict",
+                        "existing target changed during planning",
+                    ));
+                    continue;
+                }
                 report.incremental += 1;
-                record_member(&mut report, entry, Some(&absolute), "incremental");
+                record_member(
+                    &mut report,
+                    entry,
+                    Some(&absolute),
+                    if verified {
+                        "incremental"
+                    } else {
+                        "size_skipped"
+                    },
+                );
                 add_mapping(&mut report, &entry.path, &target, &output_prefix);
-                if has_links {
+                if verified && has_links {
                     metadata_targets.destination(path, &target, kind, None);
                 }
-
-                outputs.push(absolute);
+                if verified && recursive {
+                    self.batch.children.borrow_mut().insert(
+                        absolute.clone(),
+                        ChildSource {
+                            snapshot,
+                            written: false,
+                            content_files: content_files
+                                .filter(|_| !crate::planning::system(&entry.path)),
+                            bound,
+                        },
+                    );
+                    outputs.push(absolute);
+                }
                 continue;
             }
             if entry.is_dir {
@@ -753,6 +813,8 @@ impl Lane<'_, '_> {
             metadata: metadata_targets,
             report,
             outputs,
+            content_files,
+            bound,
             failures,
             pending_conflicts,
         })
@@ -1221,6 +1283,8 @@ fn record_member(
 ) {
     if let Some(manifest) = &mut report.manifest {
         manifest.push(MemberResult {
+            deliver: status == "written",
+            present: output.is_some(),
             index: entry.native.as_ref().map(|n| n.reference.index),
             original: entry.path.clone(),
             output: output.map(Path::to_path_buf),
