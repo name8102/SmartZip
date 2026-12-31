@@ -4,12 +4,12 @@ use super::*;
 use crate::archive_browser::ArchiveView;
 use serde::{Deserialize, Serialize};
 use smartzip_archive::session::{ArchiveSession, OpenOptions};
-use smartzip_engine::planning::{ExtractionPlan, PlanOptions};
+use smartzip_engine::planning::{ExtractionPlan, PlanOptions, SessionPlan};
 use smartzip_passwords::{PasswordCandidate, PasswordCandidateRequest, PasswordService};
 
 pub(crate) struct OpenSelection {
     pub session: Arc<ArchiveSession>,
-    pub plan: Option<Arc<ExtractionPlan>>,
+    plan: Option<SessionPlan>,
     // Keep a nested source alive even if its tab is closed.
     guard: Option<Arc<ArchiveView>>,
 }
@@ -56,7 +56,7 @@ impl Selection {
         }
     }
     pub fn attach(&mut self, preview: &Preview) {
-        if let (Some(session), [plan]) = (&preview.opened, preview.plans.as_slice()) {
+        if let Some((session, plan)) = &preview.opened {
             self.live = Some(Arc::new(OpenSelection {
                 session: session.clone(),
                 guard: self.live.as_ref().and_then(|s| s.guard.clone()),
@@ -183,7 +183,7 @@ pub(super) fn configured(
 pub(crate) struct Preview {
     pub exact: Option<smartzip_engine::planning::ExactPreview>,
     pub plans: Vec<Arc<ExtractionPlan>>,
-    pub opened: Option<Arc<ArchiveSession>>,
+    opened: Option<(Arc<ArchiveSession>, SessionPlan)>,
 }
 
 /// Preview only reads the provided files and the filesystem. In particular it
@@ -209,15 +209,15 @@ pub(crate) fn preview(request: &JobRequest, cancel: CancellationToken) -> Result
             let session = selection
                 .reopen(request, &candidates, cancel.clone())
                 .await?;
-            let plan = ExtractionPlan::for_session(
+            let plan = SessionPlan::for_session(
                 &session,
                 target,
                 request.settings.plan.clone().unwrap_or_default(),
             )?;
             return Ok(Preview {
                 exact: None,
-                plans: vec![Arc::new(plan)],
-                opened: Some(session),
+                plans: vec![plan.plan().clone()],
+                opened: Some((session, plan)),
             });
         }
         let policy = load_policy(request)?;
@@ -308,7 +308,7 @@ pub(super) async fn execute(
         if opts.conflict == Some(smartzip_config::Conflict::Overwrite) {
             opts.conflict = Some(smartzip_config::Conflict::Ask);
         }
-        Arc::new(ExtractionPlan::for_session(&session, output, opts)?)
+        SessionPlan::for_session(&session, output, opts)?
     };
     let report = plan
         .execute_with_passwords(

@@ -253,7 +253,6 @@ impl ExactPreview {
             options,
             base,
             catalog_id: None,
-            session_decisions: vec![],
             overwrite_versions: Default::default(),
         });
         let preview = Self {

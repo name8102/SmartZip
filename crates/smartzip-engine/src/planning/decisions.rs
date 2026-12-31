@@ -358,7 +358,6 @@ impl<'a> Planner<'a> {
             paths,
             options: options.clone(),
             catalog_id: None,
-            session_decisions: Vec::new(),
             overwrite_versions: versions,
         })
     }

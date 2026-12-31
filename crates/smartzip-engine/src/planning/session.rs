@@ -4,10 +4,27 @@ use smartzip_archive::{
     EntryKind,
 };
 use smartzip_passwords::PasswordCandidate;
-use std::fs;
+use std::{fs, sync::Arc};
 use tokio_util::sync::CancellationToken;
 
-impl ExtractionPlan {
+/// Only a sealed session preview can authorize execution. The UI may share
+/// the displayed plan, but edits to a detached copy cannot change approval.
+#[derive(Clone, Debug)]
+pub struct SessionPlan(Arc<ExtractionPlan>);
+
+impl std::ops::Deref for SessionPlan {
+    type Target = ExtractionPlan;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl SessionPlan {
+    pub fn plan(&self) -> &Arc<ExtractionPlan> {
+        &self.0
+    }
+
     pub fn for_session(
         session: &ArchiveSession,
         output: &Path,
@@ -66,13 +83,8 @@ impl ExtractionPlan {
                     row.conflicts.push(PathConflict::Unsafe);
                 }
             }
-            plan.session_decisions = plan
-                .paths
-                .iter()
-                .map(|row| (row.action, row.target.clone()))
-                .collect();
             reserved.record(&plan);
-            plans.push(plan);
+            plans.push(Self(Arc::new(plan)));
         }
         Ok(plans)
     }
@@ -110,25 +122,11 @@ impl ExtractionPlan {
         }
         let mut report = PlanReport::default();
         let mut indices = Vec::new();
-        if self.paths.len() != session.listing().entries.len()
-            || self.paths.len() != self.session_decisions.len()
-        {
+        if self.paths.len() != session.listing().entries.len() {
             return Err(invalid("catalog changed; preview again"));
         }
-        for ((row, entry), (action, path)) in self
-            .paths
-            .iter()
-            .zip(session.listing().entries.iter())
-            .zip(&self.session_decisions)
-        {
-            if row.action != *action
-                || row.target != *path
-                || row.source != entry.path
-                || entry
-                    .native
-                    .as_ref()
-                    .is_some_and(|n| n.reference.index != row.index)
-            {
+        for (row, entry) in self.paths.iter().zip(session.listing().entries.iter()) {
+            if row.source != entry.path {
                 return Err(invalid("plan or catalog changed; preview again"));
             }
             let Some(target) = &row.target else {

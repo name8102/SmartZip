@@ -54,5 +54,5 @@ smartzip x 记录.zip --flatten --clean-system --clean-pattern '**/*.tmp' -o 结
 
 ## Rust 集成
 
-- 已打开的 `ArchiveSession`：用 `smartzip_engine::planning::ExtractionPlan::for_session(&session, &output, options)`，或 `for_sessions(&[&a, &b], ...)` 统一分配批次名称。先对会话应用 [NameRules](name-encoding.md)，再用 `PlanOptions::from_config(&config)` 和本次选择规划。修改策略需重新规划，不直接改返回的行。拒绝未确认的 `Ask`；`plan.execute(&session, cancel).await` 校验目录版本和原始序号，按已定路径发布通过验证的普通文件，并返回写入、复用、跳过、失败及结构异常。调用方应检查 `failures` 和 `structural_error`，不能只看 `Result::Ok`。此入口只处理当前层，不回收原件，不恢复链接。
+- 已打开的 `ArchiveSession`：用 `smartzip_engine::planning::SessionPlan::for_session(&session, &output, options)`，或 `for_sessions(&[&a, &b], ...)` 统一分配批次名称。先对会话应用 [NameRules](name-encoding.md)，再用 `PlanOptions::from_config(&config)` 和本次选择规划。会话计划只读，显示副本没有执行权；修改策略需重新规划。拒绝未确认的 `Ask`；`plan.execute(&session, cancel).await` 校验目录版本和原始序号，按已定路径发布通过验证的普通文件，并返回写入、复用、跳过、失败及结构异常。调用方应检查 `failures` 和 `structural_error`，不能只看 `Result::Ok`。此入口只处理当前层，不回收原件，不恢复链接。
 - 完整提取：通过 `engine.with_plan_options(options)` 指定本次规则，`engine.plan_extraction(...)` 读取根归档给出预览，原有 `PreparedExtractTask::run` 和 `extract` 执行时使用同一规划器，并负责递归、元数据、资源限制与清理。预览不是可跨进程重放的写入授权。远端目标由宿主规划和发布，不应把本地绝对路径直接发给远端写入。

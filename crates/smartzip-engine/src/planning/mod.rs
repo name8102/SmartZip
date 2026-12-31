@@ -7,6 +7,7 @@ mod selection;
 mod session;
 use crate::layout::{OutputLayoutPolicy, SingleRootNamePolicy};
 use serde::{Deserialize, Serialize};
+pub use session::SessionPlan;
 use smartzip_config::{Conflict, Incremental};
 use smartzip_core::{Result, SmartZipError};
 use std::{
@@ -174,8 +175,6 @@ pub struct ExtractionPlan {
     #[serde(skip)]
     pub(crate) base: PathBuf,
     catalog_id: Option<String>,
-    #[serde(skip)]
-    session_decisions: Vec<(PlanAction, Option<PathBuf>)>,
     #[serde(skip)]
     pub(crate) overwrite_versions: BTreeMap<u32, smartzip_archive::write::Version>,
 }

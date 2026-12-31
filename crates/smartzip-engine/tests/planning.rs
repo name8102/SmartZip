@@ -3,7 +3,7 @@ use smartzip_archive::session::{ArchiveSession, OpenOptions};
 use smartzip_config::{Conflict, Incremental};
 use smartzip_engine::{
     layout::OutputLayoutPolicy,
-    planning::{ExtractionPlan, PathConflict, PlanAction, PlanOptions},
+    planning::{PathConflict, PlanAction, PlanOptions, SessionPlan},
 };
 use std::{fs, io::Write, path::Path};
 use tokio_util::sync::CancellationToken;
@@ -56,7 +56,7 @@ async fn smart_layout_collapses_wrappers_and_cleans_only_incoming_members() {
         clean_patterns: vec!["*.tmp".into()],
         ..Default::default()
     };
-    let plan = ExtractionPlan::for_session(&session, &out, options).unwrap();
+    let plan = SessionPlan::for_session(&session, &out, options).unwrap();
     assert!(!out.exists());
     assert_eq!(
         plan.paths
@@ -103,7 +103,7 @@ async fn selections_map_directories_and_rename_by_original_index() {
         ..Default::default()
     };
     let out = root.join("out");
-    let plan = ExtractionPlan::for_session(&session, &out, opts).unwrap();
+    let plan = SessionPlan::for_session(&session, &out, opts).unwrap();
     assert_eq!(plan.paths[1].target, Some(out.join("custom.txt")));
     let report = plan
         .execute(&session, CancellationToken::new())
@@ -115,7 +115,7 @@ async fn selections_map_directories_and_rename_by_original_index() {
         renames: [(1, "../escape".into())].into(),
         ..Default::default()
     };
-    assert!(ExtractionPlan::for_session(&session, &out, bad).is_err());
+    assert!(SessionPlan::for_session(&session, &out, bad).is_err());
 }
 
 #[tokio::test]
@@ -133,7 +133,7 @@ async fn flat_session_batch_shows_collisions_and_never_replaces_source() {
     )
     .await;
     let two = archive(&root.join("two.zip"), &[("other/test.txt", b"4")]).await;
-    let plans = ExtractionPlan::for_sessions(
+    let plans = SessionPlan::for_sessions(
         &[&one, &two],
         &root,
         PlanOptions {
@@ -192,7 +192,7 @@ async fn changing_an_existing_file_invalidates_overwrite_and_reuse() {
             fs::write(&file, b"old").unwrap();
             opts.incremental = Some(Incremental::Size);
         }
-        let plan = ExtractionPlan::for_session(&s, &root, opts.clone()).unwrap();
+        let plan = SessionPlan::for_session(&s, &root, opts.clone()).unwrap();
         assert_eq!(plan.paths[0].action, action);
         fs::write(&file, format!("external {action:?}")).unwrap();
         let report = plan.execute(&s, CancellationToken::new()).await.unwrap();
@@ -202,10 +202,6 @@ async fn changing_an_existing_file_invalidates_overwrite_and_reuse() {
             format!("external {action:?}")
         );
     }
-    let mut plan = ExtractionPlan::for_session(&s, &root, opts).unwrap();
-    plan.paths[0].target = Some(root.join("changed"));
-    assert!(plan.execute(&s, CancellationToken::new()).await.is_err());
-    assert!(!root.join("changed").exists());
 }
 
 #[cfg(unix)]
@@ -220,13 +216,13 @@ async fn newly_inserted_directory_link_is_not_followed() {
         destination: smartzip_engine::planning::DestinationIntent::Merge,
         ..Default::default()
     };
-    let plan = ExtractionPlan::for_session(&s, &out, opts.clone()).unwrap();
+    let plan = SessionPlan::for_session(&s, &out, opts.clone()).unwrap();
     fs::create_dir(&out).unwrap();
     std::os::unix::fs::symlink(&root, out.join("sub")).unwrap();
     let report = plan.execute(&s, CancellationToken::new()).await.unwrap();
     assert!(report.failures.contains_key(&0));
     assert!(!root.join("file").exists());
-    let after = ExtractionPlan::for_session(&s, &out, opts).unwrap();
+    let after = SessionPlan::for_session(&s, &out, opts).unwrap();
     assert!(after.paths[0].conflicts.contains(&PathConflict::Disk));
     assert_eq!(after.paths[0].target, Some(out.join("sub (2)/file")));
     assert!(after
@@ -251,7 +247,7 @@ async fn corrected_catalog_names_are_the_names_on_disk_and_old_plans_expire() {
         destination: smartzip_engine::planning::DestinationIntent::Merge,
         ..Default::default()
     };
-    let original = ExtractionPlan::for_session(&s, &out, opts.clone()).unwrap();
+    let original = SessionPlan::for_session(&s, &out, opts.clone()).unwrap();
     let fixed = s
         .with_name_rules(NameRules {
             catalog_id: None,
@@ -271,7 +267,7 @@ async fn corrected_catalog_names_are_the_names_on_disk_and_old_plans_expire() {
         .await
         .is_err());
     assert!(!out.exists());
-    let plan = ExtractionPlan::for_session(&fixed, &out, opts).unwrap();
+    let plan = SessionPlan::for_session(&fixed, &out, opts).unwrap();
     assert_eq!(plan.paths[0].target, Some(out.join("café.txt")));
     let report = plan
         .execute(&fixed, CancellationToken::new())
@@ -293,7 +289,7 @@ async fn nfc_and_nfd_collisions_are_visible_and_both_files_survive() {
     )
     .await;
     let out = root.join("out");
-    let plan = ExtractionPlan::for_session(
+    let plan = SessionPlan::for_session(
         &s,
         &out,
         PlanOptions {
@@ -331,7 +327,7 @@ async fn excluding_one_child_does_not_remove_its_selected_parent_or_restore_all_
         omit_indices: [1].into(),
         ..Default::default()
     };
-    let plan = ExtractionPlan::for_session(&session, &out, options.clone()).unwrap();
+    let plan = SessionPlan::for_session(&session, &out, options.clone()).unwrap();
     assert_eq!(plan.paths[1].reason.as_deref(), Some("omitted"));
     plan.execute(&session, CancellationToken::new())
         .await
@@ -340,8 +336,8 @@ async fn excluding_one_child_does_not_remove_its_selected_parent_or_restore_all_
     assert!(!out.join("wrap/first").exists());
     assert_eq!(fs::read(out.join("wrap/second")).unwrap(), b"2");
     options.indices = vec![1];
-    let plan = ExtractionPlan::for_session(&session, &out, options.clone()).unwrap();
+    let plan = SessionPlan::for_session(&session, &out, options.clone()).unwrap();
     assert!(plan.paths.iter().all(|row| row.target.is_none()));
     options.omit_indices.insert(100);
-    assert!(ExtractionPlan::for_session(&session, &out, options).is_err());
+    assert!(SessionPlan::for_session(&session, &out, options).is_err());
 }
