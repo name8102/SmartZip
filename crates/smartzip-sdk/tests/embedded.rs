@@ -49,6 +49,27 @@ fn deliver_every_payload_of_one_carrier() -> anyhow::Result<()> {
             let groups = client.groups(std::slice::from_ref(&carrier)).await?;
             let found = client.discover(&groups[0]).await?;
             assert_eq!(found.payloads.len(), 2);
+            for scope in [
+                smartzip_sdk::probe::Detection::Auto,
+                smartzip_sdk::probe::Detection::Deep,
+            ] {
+                let largest = client
+                    .clone()
+                    .with_detection(scope)
+                    .with_hit_actions(Some(smartzip_sdk::HitAction::Largest), None);
+                let one = largest
+                    .extract(&groups[0], &dir, None, Extraction::default())
+                    .await?;
+                assert_eq!(one.files.len(), 1);
+                let selected = found
+                    .payloads
+                    .iter()
+                    .enumerate()
+                    .max_by_key(|(i, p)| (p.size, std::cmp::Reverse(*i)))
+                    .unwrap()
+                    .0;
+                assert_eq!(fs::read(&one.files[0].0)?, inner[selected]);
+            }
             let mut chosen = found.payloads[1].clone();
             let one = client
                 .extract(

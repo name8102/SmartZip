@@ -4,11 +4,37 @@ use crate::{
     ExtractWorkflowRequest,
 };
 use smartzip_config as config;
+use smartzip_core::EmbeddedScanMode as Mode;
+use smartzip_sdk::{HitAction, ScanScope};
+
+/// Desktop configuration and command presets are shorthand. Never use
+/// an action to decide whether a direct open may bypass the scanner.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct EmbeddedPolicy {
+    pub scope: ScanScope,
+    pub action: Mode,
+}
+impl From<Mode> for EmbeddedPolicy {
+    fn from(mode: Mode) -> Self {
+        Self {
+            scope: match mode {
+                Mode::Ignore => ScanScope::Off,
+                Mode::Auto => ScanScope::Auto,
+                _ => ScanScope::Deep,
+            },
+            action: match mode {
+                Mode::Largest | Mode::Ask => mode,
+                _ => Mode::All,
+            },
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct CompiledRunPolicy {
     resolved: config::ResolvedConfig,
     explicit_roots: bool,
+    hit_actions: [Option<HitAction>; 2],
     pub(crate) charge_roots: bool,
     pub(crate) require_name_decision: bool,
 }
@@ -18,6 +44,7 @@ impl CompiledRunPolicy {
         Ok(Self {
             resolved,
             explicit_roots: false,
+            hit_actions: [None, None],
             charge_roots: false,
             require_name_decision: false,
         })
@@ -126,10 +153,13 @@ impl CompiledRunPolicy {
             .collect::<std::io::Result<Vec<_>>>()?;
         Ok(request)
     }
-    pub(crate) fn embedded_mode(&self, root: bool) -> smartzip_core::EmbeddedScanMode {
-        use smartzip_core::EmbeddedScanMode as Mode;
+    pub fn with_hit_actions(mut self, root: Option<HitAction>, nested: Option<HitAction>) -> Self {
+        self.hit_actions = [root, nested];
+        self
+    }
+    pub(crate) fn embedded(&self, root: bool) -> EmbeddedPolicy {
         let c = &self.values().extraction.embedded;
-        if root {
+        let mode = if root {
             match c.root {
                 config::RootScan::Largest => Mode::Largest,
                 config::RootScan::Off => Mode::Ignore,
@@ -146,7 +176,15 @@ impl CompiledRunPolicy {
                 config::NestedScan::Aggressive => Mode::Aggressive,
                 config::NestedScan::All => Mode::All,
             }
+        };
+        let mut policy = EmbeddedPolicy::from(mode);
+        if let Some(action) = self.hit_actions[usize::from(!root)] {
+            policy.action = match action {
+                HitAction::All => Mode::All,
+                HitAction::Largest => Mode::Largest,
+            };
         }
+        policy
     }
     pub fn stage_plan(&self) -> Vec<smartzip_core::TaskEventKind> {
         let mut plan = Vec::new();

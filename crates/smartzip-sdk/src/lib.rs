@@ -52,12 +52,34 @@ pub struct Request {
     pub events: bool,
 }
 
+/// Controls hidden-payload discovery, not ordinary archive decoding.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScanScope {
+    Off,
+    #[default]
+    Auto,
+    Deep,
+}
+
+/// Non-interactive extraction only. Detect reports choices; a bound
+/// payload/catalog already is a choice, and cannot specify another action.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HitAction {
+    #[default]
+    All,
+    Largest,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Rules {
     pub destination: Option<String>,
-    pub root_scan: Option<String>,
-    pub nested_scan: Option<String>,
+    pub root_scan: Option<ScanScope>,
+    pub nested_scan: Option<ScanScope>,
+    pub root_action: Option<HitAction>,
+    pub nested_action: Option<HitAction>,
     pub require_name_decision: bool,
     /// Return same-layer volume groups by written-member position.
     pub group_outputs: bool,
@@ -130,7 +152,7 @@ impl Request {
                 !matches!(self.op, List | Extract)
                     || self.inputs.len() != 1
                     || id.is_empty()
-                    || self.rules.root_scan.as_deref() == Some("off")
+                    || self.rules.root_scan == Some(ScanScope::Off)
             })
             || self.catalog_id.as_ref().is_some_and(|id| {
                 !extract
@@ -159,10 +181,16 @@ impl Request {
             return Err(invalid("invalid service credential"));
         }
         let r = &self.rules;
-        // A service has no interaction channel. Never downgrade an explicit
-        // choice to the engine's default of processing all independent roots.
-        if r.root_scan.as_deref() == Some("ask") || r.nested_scan.as_deref() == Some("ask") {
-            return Err(invalid("service cannot prompt for an embedded archive"));
+        if (r.root_action.is_some()
+            && (!extract
+                || r.root_scan == Some(ScanScope::Off)
+                || self.payload.is_some()
+                || self.catalog_id.is_some()))
+            || (r.nested_action.is_some() && r.nested_scan == Some(ScanScope::Off))
+            || (!r.recursive && (r.nested_scan.is_some() || r.nested_action.is_some()))
+            || (self.op == Groups && r.root_scan.is_some())
+        {
+            return Err(invalid("conflicting scan scope, selection or hit action"));
         }
         if r.nested_layer
             && (!extract

@@ -6,7 +6,7 @@ mod control;
 pub use catalog::{Catalog, Discovery, Target};
 mod traversal;
 use crate::probe::{self, Detection, Probe};
-use crate::{Archive, Group, Operation, Report, Request, Rules, Usage};
+use crate::{Archive, Group, HitAction, Operation, Report, Request, Rules, ScanScope, Usage};
 use anyhow::{ensure, Context, Result};
 pub use control::{Control, State};
 use std::{
@@ -244,6 +244,8 @@ pub struct Client {
     min_free_bytes: u64,
     detection: Detection,
     nested_detection: Detection,
+    root_action: Option<HitAction>,
+    nested_action: Option<HitAction>,
     limits: Limits,
     stage_remaining: Option<u64>,
     temporary_password: bool,
@@ -251,10 +253,10 @@ pub struct Client {
     encoding: Option<String>,
 }
 
-fn scan(policy: Detection) -> Option<String> {
+fn scan(policy: Detection) -> Option<ScanScope> {
     match policy {
-        Detection::Skip => Some("off".to_owned()),
-        Detection::Deep => Some("all".to_owned()),
+        Detection::Skip => Some(ScanScope::Off),
+        Detection::Deep => Some(ScanScope::Deep),
         Detection::Auto => None,
     }
 }
@@ -271,6 +273,8 @@ impl Client {
             min_free_bytes: 1 << 30,
             detection: Detection::Auto,
             nested_detection: Detection::Auto,
+            root_action: None,
+            nested_action: None,
             limits: Limits::default(),
             stage_remaining: None,
             temporary_password: false,
@@ -314,6 +318,12 @@ impl Client {
 
     pub fn with_nested_detection(mut self, detection: Detection) -> Self {
         self.nested_detection = detection;
+        self
+    }
+
+    pub fn with_hit_actions(mut self, root: Option<HitAction>, nested: Option<HitAction>) -> Self {
+        self.root_action = root;
+        self.nested_action = nested;
         self
     }
 
@@ -589,7 +599,7 @@ impl Client {
     pub async fn discover(&self, group: &Group) -> Result<Discovery> {
         self.phase(Phase::Detecting);
         let mut request = group.request(Operation::Detect)?;
-        request.rules.root_scan = Some("all".into());
+        request.rules.root_scan = Some(ScanScope::Deep);
         let (success, report) = self.call(request).await?;
         if success && report.status == "not_found" {
             return Ok(Discovery {
@@ -662,6 +672,12 @@ impl Client {
             min_free_bytes: Some(self.min_free_bytes),
             reject_links: Some(true),
             root_scan: scan(self.detection),
+            root_action: if nested_layer {
+                self.nested_action
+            } else {
+                self.root_action
+            },
+            nested_action: if recursive { self.nested_action } else { None },
             nested_scan: recursive.then(|| scan(self.nested_detection)).flatten(),
             group_outputs,
             require_name_decision: self.require_name_decision,

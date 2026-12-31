@@ -841,15 +841,12 @@ impl Lane<'_, '_> {
                 VolumePreparation::Single(_) => {}
             }
         }
-        let scan_mode = self
-            .batch
-            .engine
-            .run_policy
-            .as_deref()
-            .map_or(self.batch.request.embedded_scan_mode, |p| {
-                p.embedded_mode(root)
-            });
-        if requested.is_some() && (!variants.is_empty() || scan_mode == EmbeddedScanMode::Ignore) {
+        use smartzip_sdk::ScanScope;
+        let policy = self.batch.engine.run_policy.as_deref().map_or_else(
+            || self.batch.request.embedded_scan_mode.into(),
+            |p| p.embedded(root),
+        );
+        if requested.is_some() && (!variants.is_empty() || policy.scope == ScanScope::Off) {
             return Err(SmartZipError::StaleCatalog);
         }
         if !variants.is_empty() {
@@ -917,14 +914,14 @@ impl Lane<'_, '_> {
                     smartzip_core::EncodingMode::PerMember(_)
                 ));
         let direct_first = candidate.detected_format.is_some()
-            && (scan_mode == EmbeddedScanMode::Ignore
-                || (scan_mode == EmbeddedScanMode::Auto
+            && (policy.scope == ScanScope::Off
+                || (policy.scope == ScanScope::Auto
                     && !scoped
                     && candidate.detected_format != Some(ArchiveFormat::Tar)));
         let mut direct_attempted = false;
         if direct_first {
             direct_attempted = true;
-            let extent = if scan_mode == EmbeddedScanMode::Ignore {
+            let extent = if policy.scope == ScanScope::Off {
                 OpenRoot::Direct
             } else {
                 OpenRoot::CheckExtent(metadata.len())
@@ -942,7 +939,7 @@ impl Lane<'_, '_> {
                 Ok(result) => return Ok(vec![result]),
                 Err(SmartZipError::EmbeddedArchiveAmbiguous { .. }) => direct_attempted = false,
                 Err(SmartZipError::BackendProtocolError { backend, .. })
-                    if backend == "native-name-view" && scan_mode != EmbeddedScanMode::Ignore =>
+                    if backend == "native-name-view" && policy.scope != ScanScope::Off =>
                 {
                     direct_attempted = false
                 }
@@ -950,7 +947,7 @@ impl Lane<'_, '_> {
                 Err(error) => return Err(error),
             }
         }
-        if scan_mode != EmbeddedScanMode::Ignore {
+        if policy.scope != ScanScope::Off {
             let discovery = self
                 .read_plan(&candidate.path, [candidate.path.as_path()], "scan")
                 .run(
@@ -983,7 +980,9 @@ impl Lane<'_, '_> {
                 && matches!(discovery.payloads.as_slice(),
                 [one] if one.offset == 0 && one.size.unwrap_or(discovery.length) == discovery.length);
             if !already_tried && !discovery.findings.is_empty() {
-                return self.extract_payloads(candidate, discovery, scan_mode).await;
+                return self
+                    .extract_payloads(candidate, discovery, policy.action)
+                    .await;
             }
         }
         if unresolved_group {

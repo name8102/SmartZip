@@ -117,13 +117,20 @@ pub(super) fn prepare(
     if let Some(value) = rules.encoding {
         x.encoding.mode = value;
     }
+    use smartzip_sdk::ScanScope;
     if let Some(mode) = rules.root_scan {
-        x.embedded.root =
-            serde_json::from_value(mode.into()).map_err(|_| "invalid root scan mode")?;
+        x.embedded.root = match mode {
+            ScanScope::Auto => config::RootScan::Auto,
+            ScanScope::Deep => config::RootScan::All,
+            ScanScope::Off => config::RootScan::Off,
+        };
     }
     if let Some(mode) = rules.nested_scan {
-        x.embedded.nested =
-            serde_json::from_value(mode.into()).map_err(|_| "invalid nested scan mode")?;
+        x.embedded.nested = match mode {
+            ScanScope::Auto => config::NestedScan::Auto,
+            ScanScope::Deep => config::NestedScan::All,
+            ScanScope::Off => config::NestedScan::Off,
+        };
     }
     if let Some(n) = rules.max_files {
         c.limits.max_files = n;
@@ -311,10 +318,19 @@ mod tests {
         req["temporary"] = json!(true);
         req["rules"] =
             json!({"recursive":true, "keep_extensions":["cbz"],"max_files":123, "layout":"raw"});
-        for key in ["root_scan", "nested_scan"] {
+        for key in ["root_scan", "nested_scan", "root_action", "nested_action"] {
             let mut ask = req.clone();
             ask["rules"][key] = json!("ask");
-            assert!(resolve(ask).is_err());
+            assert!(serde_json::from_value::<Request>(ask).is_err());
+        }
+        for rules in [
+            json!({"root_action":"largest"}),
+            json!({"nested_action":"all"}),
+            json!({"recursive":true,"nested_scan":"off","nested_action":"all"}),
+        ] {
+            let mut invalid = req.clone();
+            invalid["rules"] = rules;
+            assert!(resolve(invalid).is_err());
         }
         let (cli, cfg) = resolve(req).unwrap();
         assert!(cfg.values.extraction.recursion.enabled);
