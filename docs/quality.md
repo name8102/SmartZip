@@ -4,6 +4,8 @@
 
 ## 发布必须满足的契约
 
+对已准备的 Linux 发布包运行 `direnv exec . just verify-sdk <包目录>/bin`，例如 `direnv exec . just verify-sdk "$(nix build --no-link --print-out-paths .#smartzip-cli)/bin"`。这只编译 SDK 测试；CLI 必须自行找到库和 worker。仅改 SDK 受管客户端时可复用原包，不能用旧 CLI 验证新的服务端实现。
+
 `direnv exec . just verify-native` 与 Linux、macOS 的 Beta 作业共用脚本。先构建同一份源码的 CLI、worker 和成员流，再显式设置绝对路径；缺少原生库直接失败。该命令运行原生读取和名称视图、规划、CLI 的 ignored 集成测试（含多根目录身份），以及 SDK 全特性测试（含真实暂停、取消与凭据）。它补充而不替代 `cargo test --workspace --locked`。打包后应清除开发壳的 worker 与动态库覆盖，验证的是解包产物。
 
 [契约工作流](../.github/workflows/contracts.yml)独立于 Beta 安装包，在 SDK 和证明内核等代码变化时检查固定版本的 Verus 与定向 SDK 变异。切换验证器时同时核对其 rustc 版本与发布包哈希。真实进程、文件系统和业务交付不在证明范围内。

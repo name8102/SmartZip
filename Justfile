@@ -46,6 +46,11 @@ verify-ranges:
 verify-native:
     scripts/verify-native.sh
 
+# Run SDK contracts against an already packaged CLI and its own worker.
+[positional-arguments]
+verify-sdk binaries:
+    scripts/verify-native.sh "$1"
+
 # Require both deliberate SDK contract violations to fail their tests.
 verify-sdk-mutants:
     scripts/verify-sdk-mutants.sh

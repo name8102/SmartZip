@@ -1,6 +1,8 @@
 {
   lib,
   rustPlatform,
+  callPackage,
+  symlinkJoin,
   dependencies,
   makeWrapper,
   makeDesktopItem,
@@ -11,7 +13,16 @@
   withGui ? true,
 }:
 let
-  root = ../.;
+  version = (builtins.fromTOML (builtins.readFile ../crates/smartzip-cli/Cargo.toml)).package.version;
+  native = callPackage ./native.nix { inherit rustPlatform dependencies; };
+  cli = native {
+    inherit version;
+    gui = false;
+  };
+  gui = native {
+    inherit version;
+    gui = true;
+  };
   archiveTypes = builtins.fromJSON (builtins.readFile ../resources/file-types.json);
   desktop = makeDesktopItem {
     name = "org.smartzip.SmartZip";
@@ -31,39 +42,11 @@ let
     };
   };
 in
-rustPlatform.buildRustPackage {
-  pname = if withGui then "smartzip" else "smartzip-cli";
-  version = (builtins.fromTOML (builtins.readFile ../crates/smartzip-cli/Cargo.toml)).package.version;
-  src = lib.fileset.toSource {
-    inherit root;
-    fileset = lib.fileset.unions [
-      ../Cargo.toml
-      ../Cargo.lock
-      ../rust-toolchain.toml
-      ../crates
-      ../resources
-      ../LICENSE
-    ];
-  };
-  cargoLock.lockFile = ../Cargo.lock;
-  cargoBuildFlags = [
-    "-p"
-    "smartzip-cli"
-    "-p"
-    "smartzip-archive"
-  ]
-  ++ lib.optionals withGui [
-    "-p"
-    "smartzip-gui"
-  ];
-  strictDeps = true;
-  nativeBuildInputs =
-    dependencies.nativeBuildInputs ++ [ makeWrapper ] ++ lib.optional withGui desktop-file-utils;
-  buildInputs = dependencies.buildInputs;
-  # The package smoke check exercises the installed wrappers and real backend.
-  # Workspace tests remain available through `nix develop -c cargo test --workspace --locked`.
-  doCheck = false;
-  postInstall = ''
+symlinkJoin {
+  name = (if withGui then "smartzip" else "smartzip-cli") + "-${version}";
+  paths = [ cli ] ++ lib.optional withGui gui;
+  nativeBuildInputs = [ makeWrapper ] ++ lib.optional withGui desktop-file-utils;
+  postBuild = ''
     for program in smartzip smartzip-archive-worker smartzip-stream; do
       test -x "$out/bin/$program"
     done
@@ -85,8 +68,8 @@ rustPlatform.buildRustPackage {
     install -Dm644 ${desktop}/share/applications/*.desktop \
       "$out/share/applications/org.smartzip.SmartZip.desktop"
     desktop-file-validate "$out/share/applications/org.smartzip.SmartZip.desktop"
-  '';
-  postFixup = ''
+  ''
+  + ''
     wrapProgram "$out/bin/smartzip-stream" --set SMARTZIP_7Z_LIBRARY "${sevenzip}/lib/smartzip/7z.so"
     wrapProgram "$out/bin/smartzip" \
       --set SMARTZIP_7Z_LIBRARY "$out/lib/smartzip/7z.so" \

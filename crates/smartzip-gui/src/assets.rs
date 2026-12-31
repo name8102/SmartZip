@@ -28,8 +28,6 @@ impl AssetSource for Assets {
         );
         paths.sort();
         paths.dedup();
-        paths.sort();
-        paths.dedup();
         Ok(paths)
     }
 }

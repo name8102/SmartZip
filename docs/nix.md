@@ -84,4 +84,4 @@ nix flake check
 
 打包方法采用 [Nixpkgs 的 Rust 构建支持](https://nixos.org/manual/nixpkgs/stable/#rust)；旧二进制的加载路径问题见 [NixOS 二进制打包说明](https://wiki.nixos.org/wiki/Packaging/Binaries)。
 
-服务器可用 `nix build .#smartzip-cli` 单独构建命令行、归档 worker 和原生 7-Zip 库，不引入桌面启动器。两种包使用同一引擎；服务应显式隔离配置、数据库与密码。
+服务器可用 `nix build .#smartzip-cli` 单独构建命令行、归档 worker 和原生 7-Zip 库，不引入桌面启动器。桌面包直接复用这三个程序，另编译 GUI。两组 Cargo 特性不同，各自按工作区清单、锁文件与工具链缓存第三方编译产物。只改 GUI、独立测试或 SDK 受管客户端不重编 CLI。添加构建脚本、修改目标布局或升级 Cargo 时，检查 [依赖层](../nix/native.nix) 的占位目标和 build 目录，并验证真实包装器。
