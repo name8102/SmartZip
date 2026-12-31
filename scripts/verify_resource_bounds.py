@@ -27,7 +27,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix='smartzip-resource-') as tmp:
         root = Path(tmp)
         config = root/'config.toml'
-        config.write_text('schema_version = 1\ndefaults_version = 1\n[backends]\nauto_discover = false\n[[backends.installations]]\nid = "seven"\nfamily = "seven-zip-library"\npath = ' + json.dumps(str(library)) + '\n')
+        config.write_text('schema_version = 1\ndefaults_version = 2\n[backends]\nauto_discover = false\n[[backends.installations]]\nid = "seven"\nfamily = "seven-zip-library"\npath = ' + json.dumps(str(library)) + '\n')
         base = [str(binary), '--config', str(config), '--db', str(root/'state.db')]
         env = dict(os.environ, XDG_CONFIG_HOME=str(root/'config'), XDG_DATA_HOME=str(root/'data'))
 

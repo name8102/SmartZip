@@ -23,22 +23,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Linux dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y 7zip zip ripgrep pkg-config liblzma-dev libbz2-dev libfontconfig1-dev libfreetype6-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev clang
+        run: sudo apt-get update && sudo apt-get install -y 7zip zip pkg-config liblzma-dev libbz2-dev libfontconfig1-dev libfreetype6-dev libxcb1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libvulkan-dev clang
       - name: macOS dependencies
         if: runner.os == 'macOS'
-        run: brew install sevenzip xz pkg-config ripgrep
+        run: brew install sevenzip xz pkg-config
       - name: Toolchain
         run: |
           rustup show active-toolchain
           rustc --version --verbose
           command -v 7z || command -v 7zz
-      - name: Format and routing contracts
-        run: |
-          cargo fmt --all --check
-          bash scripts/check_routing_guards.sh
+      - name: Format
+        run: cargo fmt --all --check
       - name: Build native archive runtime
         run: |
-          cargo build --locked -p smartzip-archive
           python3 scripts/package_sevenzip.py --output target/debug/lib
           library=7z.so
           if [ "$(uname)" = Darwin ]; then library=7z.dylib; fi
@@ -46,9 +43,9 @@ jobs:
           echo "SMARTZIP_SEVENZIP_LIBRARY=$PWD/target/debug/lib/$library" >> "$GITHUB_ENV"
       - name: Workspace and GUI worker tests (no native windows)
         run: |
+          scripts/verify-native.sh
+          export SMARTZIP_ARCHIVE_WORKER="$PWD/target/debug/smartzip-archive-worker"
           cargo test --workspace --locked
-          cargo test --locked -p smartzip-sevenzip --test native official_library_contract -- --ignored
-          cargo test --locked -p smartzip-archive --test member_read --test legacy_names -- --include-ignored
           cargo test --locked -p smartzip-gui runtime::worker_tests -- --ignored
           python3 -m unittest discover -s scripts -p 'test_*.py'
       - name: Build CLI and GUI
@@ -60,6 +57,8 @@ jobs:
           export SMARTZIP_ARCHIVE_WORKER="$PWD/target/$TARGET/release/smartzip-archive-worker"
           python3 scripts/package_cli_beta.py "target/$TARGET/release/smartzip" "$TARGET" dist
           python3 scripts/package_desktop_beta.py "target/$TARGET/release/smartzip" "target/$TARGET/release/smartzip-gui" "$TARGET" dist
+          # Exercise the shipped runtime, not the build tree.
+          unset SMARTZIP_ARCHIVE_WORKER SMARTZIP_7Z_LIBRARY SMARTZIP_SEVENZIP_LIBRARY
           scratch=$(mktemp -d)
           tar -xzf dist/smartzip-desktop-*.tar.gz -C "$scratch"
           binary=$(find "$scratch" -path '*/bin/smartzip' -type f)

@@ -1,0 +1,34 @@
+name: Archive contracts
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: &contracts
+      - '.github/workflows/contracts.yml'
+      - 'rust-toolchain.toml'
+      - 'Cargo.lock'
+      - 'crates/smartzip-engine/src/payload/**'
+      - 'crates/smartzip-sdk/**'
+      - 'scripts/verify-sdk-mutants.sh'
+  pull_request:
+    paths: *contracts
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Verify production range kernel
+        run: |
+          version=0.2026.12.27.fb52791
+          curl --fail --location --retry 3 "https://github.com/verus-lang/verus/releases/download/release/$version/verus-$version-x86-linux.zip" -o "$RUNNER_TEMP/verus.zip"
+          echo "5ba9497f2f90cf652b3aced4b5cb259cac6345b69f47c4c704c6a8702e78ac75  $RUNNER_TEMP/verus.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/verus.zip" -d "$RUNNER_TEMP"
+          rustup show active-toolchain
+          "$RUNNER_TEMP/verus-x86-linux/verus" --edition=2024 --crate-type=lib --no-cheating crates/smartzip-engine/src/payload/ranges.rs
+      - name: Check selection and pause receipt oracles
+        run: |
+          cargo install --locked --debug cargo-mutants --version 27.1.0
+          scripts/verify-sdk-mutants.sh

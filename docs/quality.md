@@ -2,6 +2,12 @@
 
 在仓库根目录执行。常规命令用 direnv 开发壳；Cargo 子命令、Verus 和 rustup 来自宿主。只有覆盖率壳额外启用生产 Rust 同版本的 LLVM 工具，不改安装包和默认工具链。
 
+## 发布必须满足的契约
+
+`direnv exec . just verify-native` 与 Linux、macOS 的 Beta 作业共用脚本。先构建同一份源码的 CLI、worker 和成员流，再显式设置绝对路径；缺少原生库直接失败。该命令运行原生读取和名称视图、规划、CLI 的 ignored 集成测试（含多根目录身份），以及 SDK 全特性测试（含真实暂停、取消与凭据）。它补充而不替代 `cargo test --workspace --locked`。打包后应清除开发壳的 worker 与动态库覆盖，验证的是解包产物。
+
+[契约工作流](../.github/workflows/contracts.yml)独立于 Beta 安装包，在 SDK 和证明内核等代码变化时检查固定版本的 Verus 与定向 SDK 变异。切换验证器时同时核对其 rustc 版本与发布包哈希。真实进程、文件系统和业务交付不在证明范围内。
+
 ## 找到值得改的判断
 
 ```sh
@@ -18,11 +24,14 @@ nix develop .#coverage -c just coverage smartzip-archive native:member_read
 
 ```sh
 direnv exec . just verify-ranges
-direnv exec . just mutants
-direnv exec . just mutants crates/smartzip-engine/src/payload/ranges.rs --re '30:18: replace < with <= in ordered'
+direnv exec . just verify-sdk-mutants
+direnv exec . just mutants crates/smartzip-engine/src/container.rs
+direnv exec . bash -c 'export SMARTZIP_ARCHIVE_WORKER="$CARGO_TARGET_DIR/debug/smartzip-archive-worker"; just mutants crates/smartzip-engine/src/container.rs --re "replace classify_zip_listing .* with None" --cargo-test-arg=--test --cargo-test-arg=embedded_integration'
 ```
 
-第二条只列候选；第三条实际运行，先按列表更新行列号。把相邻误判为重叠属于可观察变化。cargo-mutants 跑 Rust 测试，不会运行 Verus。区间证明约束生产函数的非空、有界、全体有序不重叠和端点溢出；无需再为同一不等式逐个添加整数样例。仍要验证调用方如何排序、映射来源，及使用前如何核对实际文件。
+`verify-sdk-mutants` 要求“跳过选区核对”和“把迟到的暂停确认当作当前确认”两种改动都被测试发现；空匹配不算成功。`just mutants` 默认只列候选；最后一条在 `verify-native` 后运行，检查错误展开文档容器是否会被实际落盘测试发现。使用独立构建目录，避免污染正常测试产物。
+
+Verus 直接验证生产区间函数的非空、有界、全体有序不重叠和端点溢出；无需再为同一不等式逐个添加整数样例。仍要验证调用方如何排序、映射来源，及使用前如何核对实际文件。
 
 ## 模糊测试
 

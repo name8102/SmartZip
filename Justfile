@@ -31,7 +31,7 @@ coverage package="smartzip-engine" suite="lib":
 # Preview mutations, or run a focused campaign with --re REGEX.
 [positional-arguments]
 mutants file="crates/smartzip-engine/src/payload/ranges.rs" *args="--list":
-    file="$1"; shift; cargo mutants --file "$file" --output target/quality "$@"
+    file="$1"; shift; unset CARGO_TARGET_DIR CARGO_BUILD_BUILD_DIR; cargo mutants --file "$file" --output target/quality "$@"
 
 # Run a bounded nightly fuzz session. Arguments after the target go to libFuzzer.
 [positional-arguments]
@@ -41,3 +41,11 @@ fuzz target="zip" *args="-runs=1000":
 # Verify the same interval kernel used in production.
 verify-ranges:
     verus --edition=2024 --crate-type=lib --no-cheating crates/smartzip-engine/src/payload/ranges.rs
+
+# Build matching CLI/worker binaries and run native and SDK client contracts.
+verify-native:
+    scripts/verify-native.sh
+
+# Require both deliberate SDK contract violations to fail their tests.
+verify-sdk-mutants:
+    scripts/verify-sdk-mutants.sh

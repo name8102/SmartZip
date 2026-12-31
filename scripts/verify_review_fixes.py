@@ -37,14 +37,18 @@ def main():
     with tempfile.TemporaryDirectory(prefix='smartzip-review-fixes-') as tmp:
         root = Path(tmp)
         config = root / 'config.toml'
-        config.write_text('schema_version = 1\ndefaults_version = 1\n[backends]\nauto_discover = false\n[[backends.installations]]\nid = "seven"\nfamily = "seven-zip-library"\npath = ' + json.dumps(str(library)) + '\n')
+        config.write_text('schema_version = 1\ndefaults_version = 2\n[backends]\nauto_discover = false\n[[backends.installations]]\nid = "seven"\nfamily = "seven-zip-library"\npath = ' + json.dumps(str(library)) + '\n')
         db = root / 'state.db'
         env = dict(os.environ, XDG_DATA_HOME=str(root/'data'), XDG_CONFIG_HOME=str(root/'config'))
         base = [str(binary), '--config', str(config), '--db', str(db)]
 
-        def run(arguments, settings=(), expected=0):
+        def run(arguments, settings=(), expected=0, *, password=None):
             command = base + [x for setting in settings for x in ['--set', setting]] + list(map(str, arguments))
-            result = subprocess.run(command, input='', capture_output=True, text=True, env=env, timeout=30)
+            if password is not None:
+                command.append('--password-stdin')
+            result = subprocess.run(command, input='' if password is None else password + '\n', capture_output=True, text=True, env=env, timeout=30)
+            if password is not None:
+                assert password not in result.stdout and password not in result.stderr
             assert result.returncode == expected, (command, result.returncode, result.stderr, result.stdout[:1000])
             return json.loads(result.stdout) if '--json' in arguments else result
 
@@ -52,7 +56,7 @@ def main():
         with zipfile.ZipFile(archive, 'w') as z:
             z.writestr('file.txt', 'history regression')
         on = ['extraction.reuse.history="skip"']
-        run(['list', archive, '--password', 'not-a-password', '--json'])
+        run(['list', archive, '--json'], password='not-a-password')
         with sqlite3.connect(db) as connection:
             assert connection.execute('SELECT COUNT(*) FROM archive_passwords').fetchone()[0] == 0
         first = root/'first'
@@ -147,9 +151,14 @@ def main():
         report = run(['extract', solid, '--output', selected, '--layout', 'raw',
                       '--member', '2', '--manifest', '--json'])
         manifest = report['archive_results'][0]['manifest']
-        assert [(m['index'], m['original']) for m in manifest] == [(2, 'c.txt')], manifest
+        assert sorted((m['index'], m['original'], m['status'], m['present'], m['deliver'])
+                      for m in manifest) == [
+            (0, 'a.txt', 'filtered', False, False),
+            (1, 'b.txt', 'filtered', False, False),
+            (2, 'c.txt', 'written', True, True),
+        ], manifest
         assert (selected/'selected/c.txt').read_bytes() == (solid_inputs/'c.txt').read_bytes()
-        assert not (selected/'selected/a.txt').exists()
+        assert [p.relative_to(selected).as_posix() for p in selected.rglob('*') if p.is_file()] == ['selected/c.txt']
         checks.append('selective solid decoding does not publish preceding members')
 
         legacy = root/'legacy.zip'
@@ -159,9 +168,13 @@ def main():
             z.writestr(placeholder, 'legacy contents')
         legacy.write_bytes(legacy.read_bytes().replace(placeholder.encode(), raw_name))
         previews = run(['enc', legacy, '--json'])
-        gbk = next(row for row in previews if row['encoding'].lower() == 'gbk')
-        assert gbk['names'] == ['测试文件.txt'], gbk
-        assert len({tuple(row['names']) for row in previews if row['ok']}) > 1, previews
+        sample, = previews['samples']
+        assert sample['raw_hex'] == raw_name.hex() and sample['selected'] == '测试文件.txt', sample
+        candidates = sample['candidates']
+        assert len({row['name'] for row in candidates}) == len(candidates) > 1, candidates
+        gbk = next(row for row in candidates if row['name'] == '测试文件.txt')
+        assert any(t == {'op': 'decode', 'encoding': 'GBK'}
+                   for t in [gbk['transform'], *gbk.get('aliases', [])]), gbk
         run(['list', legacy, '--pick-encoding', '--non-interactive'], expected=1)
         checks.append('encoding candidates produce distinct decoded names; noninteractive picker fails explicitly')
 
@@ -175,8 +188,8 @@ def main():
         header_only = root/'headers'
         (header_only/'secret').mkdir(parents=True)
         shutil.copyfile(data, header_only/'secret'/data.name)
-        report = run(['extract', protected, '--password', 'fixture-secret',
-                      '--layout', 'raw', '--output', header_only, '--manifest', '--json'])
+        report = run(['extract', protected,
+                      '--layout', 'raw', '--output', header_only, '--manifest', '--json'], password='fixture-secret')
         assert report['archive_results'][0]['incremental'] == 1, report
         # A different, valid header is learned even when root output conflicts
         # prevent any member from being extracted.
@@ -185,8 +198,8 @@ def main():
                        check=True, stdout=subprocess.DEVNULL)
         (header_only/'blocked').mkdir()
         (header_only/'blocked'/data.name).write_text('conflict')
-        report = run(['extract', blocked, '--password', 'blocked-secret', '--layout', 'raw',
-                      '--output', header_only, '--on-conflict', 'skip', '--json'], expected=1)
+        report = run(['extract', blocked, '--layout', 'raw',
+                      '--output', header_only, '--on-conflict', 'skip', '--json'], expected=1, password='blocked-secret')
         assert report['archive_results'][0]['written'] == 0, report
         with sqlite3.connect(db) as connection:
             row = connection.execute("SELECT k.last_success_at FROM archive_passwords a "

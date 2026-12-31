@@ -13,7 +13,7 @@ smartzip extract archive.zip --output ./result --member 0 --manifest --json
 smartzip test archive.7z.001 --json
 ```
 
-`list --json` 给出当前归档的成员索引和物理卷信息。`--member INDEX` 可重复；用于单个逻辑归档，索引精确选择成员，不自动展开目录、递归或回收源文件。它不把选取部分成员写为完整成功。`--manifest` 与 `--json` 或 `--events` 一起使用，返回成员结果；普通任务历史不保存全量 manifest。
+`list --json` 给出当前归档的成员索引和物理卷信息。`--member INDEX` 可重复；用于单个逻辑归档，选择目录会包括严格后代，不包括同名普通文件。默认继续展开选中的子包，限于本层时用 `--no-recursive`。选区提取不回收外部原件。跨命令选取时传入 `--catalog-id` 绑定目录版本，多个载荷时还应传入同一 `--payload`。`--manifest` 与 `--json` 或 `--events` 一起使用，返回成员结果（含被过滤项，按 `present` 核对在盘状态、按 `deliver` 识别成品）；普通任务历史不保存全量 manifest。
 
 `--db PATH`、`--config PATH`、`--backend ID` 可以指定运行环境。`--stateless` 不打开数据库。`--explain` 解释配置；`x --dry-run` [预览实际成员路径和冲突](extraction-planning.md)，不创建输出。旧版 v9 库首次可写打开时升级；可用 `history clear` 删除已完成任务记录，或用 `history clear --archives` 单独删除长期归档记忆，二者都不清空密码库。
 
@@ -36,11 +36,11 @@ smartzip --db ./state.sqlite migrate ./new-state.sqlite --same-device --json
 
 历史重复默认询问，旧输出不存在仍算命中。`--force` 只跳过历史确认；也可用 `--set 'extraction.reuse.history="extract"'` 或 `"skip"`。JSON、无终端 stdin 或 `--non-interactive` 不询问；默认 `ask` 在这些情况下返回待决策项，其他归档仍运行。可疑编码默认采用最佳检测结果并提示；`--suspicious-encoding ask|skip|accept` 可覆盖。
 
-密码默认按配置尝试全部启用的候选，不先逐密码完整测试。终端输入不回显，保留首尾空白；`-p` 可能进入调用进程参数和 shell 历史。worker 密码只经私有 stdin 协议传入。密码库为明文，Unix 文件权限为 0600；用仅自己可访问的目录保存。
+密码默认按配置尝试全部启用的候选，不先逐密码完整测试。终端输入不回显，保留首尾空白；脚本通过 `--password-stdin` 或 `-p -` 提供一行密码，不接受命令行明文。worker 密码只经私有 stdin 协议传入。密码库为明文，Unix 文件权限为 0600；用仅自己可访问的目录保存。
 
 ## 扫描与预算
 
-默认递归识别新产物及CRC 复用的归档，不按后缀或载荷占比排除伪装文件。真实业务容器默认保留。`--no-recursive` 关闭递归，`--embedded ignore` 关闭根深度搜索。显式 `--max-scan-bytes` 限制签名搜索范围，不是可解压归档的大小上限。切片与分卷使用原生范围流，不复制源数据。
+默认递归识别新产物及 CRC 复用的归档，不按后缀或载荷占比排除伪装文件。真实业务容器默认保留。`--no-recursive` 关闭递归，`--embedded ignore` 关闭根深度搜索。显式 `--max-scan-bytes` 限制签名搜索范围，不是可解压归档的大小上限。切片与分卷使用原生范围流，不复制源数据。
 
 `--recursion-limit`、`--max-files`、`--max-output-bytes`、`--min-free-bytes`、`--max-nested-candidates` 和 `--password-limit` 可显式限制工作。默认不限（空闲空间检查关闭）。资源拒绝保留已经发布的成员，不写不完整文件到最终路径。
 
