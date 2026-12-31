@@ -414,3 +414,59 @@ fn session_park_cancel_resume_and_reuse_catalog() {
     drop(send);
     assert!(child.wait().unwrap().success());
 }
+
+#[test]
+#[ignore = "native 7-Zip and archive worker"]
+fn session_requires_verified_encrypted_data_before_remembering_a_password() {
+    use smartzip_db::{password::PasswordRepository, SmartZipDb};
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let secret = "  session test only  ";
+    fs::write(dir.join("page"), b"hello").unwrap();
+    run(
+        &dir,
+        &["a", "page", "-o", "pages.zip", "--password-stdin"],
+        secret.as_bytes(),
+        0,
+    );
+    let db = SmartZipDb::open(dir.join("state.db")).unwrap();
+    let passwords = PasswordRepository::new(db.connection());
+    let session = |password: Option<&str>, temporary: bool, operation: &str| {
+        let open = serde_json::json!({"protocol":"v3","op":"open","inputs":[dir.join("pages.zip")],"password":password,"temporary":temporary});
+        let input = format!("{open}\n{operation}\n");
+        let output = run(&dir, &["session"], input.as_bytes(), 0);
+        assert!(!output
+            .stdout
+            .windows(secret.len())
+            .any(|w| w == secret.as_bytes()));
+        let mut replies = output.stdout.split(|&b| b == b'\n');
+        let header: Value = serde_json::from_slice(replies.next().unwrap()).unwrap();
+        assert_eq!(header["entries"][0]["encrypted"], true);
+        let reply: Value = serde_json::from_slice(replies.next().unwrap()).unwrap();
+        reply
+    };
+    let test = r#"{"op":"test"}"#;
+    assert_eq!(
+        session(Some(secret), false, r#"{"op":"close"}"#)["ok"],
+        true
+    );
+    assert_eq!(
+        session(Some("wrong"), false, test)["error"],
+        "password_required"
+    );
+    assert_eq!(session(Some(secret), true, test)["verified"], 1);
+    assert!(passwords.ranked_candidates(0).unwrap().is_empty());
+    assert_eq!(session(Some(secret), false, test)["verified"], 1);
+    let record = passwords.get_by_value(secret).unwrap().unwrap();
+    assert_eq!(record.success_count, 1);
+    assert_eq!(
+        session(
+            None,
+            true,
+            r#"{"op":"read","index":0,"offset":0,"length":5}"#
+        )["verified"],
+        true
+    );
+    passwords.disable(record.id).unwrap();
+    assert_eq!(session(None, true, test)["error"], "password_required");
+}

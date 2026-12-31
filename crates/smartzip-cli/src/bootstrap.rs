@@ -236,17 +236,23 @@ pub(super) fn build_backend(
 }
 
 pub(super) fn open_task_db(
+    shared: bool,
     path: Option<PathBuf>,
     policy: &smartzip_engine::CompiledRunPolicy,
 ) -> Result<Option<SmartZipDb>, Box<dyn std::error::Error>> {
     if policy.needs_database() {
-        Ok(Some(open_state_db(path, policy.values().state.mode)?))
+        Ok(Some(open_state_db(
+            shared,
+            path,
+            policy.values().state.mode,
+        )?))
     } else {
         Ok(None)
     }
 }
 
 pub(super) fn open_state_db(
+    shared: bool,
     path: Option<PathBuf>,
     mode: smartzip_config::StateMode,
 ) -> Result<SmartZipDb, Box<dyn std::error::Error>> {
@@ -254,7 +260,10 @@ pub(super) fn open_state_db(
         Some(path) => path,
         None => PlatformPaths::try_new()?.db_path(),
     };
-    let db = if mode == smartzip_config::StateMode::ReadOnly {
+    let read_only = mode == smartzip_config::StateMode::ReadOnly;
+    let db = if shared {
+        SmartZipDb::open_shared(&path, read_only)?
+    } else if read_only {
         SmartZipDb::open_read_only(&path)?
     } else {
         if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {

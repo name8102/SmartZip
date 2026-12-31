@@ -44,6 +44,9 @@ struct Cli {
     /// Path to database file. Defaults to the platform data directory if not set.
     #[arg(long)]
     db: Option<PathBuf>,
+    /// Open an existing group-writable Unix database without changing ownership or mode.
+    #[arg(long, requires = "db", conflicts_with = "stateless")]
+    shared_db: bool,
 
     /// Path to the TOML routing configuration.
     #[arg(long, global = true)]
@@ -228,7 +231,11 @@ enum Command {
     },
 
     /// Open a scoped archive session on stdin (NDJSON and framed binary output).
-    Session,
+    Session {
+        /// Consult the same configured private database as the desktop.
+        #[arg(long)]
+        default_db: bool,
+    },
     /// Non-interactive archive request on stdin.
     Service {
         /// A single JSON line followed by p (pause), r (resume) or c (cancel).
@@ -241,9 +248,6 @@ enum Command {
     SyncBridge {
         #[arg(value_enum)]
         role: bridge::Role,
-        /// Receive shared passwords only. Never publish local changes.
-        #[arg(long)]
-        passwords_only: bool,
     },
 
     /// Save a private consistent snapshot, including committed WAL data.
@@ -272,7 +276,7 @@ enum Command {
 impl Command {
     fn json_output(&self) -> bool {
         match self {
-            Self::Session | Self::Service { .. } => true,
+            Self::Session { .. } | Self::Service { .. } => true,
             Self::Backup(out) | Self::Migrate { output: out, .. } => out.json,
             Self::Integrity(request) => request.json,
             Self::Write(_)
@@ -566,7 +570,11 @@ async fn run(
         if !cli.no_config || cli.stateless {
             return Err("shared presets require --no-config and --db".into());
         }
-        return presets::shared(&cli.command, cli.db.as_deref().ok_or("missing --db")?);
+        return presets::shared(
+            &cli.command,
+            cli.db.as_deref().ok_or("missing --db")?,
+            cli.shared_db,
+        );
     }
     if let Command::Integrity(request) = &cli.command {
         return integrity::run(request, cli.safety.max_output_bytes).await;
@@ -588,8 +596,8 @@ async fn run(
         }
         return write::run(&cli.command, cli.explain, cli.safety.max_output_bytes).await;
     }
-    if matches!(cli.command, Command::Session) {
-        return Ok(session::run().await?);
+    if let Command::Session { default_db } = cli.command {
+        return Ok(session::run(session::Memory::open(&cli, default_db)?).await?);
     }
     let mut require_name_decision = false;
     let mut scan_limit = None;
@@ -710,29 +718,25 @@ async fn run(
             if !policy.writes_state() {
                 return Err("management command requires writable state".into());
             }
-            let db = open_state_db(db_path, policy.values().state.mode)?;
+            let db = open_state_db(cli.shared_db, db_path, policy.values().state.mode)?;
             return match cli.command {
-                Command::SyncBridge {
-                    role,
-                    passwords_only,
-                } => bridge::run(
+                Command::SyncBridge { role } => bridge::run(
                     db,
                     role,
-                    passwords_only,
                     (!cli.no_config).then(|| selected.unwrap_or(default_path)),
                 ),
                 _ => bridge::library(&db),
             };
         }
         Command::Password(command) => {
-            let db = open_state_db(db_path, policy.values().state.mode)?;
+            let db = open_state_db(cli.shared_db, db_path, policy.values().state.mode)?;
             return password(&db, command);
         }
         Command::History { command } => {
             if !policy.reads_state() {
                 return Err("history unavailable with state.mode=off".into());
             }
-            let db = open_state_db(db_path, policy.values().state.mode)?;
+            let db = open_state_db(cli.shared_db, db_path, policy.values().state.mode)?;
             return history(
                 &db,
                 command.unwrap_or(HistoryCmd::Tasks {
@@ -800,7 +804,7 @@ async fn run(
             command_exit(if healthy { 0 } else { 1 })
         }
         Command::Detect(request) => {
-            let db = open_task_db(db_path, &policy)?;
+            let db = open_task_db(cli.shared_db, db_path, &policy)?;
             detect(
                 &backend,
                 db.as_ref(),
@@ -812,7 +816,7 @@ async fn run(
             .await
         }
         Command::List(request) => {
-            let db = open_task_db(db_path, &policy)?;
+            let db = open_task_db(cli.shared_db, db_path, &policy)?;
             list_archive(
                 &backend,
                 db.as_ref(),
@@ -824,7 +828,7 @@ async fn run(
             .await
         }
         Command::Test(request) => {
-            let db = open_task_db(db_path, &policy)?;
+            let db = open_task_db(cli.shared_db, db_path, &policy)?;
             test_archives(
                 &backend,
                 db.as_ref(),
@@ -839,7 +843,7 @@ async fn run(
             let db = if request.dry_run {
                 None
             } else {
-                open_task_db(db_path, &policy)?
+                open_task_db(cli.shared_db, db_path, &policy)?
             };
             extract(
                 &backend,
@@ -857,7 +861,7 @@ async fn run(
             preview,
             json,
         } => {
-            let db = open_task_db(db_path, &policy)?;
+            let db = open_task_db(cli.shared_db, db_path, &policy)?;
             preview_encodings(
                 &backend,
                 db.as_ref(),
@@ -879,7 +883,7 @@ async fn run(
         | Command::Presets { .. }
         | Command::Cat(_)
         | Command::Integrity(_)
-        | Command::Session
+        | Command::Session { .. }
         | Command::Service { .. }
         | Command::SyncBridge { .. }
         | Command::Library

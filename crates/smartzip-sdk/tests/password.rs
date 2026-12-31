@@ -37,8 +37,17 @@ fn temporary_password_is_not_a_future_candidate_but_history_is_readable() -> any
         .enable_all()
         .build()?
         .block_on(async {
-            let permanent = Client::new(dir.join("state"));
-            let once = permanent.clone().with_temporary_password();
+            use std::os::unix::fs::PermissionsExt;
+            let shared = dir.join("shared");
+            fs::create_dir(&shared)?;
+            fs::set_permissions(&shared, fs::Permissions::from_mode(0o2770))?;
+            let db = shared.join("history.sqlite");
+            fs::write(&db, [])?;
+            fs::set_permissions(&db, fs::Permissions::from_mode(0o660))?;
+            let permanent = Client::new(dir.join("first")).with_shared_database(&db);
+            let once = Client::new(dir.join("second"))
+                .with_shared_database(&db)
+                .with_temporary_password();
             let groups = once.groups(&[carrier]).await?;
             let group = &groups[0];
             let first = once
@@ -59,6 +68,8 @@ fn temporary_password_is_not_a_future_candidate_but_history_is_readable() -> any
                 .extract(group, &dir, None, Extraction::default())
                 .await?;
             assert_eq!(fs::read(&remembered.files[0].0)?, b"synthetic");
+            assert!(!dir.join("first/history.sqlite").exists());
+            assert!(!dir.join("second/history.sqlite").exists());
             Ok(())
         })
 }

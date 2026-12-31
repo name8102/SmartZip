@@ -583,7 +583,7 @@ impl View {
                 div()
                     .text_xs()
                     .text_color(muted)
-                    .child("只同步了记录，文件仍在另一台设备上。"),
+                    .child("来自其他设备的路径仅供查看。"),
             );
         }
         if let Some(bytes) = e.file_size {
@@ -595,7 +595,7 @@ impl View {
             );
         }
         if let Some(detail) = inspection.as_ref().and_then(|i| i.detail.clone()) {
-            if detail.inputs.len() > 1 && detail.task.kind == "extract" {
+            if e.local && detail.inputs.len() > 1 && detail.task.kind == "extract" {
                 let inputs = detail.inputs.clone();
                 pane = pane.child(
                     Button::new("history-repeat-batch")

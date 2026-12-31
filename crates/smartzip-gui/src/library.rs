@@ -439,7 +439,22 @@ mod tests {
             .len(),
             1
         );
-        let detail = load_task_detail(&options, "recorded").unwrap();
+        let db = database(&options, true).unwrap();
+        db.connection()
+            .execute(
+                "UPDATE operation_history SET local_task='recorded' WHERE input_path='/remote.zip'",
+                [],
+            )
+            .unwrap();
+        let merged = history_page(&options, &HistoryQuery::default())
+            .unwrap()
+            .rows
+            .remove(0);
+        assert!(!merged.entry.local);
+        let inspection = inspect_history(&options, merged).unwrap();
+        assert_eq!(inspection.input_available, None);
+        assert_eq!(inspection.output_available, None);
+        let detail = inspection.detail.unwrap();
         assert_eq!(detail.files[0].input_path, "/input.zip");
         assert_eq!(detail.events[0].message, "开始");
     }

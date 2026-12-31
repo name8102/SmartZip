@@ -241,6 +241,7 @@ pub struct Client {
     observer: Option<Arc<dyn Fn(Progress) + Send + Sync>>,
     depth: usize,
     state: PathBuf,
+    database: Option<(PathBuf, bool)>,
     min_free_bytes: u64,
     detection: Detection,
     nested_detection: Detection,
@@ -268,6 +269,7 @@ impl Client {
     pub fn new(state: impl Into<PathBuf>) -> Self {
         Self {
             state: state.into(),
+            database: None,
             observer: None,
             control: None,
             depth: 0,
@@ -283,6 +285,18 @@ impl Client {
             require_name_decision: false,
             encoding: None,
         }
+    }
+
+    /// Use another private SQLite file without sharing the worker's HOME.
+    pub fn with_database(mut self, path: impl Into<PathBuf>) -> Self {
+        self.database = Some((path.into(), false));
+        self
+    }
+
+    /// Use a pre-provisioned, group-writable local database. Never creates it.
+    pub fn with_shared_database(mut self, path: impl Into<PathBuf>) -> Self {
+        self.database = Some((path.into(), true));
+        self
     }
 
     /// Read existing candidates but never save credentials supplied to extract.
@@ -448,13 +462,23 @@ impl Client {
         let state = self.state.canonicalize()?;
         let mut cmd =
             Command::new(std::env::var_os("SMARTZIP").unwrap_or_else(|| "smartzip".into()));
+        if let Some((path, shared)) = &self.database {
+            ensure!(
+                path.is_absolute(),
+                "SmartZip database path must be absolute"
+            );
+            cmd.arg("--db").arg(path);
+            if *shared {
+                cmd.arg("--shared-db");
+            }
+        } else {
+            cmd.arg("--db").arg(state.join("history.sqlite"));
+        }
         cmd.current_dir(&state)
             .env("HOME", &state)
             .env("XDG_CONFIG_HOME", &state)
             .env("XDG_DATA_HOME", &state)
             .env("XDG_STATE_HOME", &state)
-            .arg("--db")
-            .arg(state.join("history.sqlite"))
             .stdin(Stdio::piped())
             .stderr(Stdio::null())
             .kill_on_drop(true);

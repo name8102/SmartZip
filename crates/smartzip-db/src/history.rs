@@ -139,8 +139,8 @@ impl<'a> HistoryRepository<'a> {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Search both local and synchronized records. Only an originating device
-    /// may resolve a history row to a task; remote paths never require stat().
+    /// Search both local and synchronized records. The FK identifies local detail,
+    /// even after consolidation; only the originating device owns the paths.
     pub fn search(
         &self,
         filter: HistoryFilter<'_>,
@@ -171,7 +171,7 @@ impl<'a> HistoryRepository<'a> {
                 let entry = HistoryEntry::from_row(row)?;
                 Ok(HistoryItem {
                     id: row.get(9)?,
-                    local_task: if entry.local { row.get(10)? } else { None },
+                    local_task: row.get(10)?,
                     entry,
                 })
             },

@@ -139,15 +139,7 @@ pub fn configured(db: &Connection) -> rusqlite::Result<bool> {
 }
 
 pub fn start(db: &mut Connection, hub: bool) -> Result<()> {
-    start_role(db, if hub { "hub" } else { "client" })
-}
-
-/// A receive-only replica never installs local change capture or seeds an outbox.
-pub fn start_passwords_only(db: &mut Connection) -> Result<()> {
-    start_role(db, "passwords")
-}
-
-fn start_role(db: &mut Connection, role: &str) -> Result<()> {
+    let role = if hub { "hub" } else { "client" };
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if !configured(&tx)? {
         tx.execute_batch(include_str!("bridge_base.sql"))?;
@@ -156,10 +148,8 @@ fn start_role(db: &mut Connection, role: &str) -> Result<()> {
             "INSERT INTO sz_state(id,node,role) SELECT 1,node,? FROM history_device",
             [role],
         )?;
-        if role != "passwords" {
-            tx.execute_batch(include_str!("bridge.sql"))?;
-            tx.execute_batch(include_str!("bridge_history.sql"))?;
-        }
+        tx.execute_batch(include_str!("bridge.sql"))?;
+        tx.execute_batch(include_str!("bridge_history.sql"))?;
     } else if !tx.query_row("SELECT role=? FROM sz_state", [role], |r| {
         r.get::<_, bool>(0)
     })? {
@@ -175,11 +165,9 @@ pub fn pending(db: &Connection) -> rusqlite::Result<bool> {
 
 pub fn request(db: &Connection) -> Result<Request> {
     let tx = db.unchecked_transaction()?;
-    let (device, hub, cursor, passwords_only) = tx.query_row(
-        "SELECT node,hub,cursor,role='passwords' FROM sz_state",
-        [],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get::<_, bool>(3)?)),
-    )?;
+    let (device, hub, cursor) = tx.query_row("SELECT node,hub,cursor FROM sz_state", [], |r| {
+        Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+    })?;
     let mut req = Request {
         version: VERSION,
         device,
@@ -188,9 +176,6 @@ pub fn request(db: &Connection) -> Result<Request> {
         more: false,
         changes: vec![],
     };
-    if passwords_only {
-        return Ok(req);
-    }
     let mut left = MAX_LINE - 512;
     let mut stmt = tx.prepare("SELECT seq,payload FROM sz_out ORDER BY seq LIMIT ?")?;
     let mut rows = stmt.query([BATCH as i64 + 1])?;
@@ -571,15 +556,14 @@ pub fn accept_checked(
         return Err("invalid synchronization reply".into());
     }
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let passwords_only: bool = tx
-        .query_row(
-            "SELECT role='passwords' FROM sz_state WHERE role IN ('client','passwords')
+    tx.query_row(
+        "SELECT 1 FROM sz_state WHERE role='client'
          AND cursor=? AND node=? AND (hub IS NULL OR hub=?)",
-            (req.cursor, &req.device, &reply.hub),
-            |r| r.get(0),
-        )
-        .optional()?
-        .ok_or("stale synchronization reply")?;
+        (req.cursor, &req.device, &reply.hub),
+        |_| Ok(()),
+    )
+    .optional()?
+    .ok_or("stale synchronization reply")?;
     if !req.changes.is_empty() {
         for (_, change) in &req.changes {
             if let Change::Add { value, .. } | Change::Seed { value, .. } = change {
@@ -593,16 +577,7 @@ pub fn accept_checked(
     let dirty = pending(&tx)?;
     if !dirty && !reply.items.is_empty() {
         tx.execute("UPDATE sz_state SET applying=1", [])?;
-        for mut item in reply.items {
-            if passwords_only {
-                // v2 hubs send a common feed. Discard unrelated projections,
-                // including local provenance labels, but advance their cursor.
-                match &mut item {
-                    Snapshot::Password { source, .. } => *source = "shared".into(),
-                    Snapshot::Removed { .. } => {}
-                    _ => continue,
-                }
-            }
+        for item in reply.items {
             restore(&tx, &item, check)?
         }
         tx.execute("UPDATE sz_state SET applying=0", [])?;

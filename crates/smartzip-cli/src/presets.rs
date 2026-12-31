@@ -4,13 +4,21 @@ use std::{collections::BTreeMap, io::Read, path::Path};
 
 /// The hub has no host config projection. Read only its current non-deleted
 /// presets; do not initialize, migrate or write a database from a listing.
-pub(super) fn shared(command: &Command, path: &Path) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn shared(
+    command: &Command,
+    path: &Path,
+    shared_db: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     let Command::Presets { json, .. } = command else {
         unreachable!()
     };
     let mut config = ResolvedConfig::load(None)?;
-    if path.try_exists()? {
-        let db = smartzip_db::SmartZipDb::open_read_only(path)?;
+    if shared_db || path.try_exists()? {
+        let db = if shared_db {
+            smartzip_db::SmartZipDb::open_shared(path, true)?
+        } else {
+            smartzip_db::SmartZipDb::open_read_only(path)?
+        };
         let values = smartzip_db::bridge::settings::shared_presets(db.connection())?;
         for (name, literal) in values {
             smartzip_config::portable::validate(&format!("presets.{name}"), Some(&literal))?;

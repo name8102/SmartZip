@@ -226,17 +226,6 @@ pub(super) fn prepare(
             Command::List(x) => &mut x.password,
             _ => return Err("operation does not accept a password".into()),
         };
-        if !temporary && !cli.stateless {
-            let db = open_state_db(cli.db.clone(), config::StateMode::ReadWrite)?;
-            let repo = PasswordRepository::new(db.connection());
-            if repo.get_by_value(&value)?.is_none() {
-                repo.upsert(smartzip_db::password::NewPassword {
-                    value: &value,
-                    source: "service",
-                    pinned: false,
-                })?;
-            }
-        }
         candidates.push(value);
     }
     cli.config = None;

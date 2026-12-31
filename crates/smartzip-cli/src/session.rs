@@ -1,5 +1,8 @@
 //! One process per caller-owned catalog. No ambient database, automatic path
 //! discovery, stdout diagnostics, or passwords in process arguments.
+mod memory;
+use memory::Credentials;
+pub(super) use memory::Memory;
 use serde::Deserialize;
 use serde_json::{json, Value};
 use smartzip_archive::{
@@ -153,8 +156,23 @@ impl Reply {
     }
 }
 
+struct State {
+    memory: Option<Memory>,
+    session: Option<ArchiveSession>,
+    credentials: Credentials,
+}
+
+fn encrypted(session: &ArchiveSession, index: u32) -> bool {
+    session
+        .file(index)
+        .ok()
+        .and_then(|e| e.native.as_ref())
+        .and_then(|n| n.encrypted)
+        == Some(true)
+}
+
 async fn handle(
-    state: &mut Option<ArchiveSession>,
+    state: &mut State,
     request: Request,
     cancel: CancellationToken,
     control: Option<&StageControl>,
@@ -169,18 +187,40 @@ async fn handle(
         max_bytes,
     } = request
     {
-        if state.is_some() {
+        if state.session.is_some() {
             return Err("invalid_request");
-        }
-        if temporary == Some(false) {
-            return Err("unsupported");
         }
         if payload.is_some() && inputs.len() != 1 {
             return Err("invalid_request");
         }
-        let mut options = explicit(inputs)?;
-        options.password = password;
-        if let Some(value) = encoding.filter(|s| !s.eq_ignore_ascii_case("auto")) {
+        let mut options = explicit(inputs.clone())?;
+        // A retry is still an operation on the originally authorized version.
+        let versions = inputs
+            .iter()
+            .map(|path| smartzip_archive::write::Version::read(path))
+            .collect::<io::Result<Vec<_>>>()
+            .map_err(|_| "io")?;
+        let check_versions = || {
+            if inputs.iter().zip(&versions).any(|(path, version)| {
+                smartzip_archive::write::Version::read(path).as_ref().ok() != Some(version)
+            }) {
+                Err("changed")
+            } else {
+                Ok(())
+            }
+        };
+        let mut credentials = Credentials::load(
+            state.memory.as_ref(),
+            &inputs,
+            password,
+            temporary == Some(false),
+        )?;
+        options.password = credentials.password();
+        let explicit_encoding = encoding.filter(|s| !s.eq_ignore_ascii_case("auto"));
+        if let Some(value) = explicit_encoding
+            .clone()
+            .or_else(|| credentials.encoding.take())
+        {
             if value.len() > 64 {
                 return Err("invalid_request");
             }
@@ -193,39 +233,109 @@ async fn handle(
         if let Some(limit) = max_bytes {
             options.byte_limit = limit;
         }
-        let session =
-            match smartzip_engine::payload::open_session(options, payload.as_deref(), cancel).await
+        let session = loop {
+            match smartzip_engine::payload::open_session(
+                options.clone(),
+                payload.as_deref(),
+                cancel.clone(),
+            )
+            .await
             {
-                Ok(session) => session,
+                Ok(session) => break session,
                 Err(SmartZipError::PayloadRequired { payloads }) => {
                     if payloads.len() > MAX_MEMBERS {
                         return Err("limit");
                     }
                     return Ok(Reply::json(json!({"ok":true,"payloads":payloads})));
                 }
-                Err(e) => return Err(error(e)),
-            };
+                Err(e) => {
+                    let code = error(e);
+                    if code != "password_required" {
+                        return Err(code);
+                    }
+                    options.password = Some(credentials.next(state.memory.as_ref(), &cancel)?);
+                    check_versions()?;
+                }
+            }
+        };
+        check_versions()?;
+        credentials.bind(session.input());
         let response = Reply::catalog(&session)?;
-        *state = Some(session);
+        if session.listing().header_password_verified {
+            credentials.verified(state.memory.as_ref())?;
+        }
+        if let Some(label) = explicit_encoding {
+            credentials.confirm_encoding(state.memory.as_ref(), &label)?;
+        }
+        credentials.finish_attempts();
+        state.credentials = credentials;
+        state.session = Some(session);
         return Ok(response);
     }
-    let session = state.as_ref().ok_or("invalid_request")?;
+    if matches!(request, Request::Close) {
+        state.session.take().ok_or("invalid_request")?;
+        state.credentials = Credentials::default();
+        return Ok(Reply::json(json!({"ok":true})));
+    }
+    let result = retry_operation(state, &request, cancel, control).await;
+    state.credentials.finish_attempts();
+    result
+}
+
+async fn retry_operation(
+    state: &mut State,
+    request: &Request,
+    cancel: CancellationToken,
+    control: Option<&StageControl>,
+) -> WireResult<Reply> {
+    loop {
+        let session = state.session.as_ref().ok_or("invalid_request")?;
+        match operate(
+            session,
+            request,
+            cancel.clone(),
+            control,
+            &mut state.credentials,
+            state.memory.as_ref(),
+        )
+        .await
+        {
+            Err("password_required") => {
+                let key = state.credentials.next(state.memory.as_ref(), &cancel)?;
+                state.session = Some(session.with_data_password(key).map_err(error)?);
+            }
+            other => return other,
+        }
+    }
+}
+
+async fn operate(
+    session: &ArchiveSession,
+    request: &Request,
+    cancel: CancellationToken,
+    control: Option<&StageControl>,
+    credentials: &mut Credentials,
+    memory: Option<&Memory>,
+) -> WireResult<Reply> {
     let partial = matches!(
         request,
         Request::ExtractPartial { .. } | Request::ExtractPartialControlled { .. }
     );
     match request {
-        Request::Read { .. } | Request::Prefix { .. } => {
+        Request::Read { index, .. } | Request::Prefix { index, .. } => {
             let chunk = match request {
                 Request::Read {
                     index,
                     offset,
                     length,
-                } => session.read_range(index, offset, length, cancel).await,
-                Request::Prefix { index, length } => session.prefix(index, length, cancel).await,
+                } => session.read_range(*index, *offset, *length, cancel).await,
+                Request::Prefix { index, length } => session.prefix(*index, *length, cancel).await,
                 _ => unreachable!(),
             }
             .map_err(error)?;
+            if chunk.verified && encrypted(session, *index) {
+                credentials.verified(memory)?;
+            }
             let mut reply = Reply::json(
                 json!({"ok":true,"length":chunk.bytes.len(),"verified":chunk.verified,"eof":chunk.eof}),
             );
@@ -249,27 +359,37 @@ async fn handle(
             }
             let batch = if let Some(control) = control {
                 session
-                    .stage_controlled(&members, parent, partial, cancel.clone(), control)
+                    .stage_controlled(members, parent, partial, cancel.clone(), control)
                     .await
             } else if partial {
                 session
-                    .stage_partial(&members, Some(parent), cancel.clone())
+                    .stage_partial(members, Some(parent), cancel.clone())
                     .await
             } else {
-                session.stage(&members, Some(parent), cancel.clone()).await
+                session.stage(members, Some(parent), cancel.clone()).await
             }
             .map_err(error)?;
+            if batch.members().iter().any(|m| encrypted(session, m.index)) {
+                credentials.verified(memory)?;
+            } else if batch
+                .failed()
+                .iter()
+                .any(|f| f.error == smartzip_archive::session::MemberProblem::PasswordRequired)
+                && credentials.has_next(memory)?
+            {
+                return Err("password_required");
+            }
             let reply =
                 Reply::json(json!({"ok":true,"files":batch.members(),"failed":batch.failed()}));
             if reply.header.len() + 1 > MAX_REPORT {
                 return Err("limit");
             }
             session.validate().map_err(error)?;
-            batch.publish(&output, &cancel).map_err(error)?;
+            batch.publish(output, &cancel).map_err(error)?;
             Ok(reply)
         }
         Request::Test { members } => {
-            let mut members = members.unwrap_or_else(|| {
+            let mut members = members.clone().unwrap_or_else(|| {
                 session
                     .listing()
                     .entries
@@ -286,6 +406,9 @@ async fn handle(
             members.dedup();
             if !members.is_empty() {
                 session.verify(&members, cancel).await.map_err(error)?;
+                if members.iter().any(|&i| encrypted(session, i)) {
+                    credentials.verified(memory)?;
+                }
             } else {
                 session.validate().map_err(error)?;
             }
@@ -296,11 +419,7 @@ async fn handle(
             session.release_idle().await;
             Ok(Reply::json(json!({"ok":true})))
         }
-        Request::Close => {
-            *state = None;
-            Ok(Reply::json(json!({"ok":true})))
-        }
-        Request::Open { .. } => unreachable!(),
+        Request::Close | Request::Open { .. } => unreachable!(),
     }
 }
 
@@ -342,7 +461,7 @@ fn command(line: &[u8]) -> Option<u8> {
 }
 
 async fn controlled(
-    session: &mut Option<ArchiveSession>,
+    session: &mut State,
     request: Request,
     input: &mut Lines,
     pending: &mut Option<io::Result<Vec<u8>>>,
@@ -415,8 +534,12 @@ async fn controlled(
     }
 }
 
-pub(super) async fn run() -> io::Result<()> {
-    let mut state = None;
+pub(super) async fn run(memory: Option<Memory>) -> io::Result<()> {
+    let mut state = State {
+        memory,
+        session: None,
+        credentials: Credentials::default(),
+    };
     let mut stdin = lines();
     let mut pending: Option<io::Result<Vec<u8>>> = None;
     let mut stdout = io::BufWriter::new(io::stdout().lock());
@@ -442,7 +565,7 @@ pub(super) async fn run() -> io::Result<()> {
                     | Request::ExtractPartialControlled { .. }),
                 ) => controlled(&mut state, request, &mut stdin, &mut pending, &mut stdout).await?,
                 Ok(request) => handle(&mut state, request, CancellationToken::new(), None).await,
-                Err(_) if state.is_none() && !super::service::current_protocol(&line) => {
+                Err(_) if state.session.is_none() && !super::service::current_protocol(&line) => {
                     Err("protocol_mismatch")
                 }
                 Err(_) => Err("invalid_request"),

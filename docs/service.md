@@ -17,7 +17,7 @@
 
 Rust 服务优先用与安装包同版本的 [smartzip-sdk](../crates/smartzip-sdk/src/lib.rs)，无需链接解码器、数据库或引擎。Unix 下按需求启用特性：
 
-- `client`：[Client](../crates/smartzip-sdk/src/client.rs) 使用 Tokio 监督进程，`Client::new(私有状态目录)` 对应目录内的 `history.sqlite`。先将获准的规范路径交给 `groups`。直接解整包使用 `extract` 和 `Extraction`，布局与展开层次分别设置。选取内嵌载荷时，先用 `discover` 取得候选，再将选中的载荷交给 `catalog`，通过 `Target::Members { catalog, indices }` 绑定原始成员序号和目录版本。不要用显示行号、文件名或自行猜测的偏移代替。
+- `client`：[Client](../crates/smartzip-sdk/src/client.rs) 使用 Tokio 监督进程，`Client::new(私有状态目录)` 对应目录内的 `history.sqlite`。用 `.with_database(绝对路径)` 指定其他私库，或 `.with_shared_database(绝对路径)` 连接[预置共享库](archive-memory.md#同机共享)，工作目录和 HOME 仍是调用方自己的。先将获准的规范路径交给 `groups`。直接解整包使用 `extract` 和 `Extraction`，布局与展开层次分别设置。选取内嵌载荷时，先用 `discover` 取得候选，再将选中的载荷交给 `catalog`，通过 `Target::Members { catalog, indices }` 绑定原始成员序号和目录版本。不要用显示行号、文件名或自行猜测的偏移代替。
 - 每次尝试都有独立暂存目录，退出状态、清单及实物全部匹配才返回 `Delivery`。成员的 `present` 表示清理后仍应在盘，`deliver` 表示交付给接收方。保留的载体仍要核对，但不自动成为成品。登记完成调用 `keep()` 接管目录，否则随对象释放。不要把路径单独传给后台任务后丢弃对象。
 - 单层模式下，单根归档的 `Delivery.root` 仍是该归档的输出目录。一个文件中若有多个独立归档，服务会为它们分别返回 `depth: 0`、`source: "EmbeddedFinding"` 的结果。SDK 只在各项均对应唯一所选载体、字节范围已知且互不重叠、输出目录相互独立、清单和实物逐项吻合时整体交付。此时 `Delivery.root` 是公共暂存根，保留各自子目录；不同归档可有同名成员和相同的成员索引，不能按索引合并。递归模式仍只交付叶子文件。
 - 需要进度时给 `Client` 注册 `on_progress`。回调只含当前阶段、从 0 开始的嵌套深度和可选的阶段百分比；切换阶段或归档时重新计量，不能当作整批完成度。直接调用 `service` 时，解压请求设 `"events": true` 复用 CLI 的 JSON Lines 流，最终 `result` 记录内的同名字段才是报告，仍需核对进程退出状态。
@@ -39,7 +39,7 @@ Rust 服务优先用与安装包同版本的 [smartzip-sdk](../crates/smartzip-s
 - `detect`、`list`、`extract` 可设 `max_scan_read_bytes`（缺省无限，0 禁止扫描读取）。超额报 `resource_limit`，不会当成没有命中。解压计量回执 `usage.scan_read_bytes` 包含候选头和隐藏扫描的实际读取量；SDK 的 `with_scan_read_limit` 还累计一次展开中的本地探针、探测请求和失败重试。不是总 I/O 限额：分卷解析、历史指纹、后端列目录和解码不计入。
 - 启用输出计量时，报告 `usage` 中的 `files`、`bytes`、`nested_candidates` 包含未交付尝试的消耗；未计量的直写路径为 null。SDK 会在补密码重试前扣除用量，耗尽后不得把剩余 0 当作无限额度发给服务。宿主逐层处理时，SDK 以 `nested_layer: true` 请求仅从获准输入中打开下一层，每个独立载荷分别占用候选额度；这不授予清理输入或发现邻近卷的权限。
 - `require_name_decision: true` 或 `Client::require_name_decision()` 遇到混合或可疑名称会返回 `needs_name_decision`。检查后用 `encoding` 或 `Client::with_encoding` 指定编码，或在确认后接受自动判断。通用字节识别、文本和元数据修复不需要启动归档进程，见[名称判断](name-encoding.md)。
-- `list`、`test`、`extract` 的可选 `password` 是非空单行字符串，空格原样保留。默认先作为候选保存，验证成功再建立归档关联；`temporary: true` 不保存新密码。无需持久状态时用 `--stateless` 代替 `--db`。
+- `list`、`test`、`extract` 的可选 `password` 是非空单行字符串，空格原样保留。仅在验证成功后保存并建立归档关联；`temporary: true` 不保存新密码。无需持久状态时用 `--stateless` 代替 `--db`。
 
 ## 控制正在执行的解压
 
@@ -53,7 +53,7 @@ Rust 服务优先用与安装包同版本的 [smartzip-sdk](../crates/smartzip-s
 
 ## 私有目录会话中的解压控制
 
-`smartzip session` 在同一进程保留调用方显式授权的卷和目录。首帧为 `{"protocol":"v3","op":"open","inputs":["/in/data.zip"]}`。若只返回 `payloads`，当前尚未打开目录；选择候选，在同一请求中加上 `payload` 后再打开。密码只随该请求传入，不读写历史库。普通 `read`、`extract` 和 `extract_partial` 不发控制事件。要在本次解压期间接收命令，将请求换为例如：
+`smartzip session` 在同一进程保留调用方显式授权的卷和目录。首帧为 `{"protocol":"v3","op":"open","inputs":["/in/data.zip"]}`。若只返回 `payloads`，当前尚未打开目录；选择候选，在同一请求中加上 `payload` 后再打开。默认无状态。用 `smartzip session --default-db` 接入桌面配置指定的库，或在子命令之前传 `--db /绝对路径/history.sqlite`（组共享再加 `--shared-db`）。数据库由运行进程的主机选择，不从请求接收。遇到密码挑战才读取库内候选；显式 `password` 不用其他候选代替。会话默认 `temporary: true`，只有明确设为 `false` 才在头密码或加密成员验证通过后保存，单纯列出明文目录不算验证。显式指定的编码在成功打开后记忆；未指定或 `auto` 使用已有记忆，`backend` 绕过记忆。普通 `read`、`extract` 和 `extract_partial` 不发控制事件。要在本次解压期间接收命令，将请求换为例如：
 
 ```json
 {"op":"extract_partial_controlled","members":[0,1],"output":"/tmp/work"}

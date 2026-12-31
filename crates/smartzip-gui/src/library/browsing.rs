@@ -58,7 +58,7 @@ pub fn inspect_history(
             .filter(|p| item.entry.local && p.is_absolute())
             .map(Path::exists)
     };
-    let task = item.local_task.filter(|_| item.entry.local);
+    let task = item.local_task;
     Ok(HistoryInspection {
         input_available: available(item.entry.input_path.as_deref()),
         output_available: available(item.entry.output_path.as_deref()),
