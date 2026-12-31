@@ -4,13 +4,15 @@ use super::{
 };
 use crate::{
     budget::{ExtractionLimits, TaskBudget},
-    member_output::{self, Names, PlannedMember},
+    member_output::{self, Names},
     storage_admission::{archive_paths, IoPlan},
     task_manager::OutputLock,
     types::{ArchiveResult, MemberFailure, MemberResult, NameMapping},
     ExtractionCandidate, OutputCollisionStrategy,
 };
-use smartzip_archive::{ArchiveListing, EntryKind, ExtractArchiveRequest};
+use smartzip_archive::{
+    ArchiveEntries, ArchiveListing, EntryKind, ExtractArchiveRequest, NativeEntry,
+};
 use smartzip_config as config;
 use smartzip_core::{
     ArchiveFacts, Result, SmartZipError, TaskEvent, TaskEventKind, TaskExecutionContext,
@@ -24,7 +26,21 @@ use std::{
 };
 
 use smartzip_archive::write::Version;
-type Members = BTreeMap<u32, (PlannedMember, Option<Version>)>;
+// The decoder addresses native indices, but filtered or reordered listings
+// need not store that member at the same ordinal.
+struct PlannedMember {
+    ordinal: usize,
+    target: PathBuf,
+}
+impl PlannedMember {
+    fn native<'a>(&self, entries: &'a ArchiveEntries) -> &'a NativeEntry {
+        entries[self.ordinal]
+            .native
+            .as_ref()
+            .expect("planned native member")
+    }
+}
+type Members = BTreeMap<u32, PlannedMember>;
 
 fn candidate_paths<'a>(
     context: &'a TaskExecutionContext,
@@ -70,10 +86,9 @@ impl MetadataTargets {
 
 struct Targets {
     _locks: (OutputLock, Option<OutputLock>),
-    base: PathBuf,
+    publisher: Arc<Publisher>,
     output_prefix: PathBuf,
     output_path: PathBuf,
-    members: Members,
     metadata: MetadataTargets,
     report: ArchiveResult,
     outputs: Vec<PathBuf>,
@@ -114,12 +129,12 @@ impl Lane<'_, '_> {
                 });
             }
         }
+        let format = listing.format.clone();
         let Targets {
             _locks,
-            base,
+            publisher,
             output_prefix,
             output_path,
-            members,
             metadata,
             mut report,
             mut outputs,
@@ -128,29 +143,24 @@ impl Lane<'_, '_> {
             mut failures,
             pending_conflicts,
         } = self
-            .plan_targets(candidate, placement, &listing, source_paths)
+            .plan_targets(candidate, placement, listing, source_paths)
             .await?;
+        let base = &publisher.base;
+        let members = &publisher.members;
+        let entries = &publisher.entries;
         let storage = IoPlan::new(
             |path| self.storage(path),
             candidate_paths(context, source_paths),
             [base.as_path(), output_path.as_path()],
         );
-        if !members.is_empty() {
-            storage.report(&self.events, self.batch.task, "extract", &candidate.path);
-        }
-        let publisher = Arc::new(Publisher::new(
-            base.clone(),
-            &members,
-            self.batch.budget.clone(),
-            self.batch.request.limits.clone(),
-        ));
         let write_policy = super::network_writer::WritePolicy::select(
             storage.primary_write(),
             &self.batch.request.limits,
-            members.values().map(|(member, _)| &member.entry),
+            members.values().map(|m| &entries[m.ordinal]),
         );
         let writers = write_policy.writers;
         if !members.is_empty() {
+            storage.report(&self.events, self.batch.task, "extract", &candidate.path);
             let (action, reason) = write_policy.description();
             self.events.push(TaskEvent {
                 task_id: self.batch.task.clone(),
@@ -214,12 +224,12 @@ impl Lane<'_, '_> {
             let pending: Vec<_> = members
                 .iter()
                 .filter(|(i, _)| !verified.contains(*i))
-                .map(|(_, (m, _))| m.entry.native.as_ref().unwrap().reference.clone())
+                .map(|(_, m)| m.native(entries).reference.clone())
                 .collect();
             let temp = smartzip_archive::safety::private_directory()
                 .prefix(".smartzip-")
-                .tempdir_in(&base)
-                .map_err(|e| io_at(&base, e))?;
+                .tempdir_in(base)
+                .map_err(|e| io_at(base, e))?;
             let mut attempt_context = context.clone().with_member_results();
             if let Some(meter) = self
                 .batch
@@ -257,7 +267,7 @@ impl Lane<'_, '_> {
                         .with_output_sync(write_policy.sync);
                     let pool = if let Some(slots) = &slots {
                         let pool = super::network_writer::Writers::start(&publisher, writers)
-                            .map_err(|e| io_at(&base, e))?;
+                            .map_err(|e| io_at(base, e))?;
                         attempt_context = pool.attach(attempt_context, slots.clone());
                         Some(pool)
                     } else {
@@ -270,7 +280,7 @@ impl Lane<'_, '_> {
                             ExtractArchiveRequest {
                                 selection: Some(pending),
                                 archive: archive_path.to_path_buf(),
-                                format: listing.format.clone(),
+                                format: format.clone(),
                                 output_dir: temp.path().to_path_buf(),
                                 password: (password.source != PasswordSource::Empty
                                     || self.batch.request.password_candidates.include_empty)
@@ -311,14 +321,10 @@ impl Lane<'_, '_> {
                             .iter()
                             .filter_map(|(&i, &code)| matches!(code, 2 | 3 | 5).then_some(i));
                         for index in damaged.chain(failed_writes) {
-                            let Some((member, _)) = members.get(&index) else {
+                            let Some((member, native)) = publisher.file(index) else {
                                 continue;
                             };
-                            if incomplete.contains_key(&index)
-                                || !member.entry.native.as_ref().is_some_and(|n| {
-                                    n.kind == EntryKind::File && n.encrypted == Some(false)
-                                })
-                            {
+                            if incomplete.contains_key(&index) || native.encrypted != Some(false) {
                                 continue;
                             }
                             let previous = incomplete
@@ -346,9 +352,10 @@ impl Lane<'_, '_> {
                     report.error_category = outcome.error.as_ref().map(|e| e.category.clone());
                     report.backend_error = outcome.error;
                     member_codes.extend(outcome.failures);
-                    let authenticated = outcome.verified.iter().any(|idx| {
-                        members[idx].0.entry.native.as_ref().unwrap().encrypted == Some(true)
-                    });
+                    let authenticated = outcome
+                        .verified
+                        .iter()
+                        .any(|idx| members[idx].native(entries).encrypted == Some(true));
                     if authenticated
                         && header_value.as_deref() != Some(&password.value)
                         && !validated_passwords
@@ -358,7 +365,7 @@ impl Lane<'_, '_> {
                         successful_passwords.push(password.clone());
                     }
                     for index in &outcome.verified {
-                        let entry = &members[index].0.entry;
+                        let entry = &entries[members[index].ordinal];
                         if entry.native.as_ref().unwrap().kind != EntryKind::File {
                             let path = temp.path().join(index.to_string());
                             match read_link_payload(&path) {
@@ -397,7 +404,8 @@ impl Lane<'_, '_> {
         }
         self.running(candidate, "finalizing");
         let published = publisher.take_results();
-        for (index, (member, _)) in &members {
+        for (index, member) in members {
+            let entry = &entries[member.ordinal];
             match published.get(index) {
                 Some(Ok(_)) => {
                     report.written += 1;
@@ -411,39 +419,31 @@ impl Lane<'_, '_> {
                                     ChildSource {
                                         snapshot,
                                         written: true,
-                                        content_files: content_files.filter(|_| {
-                                            !crate::planning::system(&member.entry.path)
-                                        }),
+                                        content_files: content_files
+                                            .filter(|_| !crate::planning::system(&entry.path)),
                                         bound,
                                     },
                                 );
                                 outputs.push(target.clone());
                             }
                             Err(error) => {
-                                failures.push(MemberFailure::from_error(
-                                    &member.entry,
-                                    &io_at(&target, error),
-                                ));
+                                failures
+                                    .push(MemberFailure::from_error(entry, &io_at(&target, error)));
                                 continue;
                             }
                         }
                     }
-                    record_member(&mut report, &member.entry, Some(&target), "written");
-                    add_mapping(
-                        &mut report,
-                        &member.entry.path,
-                        &member.target,
-                        &output_prefix,
-                    );
+                    record_member(&mut report, entry, Some(&target), "written");
+                    add_mapping(&mut report, &entry.path, &member.target, &output_prefix);
                 }
-                Some(Err(error)) => failures.push(MemberFailure::from_error(&member.entry, error)),
-                None if member.entry.native.as_ref().unwrap().kind == EntryKind::SymbolicLink
+                Some(Err(error)) => failures.push(MemberFailure::from_error(entry, error)),
+                None if entry.native.as_ref().unwrap().kind == EntryKind::SymbolicLink
                     && verified.contains(index) => {}
                 None => {
                     let code = member_codes.get(index).copied();
                     let (category, reason) =
                         code.map_or(("incomplete", "member not completed"), native_reason);
-                    let mut failure = MemberFailure::for_entry(&member.entry, category, reason);
+                    let mut failure = MemberFailure::for_entry(entry, category, reason);
                     failure.native_code = code;
                     if let Some(stream) = report
                         .backend_error
@@ -537,7 +537,7 @@ impl Lane<'_, '_> {
         &self,
         candidate: &ExtractionCandidate,
         placement: Placement,
-        listing: &ArchiveListing,
+        listing: ArchiveListing,
         source_paths: &[PathBuf],
     ) -> Result<Targets> {
         use crate::planning::{PlanAction, Planner};
@@ -574,7 +574,7 @@ impl Lane<'_, '_> {
             .recursion_limit
             .is_none_or(|limit| candidate.depth < limit);
         let planner = Planner::new(
-            listing,
+            &listing,
             &candidate.path,
             &candidate.relative_path,
             &base,
@@ -673,7 +673,7 @@ impl Lane<'_, '_> {
                 .as_ref()
                 .is_some_and(|n| matches!(n.kind, EntryKind::HardLink | EntryKind::SymbolicLink))
         });
-        for (entry, row) in listing.entries.iter().zip(plan.paths) {
+        for (ordinal, (entry, row)) in listing.entries.iter().zip(plan.paths).enumerate() {
             match row.action {
                 PlanAction::Skip if row.target.is_none() => {
                     record_member(&mut report, entry, None, "filtered");
@@ -700,7 +700,8 @@ impl Lane<'_, '_> {
             }
             let absolute = row.target.expect("a planned output has a destination");
             let target = absolute.strip_prefix(&base).unwrap().to_owned();
-            let path = member_output::usable(entry).expect("validated catalog member");
+            // Only link resolution needs the original normalized path.
+            let logical = || member_output::usable(entry).expect("validated catalog member");
             let native = entry.native.as_ref().unwrap();
             let kind = native.kind;
             let index = row.index;
@@ -729,7 +730,7 @@ impl Lane<'_, '_> {
                 );
                 add_mapping(&mut report, &entry.path, &target, &output_prefix);
                 if verified && has_links {
-                    metadata_targets.destination(path, &target, kind, None);
+                    metadata_targets.destination(logical(), &target, kind, None);
                 }
                 if verified && recursive {
                     self.batch.children.borrow_mut().insert(
@@ -746,30 +747,22 @@ impl Lane<'_, '_> {
                 }
                 continue;
             }
+            let member = PlannedMember { ordinal, target };
             if entry.is_dir {
                 if has_links {
-                    metadata_targets.destination(path, &target, EntryKind::Directory, None);
+                    metadata_targets.destination(
+                        logical(),
+                        &member.target,
+                        EntryKind::Directory,
+                        None,
+                    );
                 }
-                metadata_targets.directories.push(PlannedMember {
-                    target,
-                    entry: entry.clone(),
-                });
-                continue;
-            }
-            if kind == EntryKind::File {
+                metadata_targets.directories.push(member);
+            } else if kind == EntryKind::File {
                 if has_links {
-                    metadata_targets.destination(path, &target, kind, Some(index));
+                    metadata_targets.destination(logical(), &member.target, kind, Some(index));
                 }
-                members.insert(
-                    index,
-                    (
-                        PlannedMember {
-                            target,
-                            entry: entry.clone(),
-                        },
-                        plan.overwrite_versions.remove(&index),
-                    ),
-                );
+                members.insert(index, member);
             } else {
                 if kind == EntryKind::SymbolicLink && native.link_target.is_none() {
                     if entry
@@ -785,30 +778,33 @@ impl Lane<'_, '_> {
                     }
                     members.insert(
                         index,
-                        (
-                            PlannedMember {
-                                target: target.clone(),
-                                entry: entry.clone(),
-                            },
-                            None,
-                        ),
+                        PlannedMember {
+                            ordinal,
+                            target: member.target.clone(),
+                        },
                     );
                 }
-                metadata_targets.links.push((
-                    path,
-                    PlannedMember {
-                        target,
-                        entry: entry.clone(),
-                    },
-                ));
+                metadata_targets.links.push((logical(), member));
             }
         }
+        plan.overwrite_versions
+            .retain(|index, _| members.contains_key(index));
+        let publisher = Arc::new(Publisher {
+            base,
+            entries: listing.entries,
+            members,
+            overwrite_versions: plan.overwrite_versions,
+            budget: self.batch.budget.clone(),
+            limits: self.batch.request.limits.clone(),
+            rename: Default::default(),
+            results: Mutex::default(),
+            directories: Mutex::default(),
+        });
         Ok(Targets {
             _locks: (lock, other),
-            base,
+            publisher,
             output_prefix,
             output_path,
-            members,
             metadata: metadata_targets,
             report,
             outputs,
@@ -822,24 +818,14 @@ impl Lane<'_, '_> {
 
 pub(super) struct Publisher {
     base: PathBuf,
-    targets: BTreeMap<u32, PublishTarget>,
+    entries: ArchiveEntries,
+    members: Members,
+    overwrite_versions: BTreeMap<u32, Version>,
     rename: member_output::NoReplace,
     budget: Arc<TaskBudget>,
     limits: ExtractionLimits,
-    state: Mutex<Publication>,
+    results: Mutex<BTreeMap<u32, Result<()>>>,
     directories: Mutex<Directories>,
-}
-
-struct PublishTarget {
-    path: PathBuf,
-    overwrite: Option<Version>,
-    mode: Option<u32>,
-    modified: Option<u64>,
-}
-
-#[derive(Default)]
-struct Publication {
-    results: BTreeMap<u32, Result<()>>,
 }
 
 #[derive(Default)]
@@ -849,49 +835,26 @@ struct Directories {
 }
 
 impl Publisher {
-    fn new(
-        base: PathBuf,
-        members: &Members,
-        budget: Arc<TaskBudget>,
-        limits: ExtractionLimits,
-    ) -> Self {
-        Self {
-            base,
-            targets: members
-                .iter()
-                .filter(|(_, (m, _))| m.entry.native.as_ref().unwrap().kind == EntryKind::File)
-                .map(|(index, (m, overwrite))| {
-                    (
-                        *index,
-                        PublishTarget {
-                            path: m.target.clone(),
-                            overwrite: overwrite.clone(),
-                            mode: m.entry.native.as_ref().unwrap().unix_mode,
-                            modified: m.entry.native.as_ref().unwrap().modified,
-                        },
-                    )
-                })
-                .collect(),
-            budget,
-            limits,
-            rename: Default::default(),
-            state: Mutex::default(),
-            directories: Mutex::default(),
-        }
+    // Payload-backed symlinks are decoded to staging for link validation,
+    // never published as ordinary files by either writer.
+    fn file(&self, index: u32) -> Option<(&PlannedMember, &NativeEntry)> {
+        let member = self.members.get(&index)?;
+        let native = member.native(&self.entries);
+        (native.kind == EntryKind::File).then_some((member, native))
     }
 
     fn publish(&self, index: u32, staged: &Path) {
-        let Some(target) = self.targets.get(&index) else {
+        let Some((target, _)) = self.file(index) else {
             return;
         };
-        if self.state.lock().unwrap().results.contains_key(&index) {
+        if self.results.lock().unwrap().contains_key(&index) {
             return;
         }
         self.commit(index, staged, target, Ok(()));
     }
 
     pub(super) fn publish_bytes(&self, index: u32, bytes: &[u8], staged: &Path) {
-        let Some(target) = self.targets.get(&index) else {
+        let Some((target, native)) = self.file(index) else {
             return;
         };
         let write = || -> io::Result<()> {
@@ -899,13 +862,13 @@ impl Publisher {
             let mut options = fs::OpenOptions::new();
             options.write(true).create_new(true);
             #[cfg(unix)]
-            if let Some(mode) = target.mode.filter(|m| *m != 0) {
+            if let Some(mode) = native.unix_mode.filter(|m| *m != 0) {
                 use std::os::unix::fs::OpenOptionsExt;
                 options.mode(mode & 0o777);
             }
             let mut file = options.open(staged)?;
             file.write_all(bytes)?;
-            let mut mode = target.mode;
+            let mut mode = native.unix_mode;
             #[cfg(unix)]
             if let Some(required) = mode {
                 use std::os::unix::fs::PermissionsExt;
@@ -913,25 +876,25 @@ impl Publisher {
                     mode = None;
                 }
             }
-            smartzip_archive::sevenzip::finish_file(&file, mode, target.modified, true)
+            smartzip_archive::sevenzip::finish_file(&file, mode, native.modified, true)
         };
         self.commit(index, staged, target, write());
     }
 
-    fn commit(&self, index: u32, staged: &Path, target: &PublishTarget, written: io::Result<()>) {
+    fn commit(&self, index: u32, staged: &Path, member: &PlannedMember, written: io::Result<()>) {
         let result = written
             .and_then(|()| {
                 publish(
                     &self.base,
-                    &target.path,
+                    &member.target,
                     staged,
-                    target.overwrite.as_ref(),
+                    self.overwrite_versions.get(&index),
                     &self.rename,
                     |parent| self.directory(parent),
                 )
             })
-            .map_err(|error| io_at(&self.base.join(&target.path), error));
-        self.state.lock().unwrap().results.insert(index, result);
+            .map_err(|error| io_at(&self.base.join(&member.target), error));
+        self.results.lock().unwrap().insert(index, result);
     }
 
     fn directory(&self, path: &Path) -> io::Result<()> {
@@ -965,10 +928,9 @@ impl Publisher {
     }
 
     fn failed_writes(&self) -> Vec<u32> {
-        self.state
+        self.results
             .lock()
             .unwrap()
-            .results
             .iter()
             .filter_map(|(&index, result)| result.is_err().then_some(index))
             .collect()
@@ -1032,16 +994,15 @@ impl Publisher {
     }
 
     fn has_output(&self) -> bool {
-        self.state
+        self.results
             .lock()
             .unwrap()
-            .results
             .values()
             .any(std::result::Result::is_ok)
     }
 
     fn take_results(&self) -> BTreeMap<u32, Result<()>> {
-        std::mem::take(&mut self.state.lock().unwrap().results)
+        std::mem::take(&mut self.results.lock().unwrap())
     }
 }
 
@@ -1054,15 +1015,17 @@ fn publish_metadata(
     failures: &mut Vec<MemberFailure>,
 ) {
     for dir in &metadata.directories {
+        let entry = &publisher.entries[dir.ordinal];
         let path = publisher.base.join(&dir.target);
         if let Err(error) = publisher.directory(&dir.target) {
-            failures.push(MemberFailure::from_error(&dir.entry, &io_at(&path, error)));
+            failures.push(MemberFailure::from_error(entry, &io_at(&path, error)));
         } else {
-            record_member(report, &dir.entry, Some(&path), "directory");
+            record_member(report, entry, Some(&path), "directory");
         }
     }
     for (logical, member) in metadata.links {
-        let native = member.entry.native.as_ref().unwrap();
+        let entry = &publisher.entries[member.ordinal];
+        let native = entry.native.as_ref().unwrap();
         if native.link_target.is_none()
             && failures
                 .iter()
@@ -1091,15 +1054,15 @@ fn publish_metadata(
         let result = match safe {
             Some(dest) => publish_link(publisher, &member.target, dest, hard),
             None => Err(SmartZipError::UnsafeArchivePath {
-                entry: member.entry.path.display().to_string(),
+                entry: entry.path.display().to_string(),
             }),
         };
         match result {
             Ok(()) => {
                 report.written += 1;
-                record_member(report, &member.entry, Some(&absolute), "written");
+                record_member(report, entry, Some(&absolute), "written");
             }
-            Err(error) => failures.push(MemberFailure::from_error(&member.entry, &error)),
+            Err(error) => failures.push(MemberFailure::from_error(entry, &error)),
         }
     }
     // Children are written before archived modes and timestamps are applied.
@@ -1111,7 +1074,8 @@ fn publish_metadata(
         if !cache.created.contains(&dir.target) {
             continue;
         }
-        let Some(native) = dir.entry.native.as_ref() else {
+        let entry = &publisher.entries[dir.ordinal];
+        let Some(native) = entry.native.as_ref() else {
             continue;
         };
         if native.modified.is_none() && native.unix_mode.is_none() {
@@ -1119,7 +1083,7 @@ fn publish_metadata(
         }
         let path = publisher.base.join(&dir.target);
         if let Err(error) = restore_directory(&path, native) {
-            failures.push(MemberFailure::from_error(&dir.entry, &io_at(&path, error)));
+            failures.push(MemberFailure::from_error(entry, &io_at(&path, error)));
         }
     }
 }
@@ -1301,4 +1265,55 @@ fn parents_safe(base: &Path, relative: &Path) -> Result<bool> {
         }
     }
     Ok(true)
+}
+
+#[test]
+fn both_writers_use_native_identity_and_leave_link_payloads_in_staging() {
+    let tmp = tempfile::tempdir().unwrap();
+    let base = tmp.path();
+    let entry = |index: u32, kind: &str| {
+        serde_json::json!({
+            "path":"same", "is_dir":false,
+            "native":{"reference":{"catalog_id":"v","index":index},"kind":kind}
+        })
+    };
+    let publisher = Publisher {
+        base: base.into(),
+        entries: serde_json::from_value(serde_json::json!([
+            entry(7, "File"),
+            entry(0, "SymbolicLink"),
+            entry(1, "File")
+        ]))
+        .unwrap(),
+        members: [(7, 0, "one"), (0, 1, "link"), (1, 2, "two")]
+            .into_iter()
+            .map(|(index, ordinal, name)| {
+                (
+                    index,
+                    PlannedMember {
+                        ordinal,
+                        target: name.into(),
+                    },
+                )
+            })
+            .collect(),
+        overwrite_versions: Default::default(),
+        rename: Default::default(),
+        budget: Default::default(),
+        limits: Default::default(),
+        results: Default::default(),
+        directories: Default::default(),
+    };
+    let staged = base.join("staged");
+    fs::write(&staged, b"first").unwrap();
+    publisher.publish(7, &staged);
+    publisher.publish_bytes(1, b"second", &staged);
+    publisher.publish_bytes(0, b"not a file", &staged);
+    assert!(!staged.exists());
+    fs::write(&staged, b"one").unwrap();
+    publisher.publish(0, &staged);
+    assert!(!base.join("link").exists());
+    assert_eq!(fs::read(staged).unwrap(), b"one");
+    assert_eq!(fs::read(base.join("one")).unwrap(), b"first");
+    assert_eq!(fs::read(base.join("two")).unwrap(), b"second");
 }

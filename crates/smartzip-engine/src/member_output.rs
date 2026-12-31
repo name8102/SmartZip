@@ -7,11 +7,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(crate) struct PlannedMember {
-    pub entry: ArchiveEntry,
-    pub target: PathBuf,
-}
-
 pub(crate) fn usable(entry: &ArchiveEntry) -> Option<PathBuf> {
     if entry
         .native

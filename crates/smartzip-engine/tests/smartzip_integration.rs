@@ -529,168 +529,59 @@ async fn test_nested_archive_recycle_failure_warns_and_preserves_success() {
 }
 
 #[tokio::test]
-async fn test_engine_extract_password_archive() {
-    let archive = fixture_path("pass_cn.zip");
-
-    let backend = backend();
+async fn only_a_verified_password_survives_for_the_next_extraction() {
     let db = SmartZipDb::in_memory().unwrap();
-    let service = PasswordService::new(PasswordRepository::new(db.connection()));
-
-    // Pre-register the correct password in the database
-    service.add_password("中文密码123", "test", false).unwrap();
-
-    let engine = SmartZipEngine::default();
-    let output = TempDir::new().unwrap();
-
-    let result = engine
-        .extract(
-            &backend,
-            &service,
-            ExtractWorkflowRequest {
-                inputs: vec![archive.clone()],
-                output_dir: output.path().to_path_buf(),
-                recursion_limit: Some(1),
-                encoding_mode: EncodingMode::Auto,
-                scanner: ScannerConfig::default(),
-                password_candidates: PasswordCandidateRequest::default(),
-                layout_policy: smartzip_engine::layout::OutputLayoutPolicy::default(),
-                single_root_name_policy: smartzip_engine::layout::SingleRootNamePolicy::default(),
-                embedded_scan_mode: smartzip_core::EmbeddedScanMode::default(),
-                force: false,
-                limits: Default::default(),
-            },
-            smartzip_engine::ExtractInteraction {
-                duplicate: None,
-                password: None,
-                output: None,
-                ..Default::default()
-            },
-            smartzip_engine::ExtractObserver {
-                ..Default::default()
-            },
-        )
-        .await;
-
-    assert!(
-        result.is_ok(),
-        "engine extract for password archive failed: {result:?}"
-    );
-
-    let workflow_result = result.unwrap();
-    assert_eq!(
-        workflow_result.processed.len(),
-        1,
-        "expected 1 processed, got {:?}",
-        workflow_result.processed
-    );
-    assert!(
-        workflow_result.skipped.is_empty(),
-        "expected 0 skipped, got {:?}",
-        workflow_result.skipped
-    );
-}
-
-#[tokio::test]
-async fn test_engine_wrong_manual_password_is_not_saved_to_database() {
-    let archive = fixture_path("pass_cn.zip");
-
-    let backend = backend();
-    let db = SmartZipDb::in_memory().unwrap();
-    let service = PasswordService::new(PasswordRepository::new(db.connection()));
-    let engine = SmartZipEngine::default();
-    let output = TempDir::new().unwrap();
-
-    let result = engine
-        .extract(
-            &backend,
-            &service,
-            ExtractWorkflowRequest {
-                inputs: vec![archive],
-                output_dir: output.path().to_path_buf(),
-                recursion_limit: Some(1),
-                encoding_mode: EncodingMode::Auto,
-                scanner: ScannerConfig::default(),
-                password_candidates: PasswordCandidateRequest {
-                    manual: vec!["wrong-password".into()],
-                    include_empty: false,
-                },
-                layout_policy: smartzip_engine::layout::OutputLayoutPolicy::default(),
-                single_root_name_policy: smartzip_engine::layout::SingleRootNamePolicy::default(),
-                embedded_scan_mode: smartzip_core::EmbeddedScanMode::default(),
-                force: false,
-                limits: Default::default(),
-            },
-            smartzip_engine::ExtractInteraction {
-                duplicate: None,
-                password: None,
-                output: None,
-                ..Default::default()
-            },
-            smartzip_engine::ExtractObserver {
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-
-    assert!(result.processed.is_empty());
-    assert_eq!(result.failed_count, 1);
-
     let repo = PasswordRepository::new(db.connection());
-    assert!(repo.get_by_value("wrong-password").unwrap().is_none());
-}
-
-#[tokio::test]
-async fn test_engine_successful_manual_password_is_saved_to_database() {
-    let archive = fixture_path("pass_cn.zip");
-
-    let backend = backend();
-    let db = SmartZipDb::in_memory().unwrap();
-    let service = PasswordService::new(PasswordRepository::new(db.connection()));
-    let engine = SmartZipEngine::default();
-    let output = TempDir::new().unwrap();
-
-    let result = engine
-        .extract(
-            &backend,
-            &service,
-            ExtractWorkflowRequest {
-                inputs: vec![archive],
-                output_dir: output.path().to_path_buf(),
-                recursion_limit: Some(1),
-                encoding_mode: EncodingMode::Auto,
-                scanner: ScannerConfig::default(),
-                password_candidates: PasswordCandidateRequest {
-                    manual: vec!["中文密码123".into()],
-                    include_empty: false,
+    // Each run has a fresh engine and destination, so neither an in-memory
+    // credential nor incremental reuse can explain the final successful read.
+    for manual in [Some("wrong-password"), Some("中文密码123"), None] {
+        let output = TempDir::new().unwrap();
+        let service = PasswordService::new(PasswordRepository::new(db.connection()));
+        let result = SmartZipEngine::default()
+            .extract(
+                &backend(),
+                &service,
+                ExtractWorkflowRequest {
+                    inputs: vec![fixture_path("pass_cn.zip")],
+                    output_dir: output.path().into(),
+                    recursion_limit: Some(1),
+                    encoding_mode: EncodingMode::Auto,
+                    scanner: Default::default(),
+                    password_candidates: PasswordCandidateRequest {
+                        manual: manual.into_iter().map(str::to_owned).collect(),
+                        include_empty: false,
+                    },
+                    layout_policy: Default::default(),
+                    single_root_name_policy: Default::default(),
+                    embedded_scan_mode: Default::default(),
+                    force: false,
+                    limits: Default::default(),
                 },
-                layout_policy: smartzip_engine::layout::OutputLayoutPolicy::default(),
-                single_root_name_policy: smartzip_engine::layout::SingleRootNamePolicy::default(),
-                embedded_scan_mode: smartzip_core::EmbeddedScanMode::default(),
-                force: false,
-                limits: Default::default(),
-            },
-            smartzip_engine::ExtractInteraction {
-                duplicate: None,
-                password: None,
-                output: None,
-                ..Default::default()
-            },
-            smartzip_engine::ExtractObserver {
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-
-    assert_eq!(result.processed.len(), 1);
-
-    let repo = PasswordRepository::new(db.connection());
-    let saved = repo.get_by_value("中文密码123").unwrap();
-    assert!(
-        saved.is_some(),
-        "successful manual password should be persisted"
-    );
+                Default::default(),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        assert!(repo.get_by_value("wrong-password").unwrap().is_none());
+        let file = find_file(output.path(), "文档.txt");
+        if manual == Some("wrong-password") {
+            assert!(file.is_none());
+            assert!(result.processed.is_empty());
+            assert_eq!(result.failed_count, 1);
+            assert!(result.archive_results[0]
+                .member_failures
+                .iter()
+                .any(|m| m.reason.contains("wrong password")));
+        } else {
+            assert!(repo.get_by_value("中文密码123").unwrap().is_some());
+            assert_eq!(result.processed.len(), 1);
+            assert!(result.skipped.is_empty());
+            assert_eq!(
+                std::fs::read_to_string(file.unwrap()).unwrap(),
+                "这是中文密码保护的 zip 文件内容。\n"
+            );
+        }
+    }
 }
 
 struct StaticPasswordPrompter {
@@ -977,57 +868,6 @@ async fn test_engine_respects_recursion_limit() {
         .enqueued
         .iter()
         .any(|candidate| candidate.path.ends_with("L3.zip")));
-}
-
-#[tokio::test]
-async fn test_engine_reports_wrong_password_as_failure() {
-    let archive = fixture_path("pass_cn.zip");
-
-    let backend = backend();
-    let db = SmartZipDb::in_memory().unwrap();
-    let service = PasswordService::new(PasswordRepository::new(db.connection()));
-    let engine = SmartZipEngine::default();
-    let output = TempDir::new().unwrap();
-
-    let result = engine
-        .extract(
-            &backend,
-            &service,
-            ExtractWorkflowRequest {
-                inputs: vec![archive.clone()],
-                output_dir: output.path().to_path_buf(),
-                recursion_limit: Some(1),
-                encoding_mode: EncodingMode::Auto,
-                scanner: ScannerConfig::default(),
-                password_candidates: PasswordCandidateRequest {
-                    manual: vec!["wrong-password".into()],
-                    include_empty: false,
-                },
-                layout_policy: smartzip_engine::layout::OutputLayoutPolicy::default(),
-                single_root_name_policy: smartzip_engine::layout::SingleRootNamePolicy::default(),
-                embedded_scan_mode: smartzip_core::EmbeddedScanMode::default(),
-                force: false,
-                limits: Default::default(),
-            },
-            smartzip_engine::ExtractInteraction {
-                duplicate: None,
-                password: None,
-                output: None,
-                ..Default::default()
-            },
-            smartzip_engine::ExtractObserver {
-                ..Default::default()
-            },
-        )
-        .await
-        .unwrap();
-
-    assert!(result.processed.is_empty());
-    assert_eq!(result.failed_count, 1);
-    assert!(result.archive_results[0]
-        .member_failures
-        .iter()
-        .any(|m| m.reason.contains("wrong password")));
 }
 
 // ── Format detection (rstest parametrized) ────────────────────────────────
