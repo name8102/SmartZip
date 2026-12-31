@@ -14,7 +14,9 @@ nix build .#smartzip
 ./result/bin/smartzip doctor
 ```
 
-包内提供 `smartzip`、`smartzip-gui`、`smartzip-archive-worker`、`smartzip-stream` 和官方 7-Zip 26.06 全格式原生库（含 RAR 解码器），两个入口的 wrapper 设置库与 worker 的绝对路径，不依赖 7-Zip CLI。固定源码、许可证与本地重建方式见[原生 7-Zip 说明](native-sevenzip.md)。GUI 入口还提供 X11/Wayland、字体、Vulkan/OpenGL 动态库和桌面集成命令。归档媒体由 PATH 中的 mpv 或包内的原版播放器打开；播放器禁用脚本和 yt-dlp，不需要额外的下载器或脚本运行时。桌面文件声明支持的归档 MIME 类型与快速解压操作，不设置默认文件关联。配置、数据库和任务历史继续使用原来的 XDG 路径。
+包内提供 `smartzip`、`smartzip-gui`、`smartzip-archive-worker`、`smartzip-stream` 和官方 7-Zip 26.06 全格式原生库（含 RAR 解码器），两个入口的 wrapper 设置库与 worker 的绝对路径，不依赖 7-Zip CLI。固定源码、许可证与本地重建方式见[原生 7-Zip 说明](native-sevenzip.md)。GUI 入口还提供 X11/Wayland、字体、Vulkan/OpenGL 动态库和桌面集成命令。归档媒体由 PATH 中的 mpv 或包内的 mpv 可执行文件打开；播放器禁用脚本和 yt-dlp，不需要额外的下载器或脚本运行时。桌面文件声明支持的归档 MIME 类型与快速解压操作，不设置默认文件关联。配置、数据库和任务历史继续使用原来的 XDG 路径。
+
+Linux 的 `lib.mediaRuntime pkgs` 由 SmartZip、FileFlux 与 Browser 共用。每个应用用自己固定的 nixpkgs 生成 `mpv` 或 `libmpv`；不要跨版本替换动态库。播放器使用 PipeWire 时只做音频客户端，设备、会话和视频采集归宿主机管理。升级时检查原生音频输出、视频解码和运行闭包，避免把整套服务端及第二份编解码库带回来。
 
 安装到当前用户的 Nix profile：
 

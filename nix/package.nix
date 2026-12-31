@@ -5,11 +5,9 @@
   symlinkJoin,
   dependencies,
   makeBinaryWrapper,
-  runCommandLocal,
   makeDesktopItem,
   sevenzip,
   xdg-utils,
-  mpv-unwrapped,
   desktop-file-utils,
   withGui ? true,
 }:
@@ -24,11 +22,7 @@ let
     inherit version;
     gui = true;
   };
-  # Media playback disables scripts and yt-dlp. Only the player executable
-  # is needed, not umpv, the libmpv SDK, or the downloader's JS runtime.
-  player = runCommandLocal "smartzip-player-${mpv-unwrapped.version}" { } ''
-    install -Dm755 ${mpv-unwrapped}/bin/mpv "$out/bin/mpv"
-  '';
+  player = (callPackage ./media-runtime.nix { }).mpv;
   archiveTypes = builtins.fromJSON (builtins.readFile ../resources/file-types.json);
   desktop = makeDesktopItem {
     name = "org.smartzip.SmartZip";

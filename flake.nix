@@ -74,6 +74,8 @@
         };
     in
     {
+      lib.mediaRuntime = pkgs: pkgs.callPackage ./nix/media-runtime.nix { };
+
       packages = forAllSystems (
         system:
         let
