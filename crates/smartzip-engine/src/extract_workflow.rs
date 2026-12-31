@@ -32,7 +32,7 @@ use smartzip_passwords::{PasswordCandidate, PasswordService, PasswordSource};
 use smartzip_platform::storage::{StorageInfo, StorageProbe};
 use std::{
     cell::RefCell,
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{HashMap, HashSet},
     fs, io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -539,92 +539,95 @@ impl Lane<'_, '_> {
         let mut consumed = HashSet::new();
         let mut all = Vec::new();
         for input in inputs {
-            let root = ExtractionCandidate::root(input.clone());
             if consumed.contains(&input) {
+                let root = ExtractionCandidate::root(input);
                 all.push(ArchiveResult::new(root, "batch_duplicate"));
                 continue;
             }
             let start = all.len();
             let mut sources_to_recycle = Vec::new();
             let mut expanded = HashSet::new();
-            let mut queue = VecDeque::from([(root, None, None)]);
-            while let Some((candidate, parent, volumes)) = queue.pop_front() {
-                if self.control.token.is_cancelled() {
-                    all.push(ArchiveResult::new(candidate, "not_executed"));
-                    continue;
-                }
-                let key = (
-                    candidate.path.clone(),
-                    candidate.embedded_offset.unwrap_or(0),
-                );
-                if consumed.contains(&candidate.path) || !seen.insert(key) {
-                    all.push(ArchiveResult::new(candidate, "batch_duplicate"));
-                    continue;
-                }
-                let depth = candidate.depth;
-                let outcomes = match self.process(&candidate, volumes.as_deref()).await {
-                    Ok(results) => results,
-                    Err(error) => vec![self.failure(candidate, error)],
-                };
-                for (mut report, outputs, sources) in outcomes {
-                    report.parent = parent.clone();
-                    if self.batch.engine.report_manifest
-                        && depth != 0
-                        && report.status == "extracted"
-                    {
-                        expanded.insert(report.candidate.path.clone());
-                        expanded.extend(report.volumes.iter().cloned());
+            let mut queue = smartzip_sdk::schedule::Schedule::new(
+                vec![input],
+                (None::<PathBuf>, None),
+                self.batch.request.recursion_limit,
+            );
+            while let Some(batch) = queue.pop() {
+                let (parent, volumes) = batch.context;
+                let depth = batch.depth;
+                for path in batch.siblings {
+                    let mut candidate = ExtractionCandidate::root(path);
+                    if depth != 0 {
+                        candidate.depth = depth;
+                        candidate.source = CandidateSource::ExtractedFile;
                     }
-                    consumed.extend(report.volumes.iter().cloned());
-                    self.record(&report);
-                    sources_to_recycle.extend(sources);
-                    if !self.control.token.is_cancelled()
-                        && self
-                            .batch
-                            .request
-                            .recursion_limit
-                            .is_none_or(|limit| depth < limit)
-                    {
-                        // Never discover siblings on disk for a nested selection.
-                        // Share one index per layer, built only for possible volumes.
-                        let volumes = (self
-                            .config()
-                            .is_none_or(|c| c.extraction.volumes.auto_discover)
-                            && outputs.iter().any(|path| has_volume_ordinal(path)))
-                        .then(|| {
-                            std::rc::Rc::new(RefCell::new(VolumeResolver::for_selection(&outputs)))
-                        });
-                        for path in outputs {
-                            // Apply only to descendants: an explicit root still uses
-                            // signature detection even when its suffix is misleading.
-                            let keep =
-                                path.extension()
-                                    .and_then(|s| s.to_str())
-                                    .is_some_and(|ext| {
-                                        self.config().is_some_and(|cfg| {
-                                            cfg.extraction.recursion.keep_extensions.iter().any(
-                                                |suffix| {
-                                                    ext.eq_ignore_ascii_case(
-                                                        suffix.trim_start_matches('.'),
-                                                    )
-                                                },
-                                            )
-                                        })
-                                    });
-                            if keep || consumed.contains(&path) {
-                                continue;
-                            }
-                            let mut child = ExtractionCandidate::root(path);
-                            child.depth = depth + 1;
-                            child.source = CandidateSource::ExtractedFile;
-                            queue.push_back((
-                                child,
-                                Some(report.candidate.path.clone()),
-                                volumes.clone(),
-                            ));
+                    if self.control.token.is_cancelled() {
+                        all.push(ArchiveResult::new(candidate, "not_executed"));
+                        continue;
+                    }
+                    let key = (
+                        candidate.path.clone(),
+                        candidate.embedded_offset.unwrap_or(0),
+                    );
+                    if consumed.contains(&candidate.path) || !seen.insert(key) {
+                        all.push(ArchiveResult::new(candidate, "batch_duplicate"));
+                        continue;
+                    }
+                    let outcomes = match self.process(&candidate, volumes.as_ref()).await {
+                        Ok(results) => results,
+                        Err(error) => vec![self.failure(candidate, error)],
+                    };
+                    for (mut report, outputs, sources) in outcomes {
+                        report.parent = parent.clone();
+                        if self.batch.engine.report_manifest
+                            && depth != 0
+                            && report.status == "extracted"
+                        {
+                            expanded.insert(report.candidate.path.clone());
+                            expanded.extend(report.volumes.iter().cloned());
                         }
+                        consumed.extend(report.volumes.iter().cloned());
+                        self.record(&report);
+                        sources_to_recycle.extend(sources);
+                        if !self.control.token.is_cancelled() && queue.can_descend(depth) {
+                            // Never discover siblings on disk for a nested selection.
+                            // Share one index per layer, built only for possible volumes.
+                            let volumes = (self
+                                .config()
+                                .is_none_or(|c| c.extraction.volumes.auto_discover)
+                                && outputs.iter().any(|path| has_volume_ordinal(path)))
+                            .then(|| {
+                                RefCell::new(VolumeResolver::for_selection(&outputs))
+                            });
+                            let mut outputs = outputs;
+                            outputs.retain(|path| {
+                                // Apply only to descendants: an explicit root still uses
+                                // signature detection even when its suffix is misleading.
+                                let keep =
+                                    path.extension()
+                                        .and_then(|s| s.to_str())
+                                        .is_some_and(|ext| {
+                                            self.config().is_some_and(|cfg| {
+                                                cfg.extraction.recursion.keep_extensions.iter().any(
+                                                    |suffix| {
+                                                        ext.eq_ignore_ascii_case(
+                                                            suffix.trim_start_matches('.'),
+                                                        )
+                                                    },
+                                                )
+                                            })
+                                        });
+                                !keep && !consumed.contains(path)
+                            });
+                            queue.children(
+                                depth,
+                                outputs,
+                                (Some(report.candidate.path.clone()), volumes),
+                                PathBuf::as_path,
+                            );
+                        }
+                        all.push(report);
                     }
-                    all.push(report);
                 }
             }
             let mut removed = HashSet::new();

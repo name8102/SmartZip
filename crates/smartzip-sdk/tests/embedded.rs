@@ -167,7 +167,9 @@ fn deliver_every_payload_of_one_carrier() -> anyhow::Result<()> {
                 .await?;
             assert_eq!(expanded.files.len(), 3);
             assert!(expanded.files.iter().all(|file| *file.sources == [0]));
-            assert_eq!(fs::read_to_string(&expanded.files[1].path)?, "first");
+            assert_eq!(fs::read(&expanded.files[0].path)?, inner[0]);
+            assert_eq!(fs::read(&expanded.files[1].path)?, inner[1]);
+            assert_eq!(fs::read_to_string(&expanded.files[2].path)?, "first");
             drop(expanded);
             assert_eq!(fs::read_dir(&stage)?.count(), 0);
             fs::write(&carrier, &inner[0])?;
@@ -305,6 +307,103 @@ fn automatic_and_host_driven_depth_and_payload_limits_agree() -> anyhow::Result<
                         let mut files = result?;
                         files.sort();
                         assert_eq!(files, [b"first".to_vec(), b"second".to_vec()]);
+                    }
+                }
+                assert_eq!(fs::read_dir(&stage)?.count(), 0);
+            }
+            Ok(())
+        })
+}
+
+#[test]
+#[ignore = "set SMARTZIP to the matching CLI built alongside its native worker"]
+fn branching_selection_is_breadth_first_and_charged_as_one_tree() -> anyhow::Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().canonicalize()?;
+    let stage = dir.join("stage");
+    fs::create_dir(&stage)?;
+    let branches = dir.join("branches");
+    fs::create_dir(&branches)?;
+    for name in ["z", "a"] {
+        fs::write(dir.join(name), name)?;
+        let inner = format!("inner-{name}.zip");
+        pack(&dir, name, &inner)?;
+        pack(&dir, &inner, &format!("branches/{name}.zip"))?;
+    }
+    pack(&dir, "branches", "outer.zip")?;
+    let client = Client::new(dir.join("state"));
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            let groups = client.groups(&[dir.join("outer.zip")]).await?;
+            for (depth, nested) in [(1, 2), (2, 3), (2, 4)] {
+                let client = client.clone().with_limits(Limits {
+                    depth,
+                    nested,
+                    ..Default::default()
+                });
+                let fixed = client
+                    .extract(
+                        &groups[0],
+                        &stage,
+                        None,
+                        Extraction {
+                            traversal: Traversal::Recursive,
+                            ..Default::default()
+                        },
+                    )
+                    .await;
+                let mut visited = vec![];
+                let host = client
+                    .expand(
+                        Selection::Identified(&groups[0]),
+                        &stage,
+                        None,
+                        async { Ok(None) },
+                        |layer| {
+                            visited.push(
+                                layer.group.paths()[0]
+                                    .file_name()
+                                    .unwrap()
+                                    .to_str()
+                                    .unwrap()
+                                    .to_owned(),
+                            );
+                            Ok(Decision::Open)
+                        },
+                    )
+                    .await;
+                assert_eq!(
+                    visited,
+                    ["a.zip", "z.zip", "inner-a.zip", "inner-z.zip"][..2 * depth]
+                );
+                if nested == 3 {
+                    for error in [fixed.err().unwrap(), host.err().unwrap()] {
+                        assert_eq!(
+                            error.downcast_ref::<ServiceFailure>().unwrap().category,
+                            "resource_limit"
+                        );
+                    }
+                } else {
+                    let host = host?;
+                    assert!(host.files.iter().all(|f| &*f.sources == [0]));
+                    let mut actual = host
+                        .files
+                        .iter()
+                        .map(|f| fs::read(&f.path))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    let mut expected = fixed?
+                        .files
+                        .iter()
+                        .map(|(p, _)| fs::read(p))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    actual.sort();
+                    expected.sort();
+                    assert_eq!(actual, expected);
+                    assert_eq!(actual.len(), 2);
+                    if depth == 2 {
+                        assert_eq!(actual, [b"a", b"z"]);
                     }
                 }
                 assert_eq!(fs::read_dir(&stage)?.count(), 0);

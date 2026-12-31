@@ -19,6 +19,7 @@ smartzip-encoding.workspace = true
 smartzip-passwords.workspace = true
 smartzip-platform.workspace = true
 smartzip-scanner.workspace = true
+smartzip-sdk.workspace = true
 futures-util.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true

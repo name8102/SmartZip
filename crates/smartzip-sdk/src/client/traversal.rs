@@ -171,16 +171,13 @@ impl<F: Future<Output = Result<Option<String>>>> Walk<F> {
 }
 
 struct Frame {
-    groups: Vec<Group>,
     base: PathBuf,
     prefix: PathBuf,
     sources: Option<Arc<[usize]>>,
-    depth: usize,
-    next: usize,
 }
 impl Frame {
     fn relative(&self, path: &Path) -> Result<PathBuf> {
-        Ok(if self.depth == 0 {
+        Ok(if self.sources.is_none() {
             PathBuf::from(path.file_name().context("缺少来源文件名")?)
         } else {
             self.prefix.join(path.strip_prefix(&self.base)?)
@@ -213,87 +210,89 @@ impl Client {
             files: Vec::new(),
             stage: None,
         };
-        let mut stack = vec![Frame {
+        let mut queue = crate::schedule::Schedule::new(
             groups,
-            base: PathBuf::new(),
-            prefix: PathBuf::new(),
-            sources: None,
-            depth: 0,
-            next: 0,
-        }];
-        while let Some(frame) = stack.last_mut() {
-            let Some(group) = frame.groups.get(frame.next) else {
-                stack.pop();
-                continue;
-            };
-            group.validate()?;
-            frame.next += 1;
-            let depth = frame.depth;
-            let sources = match &frame.sources {
-                Some(sources) => sources.clone(),
-                None => {
-                    let mut positions = group.paths().iter().map(|p| index[p]).collect::<Vec<_>>();
-                    positions.sort_unstable();
-                    positions.into()
+            Frame {
+                base: PathBuf::new(),
+                prefix: PathBuf::new(),
+                sources: None,
+            },
+            Some(self.limits.depth),
+        );
+        while let Some(batch) = queue.pop() {
+            let frame = batch.context;
+            let depth = batch.depth;
+            for group in &batch.siblings {
+                group.validate()?;
+                let sources = match &frame.sources {
+                    Some(sources) => sources.clone(),
+                    None => {
+                        let mut positions =
+                            group.paths().iter().map(|p| index[p]).collect::<Vec<_>>();
+                        positions.sort_unstable();
+                        positions.into()
+                    }
+                };
+                let decision = if batch.leaf_only {
+                    Decision::Keep
+                } else if depth == 0 && identified {
+                    Decision::Open
+                } else {
+                    decide(Layer {
+                        depth,
+                        group,
+                        siblings: &batch.siblings,
+                    })?
+                };
+                let open = walk.should_open(group, decision, depth).await?;
+                if !open || matches!(decision, Decision::OpenAndKeep) {
+                    for path in group.paths() {
+                        out.files.push(Leaf {
+                            path: path.clone(),
+                            relative: frame.relative(path)?,
+                            sources: sources.clone(),
+                            extracted: depth != 0,
+                        });
+                    }
                 }
-            };
-            let decision = if depth > self.limits.depth {
-                Decision::Keep
-            } else if depth == 0 && identified {
-                Decision::Open
-            } else {
-                decide(Layer {
+                if !open {
+                    continue;
+                }
+                let prefix = if depth == 0 {
+                    PathBuf::new()
+                } else {
+                    frame.relative(&group.paths()[0])?.with_extension("")
+                };
+                if out.stage.is_none() {
+                    ensure!(
+                        parent.canonicalize()? == parent,
+                        "解压目录包含链接或相对路径"
+                    );
+                    out.stage = Some(
+                        tempfile::Builder::new()
+                            .prefix(STAGE_PREFIX)
+                            .rand_bytes(24)
+                            .tempdir_in(parent)?,
+                    );
+                }
+                let mut delivery = walk
+                    .open(group, out.directory().unwrap(), depth, true, decision)
+                    .await?;
+                let groups = delivery.groups.take().context("缺少同层分组")?;
+                let base = delivery.root.clone();
+                // Transfer ownership to the outer guard, never to a child callback.
+                delivery.keep();
+                queue.children(
                     depth,
-                    group,
-                    siblings: &frame.groups,
-                })?
-            };
-            let open = walk.should_open(group, decision, depth).await?;
-            if !open || matches!(decision, Decision::OpenAndKeep) {
-                for path in group.paths() {
-                    out.files.push(Leaf {
-                        path: path.clone(),
-                        relative: frame.relative(path)?,
-                        sources: sources.clone(),
-                        extracted: depth != 0,
-                    });
-                }
-            }
-            if !open {
-                continue;
-            }
-            let prefix = if depth == 0 {
-                PathBuf::new()
-            } else {
-                frame.relative(&group.paths()[0])?.with_extension("")
-            };
-            if out.stage.is_none() {
-                ensure!(
-                    parent.canonicalize()? == parent,
-                    "解压目录包含链接或相对路径"
-                );
-                out.stage = Some(
-                    tempfile::Builder::new()
-                        .prefix(STAGE_PREFIX)
-                        .rand_bytes(24)
-                        .tempdir_in(parent)?,
+                    groups,
+                    Frame {
+                        base,
+                        prefix,
+                        sources: Some(sources),
+                    },
+                    |group| &group.inputs[0],
                 );
             }
-            let mut delivery = walk
-                .open(group, out.directory().unwrap(), depth, true, decision)
-                .await?;
-            let groups = delivery.groups.take().context("缺少同层分组")?;
-            let base = delivery.root.clone();
-            // Transfer ownership to the outer guard, never to a child callback.
-            delivery.keep();
-            stack.push(Frame {
-                groups,
-                base,
-                prefix,
-                sources: Some(sources),
-                depth: depth + 1,
-                next: 0,
-            });
         }
         self.checkpoint().await?;
         Ok(out)

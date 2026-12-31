@@ -4,6 +4,7 @@
 #[cfg(all(feature = "client", unix))]
 pub mod client;
 pub mod probe;
+pub mod schedule;
 #[cfg(all(feature = "stream", unix))]
 pub mod stream;
 use serde::{Deserialize, Serialize};
