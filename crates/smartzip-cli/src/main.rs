@@ -1780,6 +1780,7 @@ mod tests {
             ..candidate.clone()
         };
         let result = ExtractWorkflowResult {
+            usage: None,
             archive_results: vec![],
             duplicates: vec![],
             not_executed: vec![],

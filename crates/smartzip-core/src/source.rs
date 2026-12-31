@@ -15,14 +15,4 @@ pub struct ArchiveInput {
 /// Admission before an archive backend creates entries or writes output bytes.
 pub trait OutputBudget: Send + Sync {
     fn reserve(&self, files: u64, bytes: u64) -> crate::Result<()>;
-
-    /// Release failed-backend usage only after its private output has been removed.
-    fn reset_attempt_usage(&self) -> crate::Result<()> {
-        Ok(())
-    }
-
-    /// Unlimited attempts avoid a parent/worker round trip for every write.
-    fn requires_admission(&self) -> bool {
-        true
-    }
 }

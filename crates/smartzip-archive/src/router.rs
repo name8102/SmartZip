@@ -533,9 +533,6 @@ impl BackendRouter {
                     }
                     if index + 1 < plan.candidates.len() {
                         clear_attempt_output(&request.output_dir)?;
-                        if let Some(budget) = context.output_budget() {
-                            budget.reset_attempt_usage()?;
-                        }
                         self.emit(
                             context.as_ref(),
                             RouteEvent::BackendAttemptCleaned {

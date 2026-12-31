@@ -3,7 +3,7 @@ use super::{
     has_volume_ordinal, io_at, password_error, ChildSource, Lane, Placement, SourceSnapshot,
 };
 use crate::{
-    budget::{ExtractionLimits, TaskBudget, Usage},
+    budget::{ExtractionLimits, TaskBudget},
     member_output::{self, Names, PlannedMember},
     storage_admission::{archive_paths, IoPlan},
     task_manager::OutputLock,
@@ -220,10 +220,14 @@ impl Lane<'_, '_> {
                 .prefix(".smartzip-")
                 .tempdir_in(&base)
                 .map_err(|e| io_at(&base, e))?;
-            let reservation = self.batch.budget.reserve_attempt();
-            let mut attempt_context = context.clone().with_member_results().with_output_budget(
-                reservation.output_budget(&self.batch.request.limits, temp.path()),
-            );
+            let mut attempt_context = context.clone().with_member_results();
+            if let Some(meter) = self
+                .batch
+                .budget
+                .output_budget(&self.batch.request.limits, temp.path())
+            {
+                attempt_context = attempt_context.with_output_budget(meter);
+            }
             {
                 let writer = publisher.clone();
                 attempt_context =
@@ -293,7 +297,6 @@ impl Lane<'_, '_> {
                             detail: "backend does not report member results".into(),
                         });
                     };
-                    let mut usage = publisher.usage(&outcome.verified);
                     if self.batch.engine.keep_incomplete
                         && !self.control.token.is_cancelled()
                         && !outcome.retry_password
@@ -328,9 +331,7 @@ impl Lane<'_, '_> {
                                 &member.target,
                                 previous,
                             ) {
-                                Ok(Some((path, size))) => {
-                                    usage.files = usage.files.saturating_add(1);
-                                    usage.bytes = usage.bytes.saturating_add(size);
+                                Ok(Some(path)) => {
                                     incomplete.insert(index, path);
                                 }
                                 Ok(None) => {}
@@ -376,8 +377,6 @@ impl Lane<'_, '_> {
                             None => signature_hits.extend(outcome.verified.iter().copied()),
                         }
                     }
-                    let mut reservation = reservation;
-                    reservation.commit(usage);
                     if !retry {
                         break;
                     }
@@ -834,14 +833,13 @@ pub(super) struct Publisher {
 struct PublishTarget {
     path: PathBuf,
     overwrite: Option<Version>,
-    size: u64,
     mode: Option<u32>,
     modified: Option<u64>,
 }
 
 #[derive(Default)]
 struct Publication {
-    results: BTreeMap<u32, std::result::Result<u64, SmartZipError>>,
+    results: BTreeMap<u32, Result<()>>,
 }
 
 #[derive(Default)]
@@ -868,7 +866,6 @@ impl Publisher {
                         PublishTarget {
                             path: m.target.clone(),
                             overwrite: overwrite.clone(),
-                            size: m.entry.uncompressed_size.unwrap_or(0),
                             mode: m.entry.native.as_ref().unwrap().unix_mode,
                             modified: m.entry.native.as_ref().unwrap().modified,
                         },
@@ -890,12 +887,7 @@ impl Publisher {
         if self.state.lock().unwrap().results.contains_key(&index) {
             return;
         }
-        let size = if self.limits.max_output_bytes != 0 {
-            fs::symlink_metadata(staged).map(|m| m.len()).unwrap_or(0)
-        } else {
-            target.size
-        };
-        self.commit(index, staged, target, size, Ok(()));
+        self.commit(index, staged, target, Ok(()));
     }
 
     pub(super) fn publish_bytes(&self, index: u32, bytes: &[u8], staged: &Path) {
@@ -923,17 +915,10 @@ impl Publisher {
             }
             smartzip_archive::sevenzip::finish_file(&file, mode, target.modified, true)
         };
-        self.commit(index, staged, target, bytes.len() as u64, write());
+        self.commit(index, staged, target, write());
     }
 
-    fn commit(
-        &self,
-        index: u32,
-        staged: &Path,
-        target: &PublishTarget,
-        size: u64,
-        written: io::Result<()>,
-    ) {
+    fn commit(&self, index: u32, staged: &Path, target: &PublishTarget, written: io::Result<()>) {
         let result = written
             .and_then(|()| {
                 publish(
@@ -945,7 +930,6 @@ impl Publisher {
                     |parent| self.directory(parent),
                 )
             })
-            .map(|()| size)
             .map_err(|error| io_at(&self.base.join(&target.path), error));
         self.state.lock().unwrap().results.insert(index, result);
     }
@@ -996,7 +980,7 @@ impl Publisher {
         index: u32,
         name: &Path,
         previous: Option<&Path>,
-    ) -> io::Result<Option<(PathBuf, u64)>> {
+    ) -> io::Result<Option<PathBuf>> {
         let staged = stage.join(index.to_string());
         let Some(meta) = member_output::inspect(&staged)? else {
             return Ok(None);
@@ -1044,7 +1028,7 @@ impl Publisher {
         if let Some(directory) = fresh {
             let _ = directory.keep();
         }
-        Ok(Some((output, meta.len())))
+        Ok(Some(output))
     }
 
     fn has_output(&self) -> bool {
@@ -1056,18 +1040,7 @@ impl Publisher {
             .any(std::result::Result::is_ok)
     }
 
-    fn usage(&self, indices: &[u32]) -> Usage {
-        let state = self.state.lock().unwrap();
-        indices
-            .iter()
-            .filter_map(|i| state.results.get(i)?.as_ref().ok())
-            .fold(Usage::default(), |usage, size| Usage {
-                files: usage.files + 1,
-                bytes: usage.bytes.saturating_add(*size),
-            })
-    }
-
-    fn take_results(&self) -> BTreeMap<u32, std::result::Result<u64, SmartZipError>> {
+    fn take_results(&self) -> BTreeMap<u32, Result<()>> {
         std::mem::take(&mut self.state.lock().unwrap().results)
     }
 }
@@ -1076,7 +1049,7 @@ fn publish_metadata(
     publisher: &Publisher,
     mut metadata: MetadataTargets,
     link_payloads: &HashMap<u32, String>,
-    published: &BTreeMap<u32, std::result::Result<u64, SmartZipError>>,
+    published: &BTreeMap<u32, Result<()>>,
     report: &mut ArchiveResult,
     failures: &mut Vec<MemberFailure>,
 ) {

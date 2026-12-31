@@ -25,9 +25,7 @@ impl WritePolicy {
         let sync = storage.is_some_and(|s| s.locality() == StorageLocality::Network);
         let mut writers = 0;
         if matches!(storage.and_then(|s| s.fs_type()), Some("nfs" | "nfs4"))
-            && limits.max_output_bytes == 0
-            && limits.max_files == 0
-            && limits.min_free_bytes == 0
+            && !crate::budget::metered(limits)
         {
             for member in members {
                 // A payload-backed symlink needs its staged file for target validation.

@@ -176,6 +176,8 @@ pub enum CandidateSource {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ExtractWorkflowResult {
+    /// Admitted work, including failed attempts. None for unmetered direct output.
+    pub usage: Option<crate::budget::Usage>,
     pub status: crate::history::TaskCompletionStatus,
     pub failed_count: usize,
     pub task_id: TaskId,

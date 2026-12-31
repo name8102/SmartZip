@@ -272,6 +272,7 @@ pub(crate) async fn run(
         });
     }
     let mut result = ExtractWorkflowResult {
+        usage: None,
         task_id: task.clone(),
         status: TaskCompletionStatus::Completed,
         failed_count: 0,
@@ -293,6 +294,7 @@ pub(crate) async fn run(
         }
         result.archive_results.extend(lane);
     }
+    result.usage = batch.budget.usage(&request.limits);
     for archive in &result.archive_results {
         match archive.status.as_str() {
             "extracted" if archive.written > 0 => result.processed.push(archive.candidate.clone()),
@@ -612,7 +614,9 @@ impl Lane<'_, '_> {
             let mut removed = HashSet::new();
             if !self.control.token.is_cancelled()
                 && all[start..].iter().all(|r| {
-                    !r.selected
+                    // A root selection protects the external source, not a
+                    // completely decoded child owned by this invocation.
+                    (!r.selected || r.candidate.depth == 0)
                         && r.incremental == 0
                         && matches!(
                             r.status.as_str(),
@@ -624,6 +628,9 @@ impl Lane<'_, '_> {
                         )
                 })
             {
+                if all[start..].iter().any(|r| r.selected) {
+                    sources_to_recycle.retain(|(_, nested)| *nested);
+                }
                 self.recycle(sources_to_recycle, &mut removed).await;
             }
             if !expanded.is_empty() {

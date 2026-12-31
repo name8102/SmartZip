@@ -304,12 +304,7 @@ impl SevenZipBackend {
             }
         );
         let cooperative = indexed || (verify && context.pause().is_some());
-        let mut budget = context.output_budget();
-        if matches!(target, Target::Extract { .. })
-            && budget.as_ref().is_some_and(|b| !b.requires_admission())
-        {
-            budget = None;
-        }
+        let budget = context.output_budget();
         let root = match &target {
             Target::Extract {
                 root,
