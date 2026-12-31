@@ -1,4 +1,4 @@
-use anyhow::{bail, Result};
+use anyhow::Result;
 use tokio::{io::AsyncWriteExt, process::ChildStdin, sync::watch};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -73,7 +73,7 @@ impl Control {
                 }
                 State::Cancelling | State::Cancelled => {
                     self.0.send_replace((epoch, State::Cancelled));
-                    bail!("解压已取消");
+                    return Err(super::failure("cancelled"));
                 }
             }
         }

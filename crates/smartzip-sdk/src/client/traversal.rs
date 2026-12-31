@@ -166,6 +166,7 @@ impl<F: Future<Output = Result<Option<String>>>> Walk<F> {
             }
         };
         self.client.limits = layer.limits;
+        self.client.stage_remaining = layer.stage_remaining;
         Ok(delivery)
     }
 }
@@ -314,7 +315,7 @@ impl Client {
             boundary,
         } = request;
         let mut groups = self.authorized_groups(inputs).await?;
-        let mut previous = None;
+        let mut previous: Option<Delivery> = None;
         let mut depth = 0;
         loop {
             for group in &groups {
@@ -360,13 +361,27 @@ impl Client {
             ensure!(!keep.is_empty(), "压缩包内没有可用文件");
             for (path, _) in &delivery.files {
                 if !keep.contains(path) {
-                    fs::remove_file(path)?
+                    let size = fs::symlink_metadata(path)?.len();
+                    fs::remove_file(path)?;
+                    delivery.staged_bytes = delivery
+                        .staged_bytes
+                        .checked_sub(size)
+                        .context("暂存文件大小变化")?;
+                    if let Some(remaining) = &mut walk.client.stage_remaining {
+                        *remaining += size;
+                    }
                 }
             }
             delivery.files.retain(|(path, _)| keep.contains(path));
             groups.retain(|g| keep.contains(&g.inputs[0]));
             let first = delivery.files[0].0.parent();
             let same_parent = delivery.files.iter().all(|(p, _)| p.parent() == first);
+            if let Some(old) = previous {
+                old.stage.close()?;
+                if let Some(remaining) = &mut walk.client.stage_remaining {
+                    *remaining += old.staged_bytes;
+                }
+            }
             previous = Some(delivery);
             if !same_parent || depth == self.limits.depth {
                 break;

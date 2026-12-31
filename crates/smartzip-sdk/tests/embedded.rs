@@ -411,3 +411,68 @@ fn branching_selection_is_breadth_first_and_charged_as_one_tree() -> anyhow::Res
             Ok(())
         })
 }
+
+#[test]
+#[ignore = "set SMARTZIP to the matching CLI built alongside its native worker"]
+fn peeling_releases_verified_staging_but_not_decoded_work() -> anyhow::Result<()> {
+    use smartzip_sdk::client::{Boundary, Peel};
+    let tmp = tempfile::tempdir()?;
+    let dir = tmp.path().canonicalize()?;
+    let stage = dir.join("stage");
+    fs::create_dir(&stage)?;
+    fs::write(dir.join("leaf"), vec![0; 4096])?;
+    pack(&dir, "leaf", "a.zip")?;
+    pack(&dir, "a.zip", "b.zip")?;
+    pack(&dir, "b.zip", "c.zip")?;
+    let live = fs::metadata(dir.join("a.zip"))?.len() + 4096;
+    assert!(fs::metadata(dir.join("b.zip"))?.len() < 4096);
+    let inputs = [dir.join("c.zip")];
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async {
+            for (cap, total, success) in [
+                (live - 1, None, false),
+                (live, Some(live), false),
+                (live, None, true),
+            ] {
+                let client = Client::new(dir.join("state"))
+                    .with_stage_limit(cap)
+                    .with_limits(Limits {
+                        bytes: total,
+                        ..Default::default()
+                    });
+                let result = client
+                    .peel(
+                        Peel {
+                            inputs: &inputs,
+                            parent: &stage,
+                            boundary: Boundary::SingleChain,
+                        },
+                        None,
+                        async { Ok(None) },
+                        |layer| {
+                            Ok(if layer.depth < 3 {
+                                Decision::Open
+                            } else {
+                                Decision::Keep
+                            })
+                        },
+                        |_| false,
+                    )
+                    .await;
+                if success {
+                    let delivery = result?.unwrap();
+                    assert_eq!(fs::read(&delivery.files[0].0)?, vec![0; 4096]);
+                } else {
+                    let error = result.err().unwrap();
+                    assert_eq!(
+                        error.downcast_ref::<ServiceFailure>().unwrap().category,
+                        "resource_limit"
+                    );
+                }
+                assert_eq!(fs::read_dir(&stage)?.count(), 0);
+            }
+            Ok(())
+        })
+}

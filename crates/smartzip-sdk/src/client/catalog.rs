@@ -155,7 +155,7 @@ impl Client {
         request.rules.encoding = self.encoding.clone();
         self.credential(&mut request, secret)?;
         let (success, report) = self.call(request).await?;
-        check(&report, success, "completed")?;
+        check(&report, success, Phase::ReadingCatalog)?;
         if let Some(payload) = payload {
             ensure!(
                 report.payload.as_deref() == Some(payload.id.as_str()),

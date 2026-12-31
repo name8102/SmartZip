@@ -45,68 +45,23 @@ impl ArchivePassword {
 
 impl std::fmt::Display for ArchivePassword {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
+        f.write_str(self.message())
+    }
+}
+impl ArchivePassword {
+    fn message(self) -> &'static str {
+        match self {
             Self::Required => "压缩包需要密码",
             Self::Wrong => "压缩包密码不正确",
             Self::Indeterminate => "无法验证密码或加密数据，请核对密码和文件完整性",
-        })
+        }
     }
 }
 impl std::error::Error for ArchivePassword {}
 
-/// Stable machine-readable category. Only a fixed safe message is displayed.
-#[derive(Debug)]
-pub struct ServiceFailure {
-    pub category: String,
-    message: &'static str,
-}
-impl std::fmt::Display for ServiceFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.message)
-    }
-}
-impl std::error::Error for ServiceFailure {}
-
-fn failure(category: &str) -> anyhow::Error {
-    if let Some(error) = ArchivePassword::category(category) {
-        return error.into();
-    }
-    let message = match category {
-        "protocol_mismatch" => "SmartZip 协议版本不匹配，请同步升级",
-        "stale_catalog" => "来源已变化，请重新打开归档",
-        "ambiguous_payload" => "发现多个内嵌归档，请先选择载荷",
-        "needs_name_decision" => "文件名编码需要确认",
-        "incomplete_volumes" => "分卷不完整，请一起选择所有分卷",
-        "ambiguous_volumes" => "分卷顺序不明确，请检查选择的文件",
-        "corrupt_archive" => "压缩包损坏或下载不完整",
-        "unsupported_method" | "unsupported_format" => "未发现可解压的归档或不支持此格式",
-        "unsafe_path" => "压缩包包含不安全的路径或链接",
-        "resource_limit" | "no_space" => "解压超出容量或成员数量限制",
-        "backend_unavailable" => "SmartZip 解码器不可用",
-        "permission_denied" => "SmartZip 无权读取来源或写入解压目录",
-        "io" => "SmartZip 读写失败，请检查来源和解压目录",
-        "name_too_long" => "解压后的文件名太长",
-        "output_conflict" => "解压目录存在同名文件",
-        "cancelled" => "解压已取消",
-        _ => "SmartZip 未完成任务，请检查压缩包及可用空间",
-    };
-    ServiceFailure {
-        category: category.to_owned(),
-        message,
-    }
-    .into()
-}
-
-fn check(report: &Report, success: bool, expected: &str) -> Result<()> {
-    if success && report.status == expected {
-        return Ok(());
-    }
-    // Do not expose raw diagnostics: the request can contain credentials.
-    if let Some(error) = report.categories().find_map(ArchivePassword::category) {
-        return Err(error.into());
-    }
-    Err(failure(report.categories().next().unwrap_or_default()))
-}
+mod problem;
+use problem::{check, failure};
+pub use problem::{NextStep, Scope, ServiceFailure};
 
 /// Ordered physical inputs for one logical archive. Only SmartZip groups them.
 impl Group {
@@ -138,6 +93,15 @@ pub enum Evidence {
     NotDetected,
 }
 impl Evidence {
+    /// Convert a negative probe to a structured failure only when the caller
+    /// requires an archive. A bounded miss must not be reported as absence.
+    pub fn require_archive(self) -> Result<()> {
+        match self {
+            Self::NoHint => Err(failure("scan_incomplete")),
+            Self::NotDetected => Err(failure("not_found")),
+            _ => Ok(()),
+        }
+    }
     pub fn should_open(self) -> bool {
         !matches!(self, Self::NoHint | Self::NotDetected)
     }
@@ -218,6 +182,7 @@ impl Limits {
 pub struct Delivery {
     stage: tempfile::TempDir,
     groups: Option<Vec<Group>>,
+    staged_bytes: u64,
     pub task: String,
     /// A single raw layer uses its own directory. Independent embedded
     /// archives retain separate subdirectories below this common root.
@@ -280,6 +245,7 @@ pub struct Client {
     detection: Detection,
     nested_detection: Detection,
     limits: Limits,
+    stage_remaining: Option<u64>,
     temporary_password: bool,
     require_name_decision: bool,
     encoding: Option<String>,
@@ -306,6 +272,7 @@ impl Client {
             detection: Detection::Auto,
             nested_detection: Detection::Auto,
             limits: Limits::default(),
+            stage_remaining: None,
             temporary_password: false,
             require_name_decision: false,
             encoding: None,
@@ -352,6 +319,14 @@ impl Client {
 
     pub fn with_limits(mut self, limits: Limits) -> Self {
         self.limits = limits;
+        self
+    }
+
+    /// Bound decoded file bytes still owned by one invocation. A service call
+    /// conservatively reserves against all writes until its receipt is checked.
+    /// This is not an allocation-block quota or a limit on backend scratch files.
+    pub fn with_stage_limit(mut self, bytes: u64) -> Self {
+        self.stage_remaining = Some(bytes);
         self
     }
 
@@ -596,7 +571,7 @@ impl Client {
         let (success, report) = self
             .call(Request::selected(Operation::Groups, paths.to_vec()))
             .await?;
-        check(&report, success, "completed")?;
+        check(&report, success, Phase::Grouping)?;
         let mut unmatched: HashSet<_> = paths.iter().collect();
         ensure!(
             unmatched.len() == paths.len()
@@ -622,7 +597,7 @@ impl Client {
                 payloads: vec![],
             });
         }
-        check(&report, success, "detected")?;
+        check(&report, success, Phase::Detecting)?;
         let format = report
             .detected_format
             .as_ref()
@@ -671,6 +646,7 @@ impl Client {
         let nested_layer = self.depth != 0;
         let charge_nested = nested_layer || (recursive && self.limits.depth > 0);
         self.limits.check(charge_nested)?;
+        ensure!(self.stage_remaining != Some(0), failure("resource_limit"));
         let mut request = group.request(Operation::Extract)?;
         options.target.bind(&mut request)?;
         ensure!(
@@ -696,7 +672,12 @@ impl Client {
             recursive,
             max_files: Some(self.limits.files),
             max_depth: recursive.then_some(self.limits.depth),
-            max_output_bytes: self.limits.bytes,
+            max_output_bytes: self
+                .limits
+                .bytes
+                .into_iter()
+                .chain(self.stage_remaining)
+                .min(),
             nested_layer,
             max_nested_candidates: charge_nested.then_some(self.limits.nested),
             layout: Some(
@@ -737,7 +718,7 @@ impl Client {
         {
             return Err(failure("protocol_mismatch"));
         }
-        check(&report, success, "completed")?;
+        check(&report, success, Phase::Extracting)?;
         self.phase(Phase::Verifying);
         options.target.verify(&report)?;
         ensure!(
@@ -756,6 +737,11 @@ impl Client {
         let inputs = group.inputs.clone();
         let delivery =
             tokio::task::spawn_blocking(move || manifest(stage, report, raw, &inputs)).await??;
+        if let Some(remaining) = &mut self.stage_remaining {
+            *remaining = remaining
+                .checked_sub(delivery.staged_bytes)
+                .ok_or_else(|| failure("resource_limit"))?;
+        }
         self.checkpoint().await?;
         Ok(delivery)
     }
@@ -994,6 +980,7 @@ fn manifest(
         .map(|groups| traversal::resolve_groups(groups, &files))
         .transpose()?;
     Ok(Delivery {
+        staged_bytes: actual.bytes,
         stage,
         groups,
         task,
@@ -1288,7 +1275,16 @@ mod tests {
             ("password_indeterminate", ArchivePassword::Indeterminate),
         ] {
             data.archive_results[0].member_failures[0].category = Some(category.into());
-            let error = check(&data, false, "completed").unwrap_err();
+            let error = check(&data, false, Phase::Extracting).unwrap_err();
+            let problem = error.downcast_ref::<ServiceFailure>().unwrap();
+            assert_eq!(
+                (problem.phase, problem.scope, problem.next),
+                (
+                    Phase::CheckingPassword,
+                    Scope::Member,
+                    NextStep::ProvidePassword
+                )
+            );
             assert!(error.is::<ArchivePassword>());
             assert_eq!(error.downcast_ref::<ArchivePassword>(), Some(&expected));
             assert_eq!(failure(category).to_string(), expected.to_string());

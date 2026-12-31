@@ -1,5 +1,5 @@
 #![cfg(all(unix, feature = "client"))]
-use smartzip_sdk::client::{Client, Control, Extraction, Phase, State};
+use smartzip_sdk::client::{Client, Control, Extraction, Phase, Scope, ServiceFailure, State};
 use std::{
     fs,
     process::Command,
@@ -75,7 +75,12 @@ fn controlled_delivery_waits_for_resume_and_cleans_up_on_cancel() -> anyhow::Res
             delivery
         });
         if cancel {
-            assert!(result.is_err());
+            let error = result.err().unwrap();
+            let problem = error.downcast_ref::<ServiceFailure>().unwrap();
+            assert_eq!(
+                (problem.category.as_str(), problem.scope),
+                ("cancelled", Scope::Task)
+            );
             assert_eq!(control.state(), State::Cancelled);
         } else {
             let delivery = result?;
