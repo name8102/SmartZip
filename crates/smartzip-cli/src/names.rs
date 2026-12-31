@@ -89,6 +89,9 @@ impl Changes {
 
 #[derive(Debug, clap::Args)]
 pub(super) struct Preview {
+    /// Inspect one physical archive from the payloads returned by detect.
+    #[arg(long)]
+    pub(super) payload: Option<String>,
     #[command(flatten)]
     changes: Changes,
     /// Set the default codec for unmarked legacy names.

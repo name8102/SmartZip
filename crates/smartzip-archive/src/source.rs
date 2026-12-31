@@ -242,7 +242,7 @@ pub(crate) fn catalog_id(input: &ArchiveInput, library: &std::path::Path) -> io:
         } else {
             std::fs::metadata(path)?
         };
-        hash.update(path.as_os_str().as_encoded_bytes());
+        hash.update(std::path::absolute(path)?.as_os_str().as_encoded_bytes());
         hash.update(&metadata.len().to_le_bytes());
         if let Ok(time) = metadata.modified().and_then(|t| {
             t.duration_since(std::time::UNIX_EPOCH)

@@ -21,21 +21,10 @@ pub(crate) fn archive_output_name(path: &Path) -> PathBuf {
 }
 
 pub(crate) fn archive_input(candidate: &ExtractionCandidate) -> ArchiveInput {
-    let offset = candidate.embedded_offset.unwrap_or(0);
-    let length = candidate.embedded_size.or_else(|| {
-        (offset > 0 && candidate.detected_format == Some(ArchiveFormat::Zip))
-            .then(|| {
-                crate::embedded_zip::detect_zip_end(&candidate.path, offset)
-                    .ok()
-                    .flatten()
-            })
-            .flatten()
-            .map(|end| end - offset)
-    });
     ArchiveInput {
         path: candidate.path.clone(),
-        offset,
-        length,
+        offset: candidate.embedded_offset.unwrap_or(0),
+        length: candidate.embedded_size,
         volumes: Default::default(),
     }
 }

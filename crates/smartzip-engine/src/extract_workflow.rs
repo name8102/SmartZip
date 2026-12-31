@@ -2,7 +2,7 @@
 mod members;
 mod network_writer;
 use crate::{
-    access::{prepare_resolved_archive, scan_with},
+    access::prepare_resolved_archive,
     budget::TaskBudget,
     encoding_flow::{applied_encoding_label, resolve_encoding_mode},
     events::EventSink,
@@ -11,6 +11,7 @@ use crate::{
         TaskOutcome,
     },
     password_order::load_password_candidates,
+    payload::Discovery,
     planning::{Placement, Reservations},
     source_cleanup::SourceSnapshot,
     storage_admission::{archive_paths, IoPlan},
@@ -457,6 +458,15 @@ struct Lane<'a, 'db> {
     context: Arc<TaskExecutionContext>,
 }
 
+enum OpenRoot<'a> {
+    /// Volumes, scan disabled, or discovery already returned no findings.
+    Direct,
+    /// Accept the direct fast path only for an entire physical archive.
+    CheckExtent(u64),
+    /// Assert the same physical source still owns this payload after listing.
+    Scanned(&'a smartzip_core::PayloadRef),
+}
+
 type CandidateOutcome = (ArchiveResult, Vec<PathBuf>, Vec<(SourceSnapshot, bool)>);
 
 impl Lane<'_, '_> {
@@ -738,40 +748,21 @@ impl Lane<'_, '_> {
         {
             group.validate_root(std::slice::from_ref(&candidate.path))?;
             return self
-                .try_variant(group.prepare(candidate), false, None, None, false)
+                .try_variant(
+                    group.prepare(candidate),
+                    false,
+                    None,
+                    None,
+                    OpenRoot::Direct,
+                )
                 .await
                 .map(|result| vec![result]);
         }
-        if let Some(id) = self.batch.engine.payload.as_deref().filter(|_| root) {
-            let chosen = self
-                .read_plan(&candidate.path, [candidate.path.as_path()], "scan")
-                .run(
-                    &self.control,
-                    crate::payload::selected(
-                        &candidate.path,
-                        self.batch.scanner.clone(),
-                        id,
-                        self.control.token.clone(),
-                    ),
-                )
-                .await?;
-            let resolved = crate::payload::bind(candidate, &chosen);
-            return self
-                .try_variant(
-                    VolumePreparation::Single(resolved),
-                    false,
-                    None,
-                    None,
-                    false,
-                )
-                .await
-                .map(|one| vec![one]);
-        }
+        let requested = self.batch.engine.payload.as_deref().filter(|_| root);
         let header = crate::detect::probe_file_header(&candidate.path)
             .map_err(|e| io_at(&candidate.path, e))?;
-        if let Some((format, offset)) = header.clone().filter(|(_, offset)| *offset == 0) {
-            candidate.detected_format = Some(format);
-            candidate.embedded_offset = (offset != 0).then_some(offset);
+        if let Some((format, 0)) = &header {
+            candidate.detected_format = Some(format.clone());
         }
         let mut variants = Vec::new();
         let mut ambiguous = false;
@@ -835,6 +826,9 @@ impl Lane<'_, '_> {
             .map_or(self.batch.request.embedded_scan_mode, |p| {
                 p.embedded_mode(root)
             });
+        if requested.is_some() && (!variants.is_empty() || scan_mode == EmbeddedScanMode::Ignore) {
+            return Err(SmartZipError::StaleCatalog);
+        }
         if !variants.is_empty() {
             let mut credential = None;
             let mut tried = HashSet::new();
@@ -842,7 +836,13 @@ impl Lane<'_, '_> {
                 let mut needs_password = false;
                 for (i, variant) in variants.iter().enumerate() {
                     match self
-                        .try_variant(variant.clone(), ambiguous, None, credential.as_ref(), false)
+                        .try_variant(
+                            variant.clone(),
+                            ambiguous,
+                            None,
+                            credential.as_ref(),
+                            OpenRoot::Direct,
+                        )
                         .await
                     {
                         Ok(result) => {
@@ -882,63 +882,85 @@ impl Lane<'_, '_> {
             return Err(last_error.unwrap());
         }
 
-        // Normal archives open directly. Weak or disguised inputs use the
-        // requested scan, but lack of a finding is not a veto for explicit input.
+        // A member index (including per-index name rules) is local to one
+        // catalog. Always resolve that catalog before trying a native decoder:
+        // it may report success on just the last ZIP of a multi-root carrier.
+        let scoped = root
+            && (requested.is_some()
+                || self.batch.engine.plan_options.indexed()
+                || self.batch.engine.catalog_id.is_some()
+                || matches!(
+                    self.batch.request.encoding_mode,
+                    smartzip_core::EncodingMode::PerMember(_)
+                ));
         let direct_first = candidate.detected_format.is_some()
-            && matches!(scan_mode, EmbeddedScanMode::Auto | EmbeddedScanMode::Ignore);
+            && (scan_mode == EmbeddedScanMode::Ignore
+                || (scan_mode == EmbeddedScanMode::Auto
+                    && !scoped
+                    && candidate.detected_format != Some(ArchiveFormat::Tar)));
         let mut direct_attempted = false;
         if direct_first {
             direct_attempted = true;
+            let extent = if scan_mode == EmbeddedScanMode::Ignore {
+                OpenRoot::Direct
+            } else {
+                OpenRoot::CheckExtent(metadata.len())
+            };
             match self
                 .try_variant(
                     VolumePreparation::Single(candidate.clone()),
                     false,
                     None,
                     None,
-                    scan_mode != EmbeddedScanMode::Ignore,
+                    extent,
                 )
                 .await
             {
                 Ok(result) => return Ok(vec![result]),
                 Err(SmartZipError::EmbeddedArchiveAmbiguous { .. }) => direct_attempted = false,
+                Err(SmartZipError::BackendProtocolError { backend, .. })
+                    if backend == "native-name-view" && scan_mode != EmbeddedScanMode::Ignore =>
+                {
+                    direct_attempted = false
+                }
                 Err(error) if fallback(&error) => last_error = Some(error),
                 Err(error) => return Err(error),
             }
         }
         if scan_mode != EmbeddedScanMode::Ignore {
-            let findings = self
+            let discovery = self
                 .read_plan(&candidate.path, [candidate.path.as_path()], "scan")
                 .run(
                     &self.control,
-                    scan_with(
+                    Discovery::scan(
                         &candidate.path,
                         self.batch.scanner.clone(),
                         self.control.token.clone(),
                     ),
                 )
                 .await?;
-            let version = smartzip_archive::write::Version::from_metadata(&metadata)
-                .map_err(|e| io_at(&candidate.path, e))?;
-            let mut choices = crate::payload::describe(&candidate.path, &version, &findings)?;
-            if root
-                && choices.len() > 1
-                && (self.batch.engine.plan_options.indexed()
-                    || self.batch.engine.catalog_id.is_some())
-            {
-                return Err(SmartZipError::PayloadRequired { payloads: choices });
+            if scoped {
+                if let Some(choice) = discovery.single(requested)?.filter(|_| requested.is_some()) {
+                    let resolved = crate::payload::bind(candidate, choice, discovery.length, true);
+                    return self
+                        .try_variant(
+                            VolumePreparation::Single(resolved),
+                            false,
+                            None,
+                            None,
+                            OpenRoot::Scanned(choice),
+                        )
+                        .await
+                        .map(|one| vec![one]);
+                }
             }
-            let mut findings = findings;
-            if direct_attempted && findings.first().is_some_and(|f| f.offset == 0) {
-                findings.remove(0);
-                choices.remove(0);
-            }
-            for (finding, choice) in findings.iter_mut().zip(choices) {
-                finding.size = choice.size;
-            }
-            if !findings.is_empty() {
-                return self
-                    .extract_payloads(candidate, findings, metadata.len(), scan_mode)
-                    .await;
+            // A failed whole-file open did not try a narrower physical
+            // root. Keep its report alongside siblings instead of losing it.
+            let already_tried = direct_attempted
+                && matches!(discovery.payloads.as_slice(),
+                [one] if one.offset == 0 && one.size.unwrap_or(discovery.length) == discovery.length);
+            if !already_tried && !discovery.findings.is_empty() {
+                return self.extract_payloads(candidate, discovery, scan_mode).await;
             }
         }
         if unresolved_group {
@@ -951,7 +973,7 @@ impl Lane<'_, '_> {
                     false,
                     None,
                     None,
-                    false,
+                    OpenRoot::Direct,
                 )
                 .await
             {
@@ -977,78 +999,73 @@ impl Lane<'_, '_> {
     async fn extract_payloads(
         &self,
         candidate: ExtractionCandidate,
-        mut findings: Vec<smartzip_scanner::EmbeddedArchiveFinding>,
-        length: u64,
+        discovery: Discovery,
         mode: EmbeddedScanMode,
     ) -> Result<Vec<CandidateOutcome>> {
+        let Discovery {
+            findings,
+            mut payloads,
+            length,
+        } = discovery;
         let decision = crate::embedded::select_embedded_action(
             length,
             &findings,
             mode,
             crate::format_from_extension(&candidate.path).is_some(),
         );
-        let mut only_one = mode == EmbeddedScanMode::Largest;
-        if decision.action == smartzip_core::DetectionAction::AskUser
-            && self
-                .config()
-                .is_none_or(|c| c.interaction.mode != config::InteractionMode::Never)
-        {
-            if let Some(prompt) = self.batch.interaction.embedded {
-                self.stage("waiting_user", "embedded payload");
-                match tokio::select! {
-                    _ = self.control.token.cancelled() => return Err(SmartZipError::Cancelled),
-                    choice = prompt.prompt(&candidate.path, &decision) => choice,
-                } {
-                    EmbeddedSelectionChoice::Skip => {
-                        return Ok(vec![(
-                            ArchiveResult::new(candidate, "skipped_embedded"),
-                            vec![],
-                            vec![],
-                        )])
-                    }
-                    EmbeddedSelectionChoice::Extract => only_one = true,
-                    EmbeddedSelectionChoice::ExtractAll => {}
+        let mut selected = (mode == EmbeddedScanMode::Largest)
+            .then_some(decision.selected_index)
+            .flatten();
+        if decision.action == smartzip_core::DetectionAction::AskUser {
+            let Some(prompt) = self.batch.interaction.embedded.filter(|_| {
+                self.config()
+                    .is_none_or(|c| c.interaction.mode != config::InteractionMode::Never)
+            }) else {
+                return Err(SmartZipError::PayloadRequired { payloads });
+            };
+            self.stage("waiting_user", "embedded payload");
+            selected = match tokio::select! {
+                _ = self.control.token.cancelled() => return Err(SmartZipError::Cancelled),
+                choice = prompt.prompt(&candidate.path, &decision) => choice,
+            } {
+                EmbeddedSelectionChoice::Skip => {
+                    return Ok(vec![(
+                        ArchiveResult::new(candidate, "skipped_embedded"),
+                        vec![],
+                        vec![],
+                    )])
                 }
-            }
+                EmbeddedSelectionChoice::Extract => decision.selected_index,
+                EmbeddedSelectionChoice::Index(index) => Some(index),
+                EmbeddedSelectionChoice::ExtractAll => None,
+            };
         }
-        let partial = only_one && findings.len() > 1;
-        if only_one {
-            findings = decision
-                .selected_index
-                .and_then(|i| findings.get(i))
-                .cloned()
-                .into_iter()
-                .collect();
+        let partial = selected.is_some() && payloads.len() > 1;
+        if let Some(index) = selected {
+            let chosen = payloads.get(index).ok_or(SmartZipError::StaleCatalog)?;
+            payloads = vec![chosen.clone()];
         }
-        let multiple = findings.len() > 1;
+        let multiple = payloads.len() > 1;
         if multiple && candidate.depth == 0 {
-            let engine = self.batch.engine;
-            engine.plan_options.validate_destination(findings.len())?;
+            self.batch
+                .engine
+                .plan_options
+                .validate_destination(payloads.len())?;
         }
-        let mut outputs = Vec::with_capacity(findings.len());
-        for (index, finding) in findings.into_iter().enumerate() {
-            let mut payload = candidate.clone();
-            let carrier = multiple
-                || finding.offset != 0
-                || finding
-                    .size
-                    .is_some_and(|size| size < length && finding.format != ArchiveFormat::Tar);
-            if carrier {
-                payload.source = CandidateSource::EmbeddedFinding;
-                payload.embedded_offset = Some(finding.offset);
-                payload.embedded_size = finding.size;
-            }
-            payload.detected_format = Some(finding.format.clone());
+        let mut outputs = Vec::with_capacity(payloads.len());
+        for (index, choice) in payloads.iter().enumerate() {
+            let mut payload =
+                crate::payload::bind(candidate.clone(), choice, length, multiple || partial);
             if multiple {
                 payload.relative_path = suffixed(&candidate.relative_path, index + 1);
             }
-            if carrier {
+            if payload.source == CandidateSource::EmbeddedFinding {
                 self.events.push(TaskEvent {
                     task_id: self.batch.task.clone(),
                     kind: TaskEventKind::EmbeddedArchiveSelected {
-                        offset: finding.offset,
-                        size: finding.size,
-                        format: finding.format,
+                        offset: choice.offset,
+                        size: choice.size,
+                        format: choice.format.clone(),
                         reason: decision.reason.clone(),
                     },
                 });
@@ -1059,7 +1076,7 @@ impl Lane<'_, '_> {
                     false,
                     multiple.then_some(Placement::SeparateChild),
                     None,
-                    false,
+                    OpenRoot::Scanned(choice),
                 )
                 .await
             {
@@ -1098,7 +1115,7 @@ impl Lane<'_, '_> {
         ambiguous: bool,
         placement: Option<Placement>,
         credential: Option<&PasswordCandidate>,
-        rediscover_tail: bool,
+        opened: OpenRoot<'_>,
     ) -> Result<CandidateOutcome> {
         let root = preparation.candidate().depth == 0;
         let complete_selection = match &preparation {
@@ -1240,19 +1257,15 @@ impl Lane<'_, '_> {
         let (listing, header_password) = self
             .list(&prepared, &encoding, &attempts, &context, !ambiguous)
             .await?;
-        if let Some(id) = self.batch.engine.payload.as_ref().filter(|_| root) {
-            let choice = smartzip_core::PayloadRef {
-                id: id.clone(),
-                offset: candidate
-                    .embedded_offset
-                    .ok_or(SmartZipError::StaleCatalog)?,
-                size: candidate.embedded_size,
-                format: candidate
-                    .detected_format
-                    .clone()
-                    .ok_or(SmartZipError::StaleCatalog)?,
-            };
-            crate::payload::verify(&candidate.path, &choice)?;
+        match opened {
+            OpenRoot::Scanned(choice) => crate::payload::verify(&candidate.path, choice)?,
+            OpenRoot::CheckExtent(length) if crate::payload::needs_discovery(&listing, length) => {
+                return Err(SmartZipError::EmbeddedArchiveAmbiguous {
+                    path: candidate.path,
+                    count: 1,
+                });
+            }
+            _ => {}
         }
         let catalog_id = listing
             .entries
@@ -1303,22 +1316,6 @@ impl Lane<'_, '_> {
             if let Some(result) = self.duplicate(&prepared, &paths).await? {
                 return Ok(result);
             }
-        }
-        let physical = &listing.physical;
-        if rediscover_tail
-            && listing.format != Some(ArchiveFormat::Tar)
-            && prepared.input.length.is_none()
-            && prepared.input.volumes.is_empty()
-            && (physical.offset.is_some_and(|offset| offset != 0)
-                || physical.tail_size.is_some_and(|tail| tail != 0)
-                || physical.size.is_some_and(|size| {
-                    fs::metadata(&candidate.path).is_ok_and(|m| m.len() > size)
-                }))
-        {
-            return Err(SmartZipError::EmbeddedArchiveAmbiguous {
-                path: candidate.path,
-                count: 1,
-            });
         }
         if !root
             && !self

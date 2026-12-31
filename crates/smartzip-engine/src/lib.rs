@@ -7,7 +7,6 @@
 pub mod container;
 pub mod detect;
 pub mod embedded;
-pub mod embedded_zip;
 pub mod history;
 pub mod integrity;
 pub mod layout;

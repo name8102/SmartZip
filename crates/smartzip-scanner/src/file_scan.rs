@@ -599,11 +599,18 @@ fn tar_size(input: &mut Input<'_>, start: u64) -> Option<u64> {
     loop {
         let header = input.read(cursor, 512)?;
         if header.iter().all(|&b| b == 0) {
-            return input
-                .read(cursor + 512, 512)?
-                .iter()
-                .all(|&b| b == 0)
-                .then_some(cursor + 1024 - start);
+            if !input.read(cursor + 512, 512)?.iter().all(|&b| b == 0) {
+                return None;
+            }
+            // A TAR writer may pad the final record to a blocking factor.
+            // Claim only verified whole zero blocks in a bounded suffix.
+            let end = cursor + 1024;
+            let tail = input.end - end;
+            let padded = tail > 0
+                && tail.is_multiple_of(512)
+                && tail <= CHUNK as u64
+                && input.read(end, tail as usize)?.iter().all(|&b| b == 0);
+            return Some(if padded { input.end } else { end } - start);
         }
         let octal = |bytes: &[u8]| {
             u64::from_str_radix(

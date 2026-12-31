@@ -14,7 +14,7 @@ pub(crate) fn stamp(path: &Path) -> Result<Version> {
         .map_err(|e| SmartZipError::io(Some(path.to_owned()), e))
 }
 
-pub(crate) fn describe(
+fn describe(
     path: &Path,
     version: &Version,
     findings: &[EmbeddedArchiveFinding],
@@ -104,41 +104,144 @@ pub fn verify(path: &Path, choice: &PayloadRef) -> Result<()> {
     }
 }
 
-pub(crate) fn resolve<'a>(choices: &'a [PayloadRef], id: &str) -> Result<&'a PayloadRef> {
-    choices
-        .iter()
-        .find(|p| p.id == id)
-        .ok_or(SmartZipError::StaleCatalog)
+/// One authorized scan, including inferred end bounds for non-final payloads.
+/// Consumers choose a root here rather than applying the same index to every
+/// finding, or inferring a different range from the native listing.
+#[derive(Default)]
+pub(crate) struct Discovery {
+    pub(crate) length: u64,
+    pub(crate) findings: Vec<EmbeddedArchiveFinding>,
+    pub(crate) payloads: Vec<PayloadRef>,
+}
+
+impl Discovery {
+    pub async fn scan(
+        path: &Path,
+        scanner: Arc<EmbeddedScanner>,
+        cancel: CancellationToken,
+    ) -> Result<Self> {
+        let version = stamp(path)?;
+        let mut findings = scan_with(path, scanner, cancel).await?;
+        let payloads = describe(path, &version, &findings)?;
+        for (finding, payload) in findings.iter_mut().zip(&payloads) {
+            finding.size = payload.size;
+        }
+        Ok(Self {
+            length: version.bytes,
+            findings,
+            payloads,
+        })
+    }
+
+    /// None is only possible for direct inputs without a scanner finding.
+    pub fn single(&self, id: Option<&str>) -> Result<Option<&PayloadRef>> {
+        if let Some(id) = id {
+            return self
+                .payloads
+                .iter()
+                .find(|p| p.id == id)
+                .map(Some)
+                .ok_or(SmartZipError::StaleCatalog);
+        }
+        match self.payloads.as_slice() {
+            [] => Ok(None),
+            [one] => Ok(Some(one)),
+            _ => Err(SmartZipError::PayloadRequired {
+                payloads: self.payloads.clone(),
+            }),
+        }
+    }
 }
 
 pub(crate) fn bind(
     mut candidate: ExtractionCandidate,
     payload: &PayloadRef,
+    length: u64,
+    explicit: bool,
 ) -> ExtractionCandidate {
-    candidate.source = CandidateSource::EmbeddedFinding;
-    candidate.embedded_offset = Some(payload.offset);
-    candidate.embedded_size = payload.size;
+    if explicit || payload.offset != 0 || payload.size.is_some_and(|size| size != length) {
+        candidate.source = CandidateSource::EmbeddedFinding;
+        candidate.embedded_offset = Some(payload.offset);
+        candidate.embedded_size = payload.size;
+    }
     candidate.detected_format = Some(payload.format.clone());
     candidate
 }
 
-/// Shared by session and extraction. The engine has already checked authorization.
-pub async fn selected(
-    path: &Path,
-    scanner: Arc<EmbeddedScanner>,
-    id: &str,
-    cancel: CancellationToken,
-) -> Result<PayloadRef> {
-    let choices = choices(path, scanner, cancel).await?;
-    resolve(&choices, id).cloned()
+/// Native decoders may silently ignore a prefix or trailer. TAR decoders
+/// can even count arbitrary trailing records as padding. Check the structure
+/// before taking the native directory as the only root in those cases.
+pub(crate) fn needs_discovery(listing: &smartzip_archive::ArchiveListing, length: u64) -> bool {
+    let physical = &listing.physical;
+    listing.format == Some(ArchiveFormat::Tar)
+        || physical.offset.is_some_and(|offset| offset != 0)
+        || physical.tail_size.is_some_and(|tail| tail != 0)
+        || physical.size.is_some_and(|size| size < length)
 }
 
-pub async fn choices(
-    path: &Path,
-    scanner: Arc<EmbeddedScanner>,
+/// Open one catalog on caller-authorized volumes. A direct native open is a
+/// fast path, never permission to choose the last directory of a carrier.
+pub async fn open_session(
+    mut options: smartzip_archive::session::OpenOptions,
+    requested: Option<&str>,
     cancel: CancellationToken,
-) -> Result<Vec<PayloadRef>> {
-    let version = stamp(path)?;
-    let findings = scan_with(path, scanner, cancel).await?;
-    describe(path, &version, &findings)
+) -> Result<smartzip_archive::session::ArchiveSession> {
+    use smartzip_archive::session::ArchiveSession;
+    if !options.input.volumes.is_empty() {
+        if requested.is_some() {
+            return Err(SmartZipError::StaleCatalog);
+        }
+        return ArchiveSession::open(options, cancel).await;
+    }
+    let path = options.input.path.clone();
+    let version = stamp(&path)?;
+    let opened = if requested.is_none() {
+        let initial = ArchiveSession::open(options.clone(), cancel.clone()).await;
+        let inspect = match &initial {
+            Ok(session) => needs_discovery(session.listing(), version.bytes),
+            Err(SmartZipError::BackendProtocolError { backend, .. }) => {
+                backend == "native-name-view"
+            }
+            Err(e) => matches!(
+                e,
+                SmartZipError::UnsupportedFormat { .. }
+                    | SmartZipError::UnsupportedContainer { .. }
+                    | SmartZipError::CorruptedArchive { .. }
+                    | SmartZipError::PasswordRequired { .. }
+                    | SmartZipError::PasswordIndeterminate { .. }
+                    | SmartZipError::WrongPassword { .. }
+            ),
+        };
+        if !inspect {
+            return initial;
+        }
+        Some(initial)
+    } else {
+        None
+    };
+    let scanner =
+        EmbeddedScanner::new(crate::policy::full_root_scanner_config(&Default::default()));
+    let discovery = Discovery::scan(&path, Arc::new(scanner), cancel.clone()).await?;
+    if version != stamp(&path)? {
+        return Err(SmartZipError::StaleCatalog);
+    }
+    let Some(choice) = discovery.single(requested)? else {
+        return opened.ok_or(SmartZipError::StaleCatalog)?;
+    };
+    let session = match opened {
+        Some(Ok(session))
+            if choice.offset == 0 && choice.size.unwrap_or(version.bytes) == version.bytes =>
+        {
+            session
+        }
+        _ => {
+            options.input.offset = choice.offset;
+            options.input.length = choice.size;
+            options.format = Some(choice.format.clone());
+            ArchiveSession::open(options, cancel).await?
+        }
+    };
+    verify(&path, choice)?;
+    session.validate()?;
+    Ok(session)
 }

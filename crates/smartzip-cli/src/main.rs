@@ -940,6 +940,7 @@ async fn preview_encodings(
     resolved.values.extraction.encoding.mode = "backend".into();
     let listing_policy = smartzip_engine::CompiledRunPolicy::compile(resolved)?;
     let engine = SmartZipEngine::default()
+        .with_payload(preview.payload.clone())
         .with_cancellation_token(cancellation.clone())
         .with_run_policy(listing_policy);
     let mut services = policy.services(db.map(SmartZipDb::connection));

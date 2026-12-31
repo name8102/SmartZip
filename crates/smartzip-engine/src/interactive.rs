@@ -42,6 +42,8 @@ pub trait InteractiveOutputPrompter: Send + Sync {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EmbeddedSelectionChoice {
     Extract,
+    /// Zero-based index in the exact set shown to the user.
+    Index(usize),
     Skip,
     ExtractAll,
 }

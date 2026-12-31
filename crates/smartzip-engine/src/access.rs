@@ -12,20 +12,11 @@ use crate::backend_util::backend_call;
 use crate::encoding_flow::{assess_zip_encoding, resolve_encoding_mode};
 use crate::events::EventSink;
 use crate::interactive::{InteractiveEncodingPrompter, InteractivePasswordPrompter};
-use crate::nested::{archive_input, archive_output_name};
+use crate::nested::archive_input;
 use crate::password_order::password_source_label;
-use crate::policy::full_root_scanner_config;
 use crate::storage_admission::IoPlan;
 use crate::task_manager::RootControl;
-use crate::types::{ArchiveAccessOutcome, CandidateSource, ExtractionCandidate, PreparedArchive};
-
-pub(crate) async fn scan_embedded_findings(
-    path: &Path,
-    scanner: &ScannerConfig,
-    cancellation: tokio_util::sync::CancellationToken,
-) -> smartzip_core::Result<Vec<EmbeddedArchiveFinding>> {
-    scan_file(path, full_root_scanner_config(scanner), cancellation).await
-}
+use crate::types::{ArchiveAccessOutcome, ExtractionCandidate, PreparedArchive};
 
 pub(crate) async fn scan_file(
     path: &Path,
@@ -62,64 +53,6 @@ pub(crate) async fn scan_with(
         return Err(smartzip_core::SmartZipError::Cancelled);
     }
     result.map_err(|e| smartzip_core::SmartZipError::io(None, e))
-}
-
-pub(crate) fn resolve_root_candidate(
-    path: &Path,
-    findings: &[EmbeddedArchiveFinding],
-    events: &EventSink,
-    task_id: &TaskId,
-    scan_root: bool,
-) -> Option<ExtractionCandidate> {
-    let mut candidate = ExtractionCandidate {
-        detected_format: None,
-        path: path.to_path_buf(),
-        relative_path: archive_output_name(path),
-        depth: 0,
-        source: CandidateSource::RootInput,
-        embedded_offset: None,
-        embedded_size: None,
-    };
-
-    // Detect/list resolve one archive; an explicit root selects the largest
-    // finding regardless of the nested minimum size or carrier ratio.
-    let file_size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
-    let decision = crate::embedded::select_embedded_action(
-        file_size,
-        findings,
-        smartzip_core::EmbeddedScanMode::Largest,
-        crate::nested::format_from_extension(path).is_some(),
-    );
-    if let Some(finding) = decision
-        .selected_index
-        .and_then(|index| findings.get(index))
-    {
-        candidate.detected_format = Some(finding.format.clone());
-        candidate.embedded_offset = Some(finding.offset);
-        candidate.embedded_size = finding.size;
-        if finding.offset > 0 {
-            events.push(TaskEvent {
-                task_id: task_id.clone(),
-                kind: TaskEventKind::EmbeddedArchiveSelected {
-                    offset: finding.offset,
-                    size: finding.size,
-                    format: finding.format.clone(),
-                    reason: decision.reason,
-                },
-            });
-        }
-    } else if let Some((format, offset)) = scan_root
-        .then(|| crate::detect::probe_file_header(path).ok().flatten())
-        .flatten()
-    {
-        candidate.detected_format = Some(format);
-        candidate.embedded_offset = (offset > 0).then_some(offset);
-    } else {
-        candidate.detected_format = crate::nested::format_from_extension(path);
-    }
-
-    candidate.detected_format.as_ref()?;
-    Some(candidate)
 }
 
 pub(crate) fn prepare_resolved_archive(

@@ -6,15 +6,13 @@ use smartzip_passwords::PasswordService;
 use smartzip_platform::storage::StorageProbe;
 use smartzip_scanner::EmbeddedScanner;
 
-use crate::access::{
-    access_archive_with_password, prepare_resolved_archive, resolve_root_candidate,
-    scan_embedded_findings,
-};
+use crate::access::{access_archive_with_password, prepare_resolved_archive};
 use crate::backend_util::{confidence_score, map_detect_error};
 use crate::encoding_flow::{applied_encoding_label, encoding_mode_label};
 use crate::events::{EventSink, TaskEventListener};
 use crate::interactive::{InteractiveEncodingPrompter, InteractivePasswordPrompter};
 use crate::password_order::load_password_candidates;
+use crate::payload::Discovery;
 use crate::policy::full_root_scanner_config;
 use crate::storage_admission::{archive_paths, IoPlan};
 use crate::task_manager::RootControl;
@@ -105,11 +103,16 @@ pub(crate) async fn inspect_file_with_listener(
 
     let mut probe = StorageProbe::new();
     let control = RootControl::new(task_context.cancellation_token());
-    let (preparation, findings, payloads) = discover_root(
+    let (
+        preparation,
+        Discovery {
+            findings, payloads, ..
+        },
+    ) = discover_root(
         &request.path,
         &request.scanner,
         explicit,
-        Discovery::Inspect,
+        RootUse::Inspect,
         run_policy,
         &events,
         &task_id,
@@ -309,11 +312,11 @@ pub(crate) async fn list_archive_with_listener_interactive(
     // List and extract share the same resolver/materialization entrypoint.
     let mut probe = StorageProbe::new();
     let control = RootControl::new(task_context.cancellation_token());
-    let (preparation, _, payloads) = discover_root(
+    let (preparation, discovery) = discover_root(
         &request.path,
         &request.scanner,
         explicit,
-        Discovery::List(payload),
+        RootUse::List(payload),
         run_policy,
         &events,
         &task_id,
@@ -353,8 +356,8 @@ pub(crate) async fn list_archive_with_listener_interactive(
     )
     .await?;
 
-    if let Some(id) = payload {
-        crate::payload::verify(&request.path, crate::payload::resolve(&payloads, id)?)?;
+    if let Some(choice) = discovery.single(payload)? {
+        crate::payload::verify(&request.path, choice)?;
     }
     let listing = outcome.listing;
     let encoding = applied_encoding_label(
@@ -447,7 +450,7 @@ pub(crate) async fn list_archive_with_listener_interactive(
     ))
 }
 
-enum Discovery<'a> {
+enum RootUse<'a> {
     Inspect,
     List(Option<&'a str>),
 }
@@ -456,81 +459,101 @@ async fn discover_root(
     path: &std::path::Path,
     scanner: &smartzip_scanner::ScannerConfig,
     explicit: Option<&crate::volumes::ExplicitVolumes>,
-    selection: Discovery<'_>,
+    selection: RootUse<'_>,
     run_policy: Option<&crate::CompiledRunPolicy>,
     events: &EventSink,
     task_id: &TaskId,
     control: &RootControl,
-) -> smartzip_core::Result<(
-    crate::volumes::VolumePreparation,
-    Vec<smartzip_scanner::EmbeddedArchiveFinding>,
-    Vec<smartzip_core::PayloadRef>,
-)> {
+) -> smartzip_core::Result<(crate::volumes::VolumePreparation, Discovery)> {
     use crate::volumes::VolumePreparation;
-    let root = crate::ExtractionCandidate::root(path.to_owned());
-    if let Some(group) = explicit {
+    let mut root = crate::ExtractionCandidate::root(path.to_owned());
+    let preparation = if let Some(group) = explicit {
         group.validate_root(std::slice::from_ref(&root.path))?;
-        if matches!(selection, Discovery::List(Some(_))) {
-            return Err(smartzip_core::SmartZipError::StaleCatalog);
-        }
-        return Ok((group.prepare(root), vec![], vec![]));
-    }
-    // A stored member (e.g. a complete ZIP inside a split 7z) must never
-    // replace a structurally established outer volume group.
-    let preparation = if run_policy.is_some_and(|p| !p.discover_roots()) {
-        VolumePreparation::Single(root)
+        group.prepare(root.clone())
+    } else if run_policy.is_some_and(|p| !p.discover_roots()) {
+        VolumePreparation::Single(root.clone())
     } else {
-        crate::volumes::VolumeResolver::new().prepare(root)
+        crate::volumes::VolumeResolver::new().prepare(root.clone())
     };
-    if matches!(preparation, VolumePreparation::Resolved { .. }) {
-        if matches!(selection, Discovery::List(Some(_))) {
+    // A complete group owns its members. A missing part with an archive
+    // signature must not turn into a standalone root through a scanner hit.
+    if !matches!(preparation, VolumePreparation::Single(_))
+        && (matches!(preparation, VolumePreparation::Resolved { .. })
+            || crate::detect::probe_file_header(path)
+                .ok()
+                .flatten()
+                .is_some())
+    {
+        if matches!(selection, RootUse::List(Some(_))) {
             return Err(smartzip_core::SmartZipError::StaleCatalog);
         }
-        return Ok((preparation, vec![], vec![]));
+        return Ok((preparation, Discovery::default()));
     }
-    let scan = run_policy
-        .is_none_or(|p| p.values().extraction.embedded.root != smartzip_config::RootScan::Off);
-    let version = crate::payload::stamp(path)?;
-    let findings = if scan {
+    let discovery = if run_policy
+        .is_none_or(|p| p.values().extraction.embedded.root != smartzip_config::RootScan::Off)
+    {
         let mut probe = StorageProbe::new();
         let storage = IoPlan::read(|path| probe.probe(path), [path]);
         storage.report(events, task_id, "scan", path);
         storage
             .run(
                 control,
-                scan_embedded_findings(path, scanner, control.token.clone()),
+                Discovery::scan(
+                    path,
+                    std::sync::Arc::new(EmbeddedScanner::new(full_root_scanner_config(scanner))),
+                    control.token.clone(),
+                ),
             )
             .await?
     } else {
-        Vec::new()
+        Discovery::default()
     };
-    let payloads = crate::payload::describe(path, &version, &findings)?;
-    if let Discovery::List(requested) = selection {
-        if let Some(id) = requested {
-            let chosen = crate::payload::resolve(&payloads, id)?;
-            let candidate =
-                crate::payload::bind(crate::ExtractionCandidate::root(path.to_owned()), chosen);
-            return Ok((VolumePreparation::Single(candidate), findings, payloads));
+    let selected = match selection {
+        RootUse::List(id) => discovery.single(id)?,
+        RootUse::Inspect => {
+            let length = discovery.length;
+            let decision = crate::embedded::select_embedded_action(
+                length,
+                &discovery.findings,
+                smartzip_core::EmbeddedScanMode::Largest,
+                crate::nested::format_from_extension(path).is_some(),
+            );
+            decision
+                .selected_index
+                .and_then(|i| discovery.payloads.get(i))
         }
-        if payloads.len() > 1 {
-            return Err(smartzip_core::SmartZipError::PayloadRequired { payloads });
-        }
+    };
+    if !matches!(preparation, VolumePreparation::Single(_))
+        && selected.is_none_or(|p| p.offset == 0)
+    {
+        return Ok((preparation, Discovery::default()));
     }
-    let candidate = resolve_root_candidate(path, &findings, events, task_id, scan);
-    let preparation = match candidate {
-        Some(candidate)
-            if matches!(preparation, VolumePreparation::Single(_))
-                || (candidate.embedded_offset.is_some_and(|offset| offset > 0)
-                    && crate::detect::probe_file_header(path)
-                        .ok()
-                        .flatten()
-                        .is_none()) =>
-        {
-            VolumePreparation::Single(candidate)
+    if let Some(payload) = selected {
+        if payload.offset > 0 {
+            events.push(TaskEvent {
+                task_id: task_id.clone(),
+                kind: TaskEventKind::EmbeddedArchiveSelected {
+                    offset: payload.offset,
+                    size: payload.size,
+                    format: payload.format.clone(),
+                    reason: "resolved physical archive on authorized input".into(),
+                },
+            });
         }
-        _ => preparation,
-    };
-    Ok((preparation, findings, payloads))
+        root = crate::payload::bind(
+            root,
+            payload,
+            discovery.length,
+            matches!(selection, RootUse::List(Some(_))),
+        );
+    } else {
+        // Off suppresses hidden payload discovery, not ordinary archive headers.
+        root.detected_format = crate::detect::probe_file_header(path)
+            .map_err(|e| smartzip_core::SmartZipError::io(Some(path.into()), e))?
+            .map(|(format, _)| format)
+            .or_else(|| crate::nested::format_from_extension(path));
+    }
+    Ok((VolumePreparation::Single(root), discovery))
 }
 
 fn prepare_root(
