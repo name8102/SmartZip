@@ -12,7 +12,6 @@ pub struct Discovery {
 #[derive(Debug)]
 pub struct Catalog {
     inputs: Vec<PathBuf>,
-    payload: Option<String>,
     selected: Option<Payload>,
     pub(super) encoding: Option<String>,
     id: String,
@@ -27,7 +26,7 @@ impl Catalog {
         &self.id
     }
     pub fn payload(&self) -> Option<&str> {
-        self.payload.as_deref()
+        self.selected.as_ref().map(|p| p.id.as_str())
     }
 }
 
@@ -42,38 +41,65 @@ pub enum Target<'a> {
     },
 }
 
-impl Target<'_> {
-    pub(super) fn bind(self, request: &mut Request) -> Result<()> {
-        match self {
-            Self::Whole => (),
-            Self::Payload(payload) => request.payload = Some(payload.id.clone()),
+pub(super) struct BoundTarget<'a> {
+    payload: Option<&'a Payload>,
+    members: Option<(&'a str, CatalogSelection<'a>)>,
+}
+
+impl<'a> Target<'a> {
+    pub(super) fn bind(self, request: &mut Request) -> Result<BoundTarget<'a>> {
+        let (payload, members) = match self {
+            Self::Whole => (None, None),
+            Self::Payload(payload) => (Some(payload), None),
             Self::Members { catalog, indices } => {
                 ensure!(catalog.inputs == request.inputs, "选区与目录来源不一致");
-                let mut unique: HashSet<_> = indices.iter().copied().collect();
+                let mut missing: HashSet<_> = indices.iter().copied().collect();
                 ensure!(
-                    !indices.is_empty() && unique.len() == indices.len(),
+                    !indices.is_empty() && missing.len() == indices.len(),
                     "请选择不重复的目录成员"
                 );
-                for entry in &catalog.entries {
-                    unique.remove(&entry.native.reference.index);
+                // Catalog construction validated provenance and uniqueness.
+                // Probe likely dense slots first, but only native indices count:
+                // a provider may reorder entries or omit indices.
+                let mut has_directory = false;
+                let likely = indices
+                    .iter()
+                    .filter_map(|&i| catalog.entries.get(i as usize));
+                for entry in likely.chain(&catalog.entries) {
+                    if missing.remove(&entry.native.reference.index) {
+                        has_directory |= entry.is_dir;
+                        if missing.is_empty() {
+                            break;
+                        }
+                    }
                 }
-                ensure!(unique.is_empty(), "所选成员不在目录中");
+                ensure!(missing.is_empty(), "所选成员不在目录中");
+                let selection = if has_directory {
+                    CatalogSelection::Members {
+                        entries: catalog.entries(),
+                        indices,
+                    }
+                } else {
+                    CatalogSelection::Files(indices)
+                };
                 request.catalog_id = Some(catalog.id.clone());
-                request.payload = catalog.payload.clone();
                 request.members = Some(indices.to_vec());
+                (catalog.selected.as_ref(), Some((catalog.id(), selection)))
             }
-        }
-        Ok(())
+        };
+        request.payload = payload.map(|p| p.id.clone());
+        Ok(BoundTarget { payload, members })
     }
+}
 
+impl BoundTarget<'_> {
     /// Validate the root selection before accepting any derived files. The
     /// original index belongs only to this catalog, never to a descendant.
     pub(super) fn verify(self, report: &Report) -> Result<()> {
-        let payload = match self {
-            Self::Whole => return Ok(()),
-            Self::Payload(p) => Some(p),
-            Self::Members { catalog, .. } => catalog.selected.as_ref(),
-        };
+        let Self { payload, members } = self;
+        if payload.is_none() && members.is_none() {
+            return Ok(());
+        }
         let root = report.selected_root(payload.map(|p| p.id.as_str()))?;
         if let Some(p) = payload {
             let c = &root.candidate;
@@ -85,16 +111,9 @@ impl Target<'_> {
                 "交付的内嵌归档与选区不一致"
             );
         }
-        let Self::Members { catalog, indices } = self else {
-            return Ok(());
-        };
-        root.verify_selection(
-            catalog.id(),
-            CatalogSelection::Members {
-                entries: catalog.entries(),
-                indices,
-            },
-        )?;
+        if let Some((id, selection)) = members {
+            root.verify_selection(id, selection)?;
+        }
         Ok(())
     }
 }
@@ -120,11 +139,56 @@ impl Client {
         let id = report.validate_catalog(requested)?.to_owned();
         Ok(Catalog {
             inputs: group.inputs.clone(),
-            payload: report.payload,
             selected: payload.cloned(),
             encoding: self.encoding.clone(),
             id,
             entries: report.entries,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_uses_native_indices_not_positions_or_names() {
+        let catalog = Catalog {
+            inputs: vec!["archive".into()],
+            selected: None,
+            encoding: None,
+            id: "v".into(),
+            entries: [(1, true), (0, false), (9, false)]
+                .map(|(index, is_dir)| {
+                    serde_json::from_value(serde_json::json!({
+                        "path":"same", "is_dir":is_dir,
+                        "native":{"reference":{"catalog_id":"v","index":index},
+                            "kind":if is_dir {"Directory"} else {"File"}}
+                    }))
+                    .unwrap()
+                })
+                .into(),
+        };
+        for (indices, directory) in [
+            (&[0][..], Some(false)),
+            (&[9, 0], Some(false)),
+            (&[1, 9], Some(true)),
+            (&[2], None),
+            (&[0, 0], None),
+            (&[], None),
+        ] {
+            let mut request = Request::selected(Operation::Extract, catalog.inputs.clone());
+            let bound = Target::Members {
+                catalog: &catalog,
+                indices,
+            }
+            .bind(&mut request);
+            assert_eq!(
+                bound
+                    .ok()
+                    .map(|b| matches!(b.members, Some((_, CatalogSelection::Members { .. })))),
+                directory
+            );
+        }
     }
 }

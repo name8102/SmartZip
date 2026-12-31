@@ -726,7 +726,7 @@ impl Client {
         self.limits.check(charge_nested)?;
         ensure!(self.stage_remaining != Some(0), failure("resource_limit"));
         let mut request = group.request(Operation::Extract)?;
-        options.target.bind(&mut request)?;
+        let bound = options.target.bind(&mut request)?;
         ensure!(
             parent.canonicalize()? == parent,
             "解压目录包含链接或相对路径"
@@ -806,7 +806,7 @@ impl Client {
         }
         check(&report, success, Phase::Extracting)?;
         self.phase(Phase::Verifying);
-        options.target.verify(&report)?;
+        bound.verify(&report)?;
         ensure!(
             report.output_groups.is_some() == group_outputs,
             "SmartZip 分组回执不完整"
