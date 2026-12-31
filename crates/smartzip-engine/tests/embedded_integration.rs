@@ -3,7 +3,6 @@ use async_trait::async_trait;
 use smartzip_archive::BackendRouter;
 use smartzip_core::{
     ArchiveFormat, DetectionAction, DetectionDecision, DetectionKind, EmbeddedScanMode,
-    EncodingMode,
 };
 use smartzip_db::{password::PasswordRepository, SmartZipDb};
 use smartzip_engine::{
@@ -32,17 +31,8 @@ async fn extract(
             &BackendRouter::from_config(&Default::default()).unwrap(),
             &service,
             ExtractWorkflowRequest {
-                inputs: vec![path.to_owned()],
-                output_dir: output.to_owned(),
-                recursion_limit: Some(2),
-                encoding_mode: EncodingMode::Auto,
-                scanner: Default::default(),
-                password_candidates: Default::default(),
-                layout_policy: Default::default(),
-                single_root_name_policy: Default::default(),
                 embedded_scan_mode: mode,
-                force: false,
-                limits: Default::default(),
+                ..support::extraction(vec![path.to_owned()], output, Some(2))
             },
             ExtractInteraction {
                 embedded: prompt,

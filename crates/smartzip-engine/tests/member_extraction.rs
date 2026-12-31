@@ -1,50 +1,24 @@
 //! Real native regressions for the member-level contract.
 use smartzip_archive::BackendRouter;
-use smartzip_core::{EmbeddedScanMode, EncodingMode};
+mod support;
 use smartzip_db::{password::PasswordRepository, SmartZipDb};
 use smartzip_engine::{
     history::{DbTaskHistoryRecorder, TaskCompletionStatus},
     ExtractInteraction, ExtractObserver, ExtractWorkflowRequest, SmartZipEngine,
 };
-use smartzip_passwords::{PasswordCandidateRequest, PasswordService};
+use smartzip_passwords::PasswordService;
 use std::{
     fs,
-    io::{Cursor, Write},
+    io::Write,
     path::{Path, PathBuf},
 };
+use support::zip as archive;
 use zip::{write::SimpleFileOptions, CompressionMethod, ZipWriter};
 
 fn request(paths: Vec<PathBuf>, output: &Path, manual: Vec<String>) -> ExtractWorkflowRequest {
-    ExtractWorkflowRequest {
-        inputs: paths,
-        output_dir: output.into(),
-        recursion_limit: None,
-        encoding_mode: EncodingMode::Auto,
-        scanner: Default::default(),
-        password_candidates: PasswordCandidateRequest {
-            manual,
-            include_empty: true,
-        },
-        layout_policy: Default::default(),
-        single_root_name_policy: Default::default(),
-        embedded_scan_mode: EmbeddedScanMode::Auto,
-        force: false,
-        limits: Default::default(),
-    }
-}
-
-fn archive(files: &[(&str, &[u8])]) -> Vec<u8> {
-    let mut archive = ZipWriter::new(Cursor::new(vec![]));
-    for (name, bytes) in files {
-        archive
-            .start_file(
-                *name,
-                SimpleFileOptions::default().compression_method(CompressionMethod::Stored),
-            )
-            .unwrap();
-        archive.write_all(bytes).unwrap();
-    }
-    archive.finish().unwrap().into_inner()
+    let mut request = support::extraction(paths, output, None);
+    request.password_candidates.manual = manual;
+    request
 }
 
 fn router() -> BackendRouter {

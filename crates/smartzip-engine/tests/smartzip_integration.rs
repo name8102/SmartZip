@@ -79,7 +79,7 @@ fn router() -> BackendRouter {
         .expect("backend router should initialize")
 }
 
-fn create_split_encrypted_zip(root: &Path, password: &str) -> PathBuf {
+fn create_split_encrypted_zip(root: &Path, password: &str) -> Vec<u8> {
     let input = root.join("big.bin");
     let first_volume = root.join("split.zip");
     let mut state = 0x1234_5678_9ABC_DEF0_u64;
@@ -89,7 +89,7 @@ fn create_split_encrypted_zip(root: &Path, password: &str) -> PathBuf {
             (state >> 24) as u8
         })
         .collect();
-    std::fs::write(&input, payload).unwrap();
+    std::fs::write(&input, &payload).unwrap();
 
     let status = std::process::Command::new("zip")
         .arg("-s")
@@ -107,7 +107,7 @@ fn create_split_encrypted_zip(root: &Path, password: &str) -> PathBuf {
         "first split sidecar should exist"
     );
     assert!(first_volume.exists(), "split zip entrypoint should exist");
-    first_volume
+    payload
 }
 
 #[tokio::test]
@@ -142,30 +142,15 @@ async fn test_extract_aes_zip_from_video_carrier_with_trailing_data() {
             &backend,
             &service,
             ExtractWorkflowRequest {
-                inputs: vec![archive.clone()],
-                output_dir: output.path().to_path_buf(),
-                recursion_limit: Some(0),
-                encoding_mode: EncodingMode::Auto,
-                scanner: ScannerConfig::default(),
                 password_candidates: PasswordCandidateRequest {
                     manual: vec!["fixture-password".into()],
                     ..Default::default()
                 },
-                layout_policy: Default::default(),
-                single_root_name_policy: Default::default(),
                 embedded_scan_mode: smartzip_core::EmbeddedScanMode::Largest,
-                force: false,
-                limits: Default::default(),
+                ..support::extraction(vec![archive.clone()], output.path(), Some(0))
             },
-            smartzip_engine::ExtractInteraction {
-                duplicate: None,
-                password: None,
-                output: None,
-                ..Default::default()
-            },
-            smartzip_engine::ExtractObserver {
-                ..Default::default()
-            },
+            Default::default(),
+            Default::default(),
         )
         .await
         .unwrap();
@@ -400,19 +385,7 @@ async fn recursive_extraction_preserves_leaf_sets_and_recycles_only_children(
         .extract(
             &backend(),
             &service,
-            ExtractWorkflowRequest {
-                inputs: vec![archive.clone()],
-                output_dir: output.path().to_owned(),
-                recursion_limit: Some(3),
-                encoding_mode: EncodingMode::Auto,
-                scanner: Default::default(),
-                password_candidates: Default::default(),
-                layout_policy: Default::default(),
-                single_root_name_policy: Default::default(),
-                embedded_scan_mode: smartzip_core::EmbeddedScanMode::Auto,
-                force: false,
-                limits: Default::default(),
-            },
+            support::extraction(vec![archive.clone()], output.path(), Some(3)),
             Default::default(),
             Default::default(),
         )
@@ -489,28 +462,9 @@ async fn test_nested_archive_recycle_failure_warns_and_preserves_success() {
         .extract(
             &backend,
             &service,
-            ExtractWorkflowRequest {
-                inputs: vec![archive],
-                output_dir: output.path().to_path_buf(),
-                recursion_limit: Some(2),
-                encoding_mode: EncodingMode::Auto,
-                scanner: ScannerConfig::default(),
-                password_candidates: PasswordCandidateRequest::default(),
-                layout_policy: Default::default(),
-                single_root_name_policy: Default::default(),
-                embedded_scan_mode: smartzip_core::EmbeddedScanMode::default(),
-                force: false,
-                limits: Default::default(),
-            },
-            smartzip_engine::ExtractInteraction {
-                duplicate: None,
-                password: None,
-                output: None,
-                ..Default::default()
-            },
-            smartzip_engine::ExtractObserver {
-                ..Default::default()
-            },
+            support::extraction(vec![archive], output.path(), Some(2)),
+            Default::default(),
+            Default::default(),
         )
         .await
         .unwrap();
@@ -542,20 +496,11 @@ async fn only_a_verified_password_survives_for_the_next_extraction() {
                 &backend(),
                 &service,
                 ExtractWorkflowRequest {
-                    inputs: vec![fixture_path("pass_cn.zip")],
-                    output_dir: output.path().into(),
-                    recursion_limit: Some(1),
-                    encoding_mode: EncodingMode::Auto,
-                    scanner: Default::default(),
                     password_candidates: PasswordCandidateRequest {
                         manual: manual.into_iter().map(str::to_owned).collect(),
                         include_empty: false,
                     },
-                    layout_policy: Default::default(),
-                    single_root_name_policy: Default::default(),
-                    embedded_scan_mode: Default::default(),
-                    force: false,
-                    limits: Default::default(),
+                    ..support::extraction(vec![fixture_path("pass_cn.zip")], output.path(), Some(1))
                 },
                 Default::default(),
                 Default::default(),
@@ -627,20 +572,11 @@ async fn test_engine_interactive_password_reuses_embedded_archive_stream() {
             &backend,
             &service,
             ExtractWorkflowRequest {
-                inputs: vec![archive.clone()],
-                output_dir: output.path().to_path_buf(),
-                recursion_limit: Some(1),
-                encoding_mode: EncodingMode::Auto,
-                scanner: ScannerConfig::default(),
                 password_candidates: PasswordCandidateRequest {
                     manual: Vec::new(),
                     include_empty: false,
                 },
-                layout_policy: smartzip_engine::layout::OutputLayoutPolicy::default(),
-                single_root_name_policy: smartzip_engine::layout::SingleRootNamePolicy::default(),
-                embedded_scan_mode: smartzip_core::EmbeddedScanMode::default(),
-                force: false,
-                limits: Default::default(),
+                ..support::extraction(vec![archive.clone()], output.path(), Some(1))
             },
             smartzip_engine::ExtractInteraction {
                 duplicate: None,
@@ -649,9 +585,7 @@ async fn test_engine_interactive_password_reuses_embedded_archive_stream() {
                 embedded: Some(&embedded_prompter),
                 encoding: None,
             },
-            smartzip_engine::ExtractObserver {
-                ..Default::default()
-            },
+            Default::default(),
         )
         .await
         .unwrap();
@@ -668,148 +602,78 @@ async fn test_engine_interactive_password_reuses_embedded_archive_stream() {
 }
 
 #[tokio::test]
-async fn test_router_extracts_split_encrypted_zip_with_manual_password() {
-    for (stem, uppercase, entry_ext) in [
-        ("split", false, "zip"),
-        ("backup2026", false, "zip"),
-        ("backup2026", false, "z01"),
-        ("backup2026", true, "ZIP"),
-        ("backup2026", true, "Z02"),
+async fn test_router_extracts_split_zip_from_any_volume() {
+    let corpus = TempDir::new().unwrap();
+    let payload = create_split_encrypted_zip(corpus.path(), "secret");
+    for (stem, entry_ext, prompt) in [
+        ("split", "zip", false),
+        ("backup2026", "zip", false),
+        ("backup2026", "z01", false),
+        ("backup2026", "ZIP", false),
+        ("backup2026", "Z02", false),
+        ("split", "zip", true),
     ] {
         let root = TempDir::new().unwrap();
-        create_split_encrypted_zip(root.path(), "secret");
-        for entry in std::fs::read_dir(root.path()).unwrap() {
+        for entry in std::fs::read_dir(corpus.path()).unwrap() {
             let path = entry.unwrap().path();
             if path.file_stem().and_then(|s| s.to_str()) == Some("split") {
-                let ext = path.extension().unwrap().to_str().unwrap();
-                let ext = if uppercase {
-                    ext.to_uppercase()
-                } else {
-                    ext.to_string()
-                };
-                std::fs::rename(&path, root.path().join(format!("{stem}.{ext}"))).unwrap();
+                let mut ext = path.extension().unwrap().to_str().unwrap().to_owned();
+                if entry_ext.starts_with('Z') {
+                    ext.make_ascii_uppercase();
+                }
+                std::fs::copy(&path, root.path().join(format!("{stem}.{ext}"))).unwrap();
             }
         }
         let archive = root.path().join(format!("{stem}.{entry_ext}"));
-
-        let backend = router();
-        let db = SmartZipDb::in_memory().unwrap();
-        let service = PasswordService::new(PasswordRepository::new(db.connection()));
-        let engine = SmartZipEngine::default();
         let output = TempDir::new().unwrap();
-
-        let result = engine
-            .extract(
-                &backend,
-                &service,
-                ExtractWorkflowRequest {
-                    inputs: vec![archive],
-                    output_dir: output.path().to_path_buf(),
-                    recursion_limit: Some(0),
-                    encoding_mode: EncodingMode::Auto,
-                    scanner: ScannerConfig::default(),
-                    password_candidates: PasswordCandidateRequest {
-                        manual: vec!["secret".into()],
-                        include_empty: false,
-                    },
-                    layout_policy: smartzip_engine::layout::OutputLayoutPolicy::default(),
-                    single_root_name_policy: smartzip_engine::layout::SingleRootNamePolicy::default(
-                    ),
-                    embedded_scan_mode: smartzip_core::EmbeddedScanMode::default(),
-                    force: false,
-                    limits: Default::default(),
-                },
-                smartzip_engine::ExtractInteraction {
-                    duplicate: None,
-                    password: None,
-                    output: None,
-                    ..Default::default()
-                },
-                smartzip_engine::ExtractObserver {
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
-
+        let result = extract_encrypted_volumes(archive, output.path(), prompt, 0).await;
         assert_eq!(
             result.processed.len(),
             1,
-            "split zip should extract successfully: {stem}.{entry_ext}, {result:?}"
+            "{stem}.{entry_ext}, prompt={prompt}: {result:?}"
         );
-        assert!(result.skipped.is_empty(), "split zip should not be skipped");
+        assert!(result.skipped.is_empty());
+        assert!(result
+            .events
+            .iter()
+            .all(|event| !matches!(event.kind, smartzip_core::TaskEventKind::Failed { .. })));
         let extracted = find_file(output.path(), "big.bin").expect("split ZIP payload");
-        assert_eq!(
-            std::fs::read(extracted).unwrap(),
-            std::fs::read(root.path().join("big.bin")).unwrap()
-        );
+        assert_eq!(std::fs::read(extracted).unwrap(), payload);
     }
 }
 
-#[tokio::test]
-async fn test_router_prompts_for_split_encrypted_zip_password_when_missing() {
-    let root = TempDir::new().unwrap();
-    let archive = create_split_encrypted_zip(root.path(), "secret");
-
-    let backend = router();
+async fn extract_encrypted_volumes(
+    seed: PathBuf,
+    output: &Path,
+    prompt: bool,
+    max_output_bytes: u64,
+) -> smartzip_engine::ExtractWorkflowResult {
     let db = SmartZipDb::in_memory().unwrap();
     let service = PasswordService::new(PasswordRepository::new(db.connection()));
-    let engine = SmartZipEngine::default();
-    let output = TempDir::new().unwrap();
     let prompter = StaticPasswordPrompter {
         password: "secret".into(),
     };
-
-    let result = engine
+    let mut request = support::extraction(vec![seed], output, Some(0));
+    if !prompt {
+        request.password_candidates = PasswordCandidateRequest {
+            manual: vec![prompter.password.clone()],
+            include_empty: false,
+        };
+    }
+    request.limits.max_output_bytes = max_output_bytes;
+    SmartZipEngine::default()
         .extract(
-            &backend,
+            &router(),
             &service,
-            ExtractWorkflowRequest {
-                inputs: vec![archive],
-                output_dir: output.path().to_path_buf(),
-                recursion_limit: Some(0),
-                encoding_mode: EncodingMode::Auto,
-                scanner: ScannerConfig::default(),
-                password_candidates: PasswordCandidateRequest {
-                    manual: Vec::new(),
-                    include_empty: true,
-                },
-                layout_policy: smartzip_engine::layout::OutputLayoutPolicy::default(),
-                single_root_name_policy: smartzip_engine::layout::SingleRootNamePolicy::default(),
-                embedded_scan_mode: smartzip_core::EmbeddedScanMode::default(),
-                force: false,
-                limits: Default::default(),
-            },
+            request,
             smartzip_engine::ExtractInteraction {
-                duplicate: None,
-                password: Some(&prompter),
-                output: None,
+                password: if prompt { Some(&prompter) } else { None },
                 ..Default::default()
             },
-            smartzip_engine::ExtractObserver {
-                ..Default::default()
-            },
+            Default::default(),
         )
         .await
-        .unwrap();
-
-    assert_eq!(
-        result.processed.len(),
-        1,
-        "prompted split zip should extract"
-    );
-    assert!(
-        result
-            .events
-            .iter()
-            .all(|event| !matches!(event.kind, smartzip_core::TaskEventKind::Failed { .. })),
-        "prompted split zip should not end in failure: {:?}",
-        result.events
-    );
-    assert!(
-        find_file(output.path(), "big.bin").is_some(),
-        "prompted split zip payload should be extracted"
-    );
+        .unwrap()
 }
 
 #[tokio::test]
@@ -827,28 +691,9 @@ async fn test_engine_respects_recursion_limit() {
         .extract(
             &backend,
             &service,
-            ExtractWorkflowRequest {
-                inputs: vec![archive.clone()],
-                output_dir: output.path().to_path_buf(),
-                recursion_limit: Some(1),
-                encoding_mode: EncodingMode::Auto,
-                scanner: ScannerConfig::default(),
-                password_candidates: PasswordCandidateRequest::default(),
-                layout_policy: smartzip_engine::layout::OutputLayoutPolicy::default(),
-                single_root_name_policy: smartzip_engine::layout::SingleRootNamePolicy::default(),
-                embedded_scan_mode: smartzip_core::EmbeddedScanMode::default(),
-                force: false,
-                limits: Default::default(),
-            },
-            smartzip_engine::ExtractInteraction {
-                duplicate: None,
-                password: None,
-                output: None,
-                ..Default::default()
-            },
-            smartzip_engine::ExtractObserver {
-                ..Default::default()
-            },
+            support::extraction(vec![archive.clone()], output.path(), Some(1)),
+            Default::default(),
+            Default::default(),
         )
         .await;
 
@@ -858,6 +703,8 @@ async fn test_engine_respects_recursion_limit() {
     );
 
     let workflow_result = result.unwrap();
+    assert!(find_file(output.path(), "L3.zip").is_some());
+    assert!(find_file(output.path(), "deep.txt").is_none());
     // Stop discovery at the configured depth rather than enqueueing work to skip later.
     assert_eq!(workflow_result.processed.len(), 2);
     assert!(workflow_result
@@ -909,6 +756,21 @@ fn find_file(dir: &Path, filename: &str) -> Option<PathBuf> {
 /// Only actual extraction can distinguish equally sized raw continuation data.
 #[tokio::test]
 async fn ambiguous_volume_groups_use_first_successful_extraction() {
+    let root = TempDir::new().unwrap();
+    let input = root.path().join("payload.bin");
+    let payload: Vec<u8> = (0..30_000u32)
+        .flat_map(|n| n.wrapping_mul(2654435761).to_le_bytes())
+        .collect();
+    std::fs::write(&input, &payload).unwrap();
+    let status = std::process::Command::new("7z")
+        .args(["a", "-t7z", "-mx=0", "-psecret", "-mhe=on", "-v80k"])
+        .arg(root.path().join("original.7z"))
+        .arg(&input)
+        .output()
+        .expect("7z is required for volume extraction integration tests");
+    assert!(status.status.success());
+    let tail = std::fs::read(root.path().join("original.7z.002")).unwrap();
+    let bad_tail = vec![0; tail.len()];
     for (first_good, second_good, prompt, limited) in [
         (false, true, false, false),
         (true, true, false, false),
@@ -916,34 +778,12 @@ async fn ambiguous_volume_groups_use_first_successful_extraction() {
         (true, false, true, false),
         (true, true, false, true),
     ] {
-        let root = TempDir::new().unwrap();
-        let input = root.path().join("payload.bin");
-        let payload: Vec<u8> = (0..30_000u32)
-            .flat_map(|n| n.wrapping_mul(2654435761).to_le_bytes())
-            .collect();
-        std::fs::write(&input, &payload).unwrap();
-        let status = std::process::Command::new("7z")
-            .args(["a", "-t7z", "-mx=0", "-psecret", "-mhe=on", "-v80k"])
-            .arg(root.path().join("original.7z"))
-            .arg(&input)
-            .output()
-            .expect("7z is required for volume extraction integration tests");
-        assert!(status.status.success());
-        let volumes = root.path().join("volumes");
-        std::fs::create_dir(&volumes).unwrap();
+        let scenario = TempDir::new().unwrap();
+        let volumes = scenario.path();
         let seed = volumes.join("a1b1.bin");
         std::fs::copy(root.path().join("original.7z.001"), &seed).unwrap();
-        let tail = std::fs::read(root.path().join("original.7z.002")).unwrap();
         for (name, good) in [("a2b1.bin", first_good), ("a1b2.bin", second_good)] {
-            std::fs::write(
-                volumes.join(name),
-                if good {
-                    tail.clone()
-                } else {
-                    vec![0; tail.len()]
-                },
-            )
-            .unwrap();
+            std::fs::write(volumes.join(name), if good { &tail } else { &bad_tail }).unwrap();
         }
         let mut resolver = smartzip_engine::volumes::VolumeResolver::new();
         let resolution =
@@ -952,52 +792,9 @@ async fn ambiguous_volume_groups_use_first_successful_extraction() {
             resolution,
             smartzip_engine::volumes::VolumeResolution::GroupingAmbiguous { .. }
         ));
-        let db = SmartZipDb::in_memory().unwrap();
-        let service = PasswordService::new(PasswordRepository::new(db.connection()));
         let output = TempDir::new().unwrap();
-        let prompter = StaticPasswordPrompter {
-            password: "secret".into(),
-        };
-        let result = SmartZipEngine::default()
-            .extract(
-                &router(),
-                &service,
-                ExtractWorkflowRequest {
-                    inputs: vec![seed],
-                    output_dir: output.path().to_path_buf(),
-                    recursion_limit: Some(0),
-                    encoding_mode: EncodingMode::Auto,
-                    scanner: ScannerConfig::default(),
-                    password_candidates: PasswordCandidateRequest {
-                        manual: if prompt {
-                            vec![]
-                        } else {
-                            vec!["secret".into()]
-                        },
-                        include_empty: prompt,
-                    },
-                    layout_policy: Default::default(),
-                    single_root_name_policy: Default::default(),
-                    embedded_scan_mode: Default::default(),
-                    force: false,
-                    limits: smartzip_config::ExtractionLimits {
-                        max_output_bytes: if limited { 1 } else { 20 * 1024 * 1024 },
-                        ..Default::default()
-                    },
-                },
-                smartzip_engine::ExtractInteraction {
-                    duplicate: None,
-                    password: if prompt { Some(&prompter) } else { None },
-                    output: None,
-                    embedded: None,
-                    encoding: None,
-                },
-                smartzip_engine::ExtractObserver {
-                    ..Default::default()
-                },
-            )
-            .await
-            .unwrap();
+        let limit = if limited { 1 } else { 20 * 1024 * 1024 };
+        let result = extract_encrypted_volumes(seed, output.path(), prompt, limit).await;
         let warnings: Vec<_> = result
             .events
             .iter()
@@ -1030,7 +827,7 @@ async fn ambiguous_volume_groups_use_first_successful_extraction() {
             assert_eq!(std::fs::read_dir(output.path()).unwrap().count(), 0);
         }
         // Source volumes remain unchanged and failed output staging is removed.
-        assert_eq!(std::fs::read_dir(&volumes).unwrap().count(), 3);
+        assert_eq!(std::fs::read_dir(volumes).unwrap().count(), 3);
     }
 }
 
@@ -1084,17 +881,8 @@ async fn ambiguous_volume_verification_precedes_history_and_incremental() {
                     &router(),
                     passwords,
                     ExtractWorkflowRequest {
-                        inputs: vec![seed],
-                        output_dir: output.path().into(),
-                        recursion_limit: Some(0),
                         force,
-                        encoding_mode: EncodingMode::Auto,
-                        scanner: Default::default(),
-                        password_candidates: Default::default(),
-                        layout_policy: Default::default(),
-                        single_root_name_policy: Default::default(),
-                        embedded_scan_mode: Default::default(),
-                        limits: Default::default(),
+                        ..support::extraction(vec![seed], output.path(), Some(0))
                     },
                     smartzip_engine::ExtractInteraction::default(),
                     smartzip_engine::ExtractObserver {
