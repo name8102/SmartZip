@@ -15,7 +15,7 @@ tokio = { version = "1.45", optional = true, features = ["rt", "process", "io-ut
 libc = { workspace = true, optional = true }
 
 [features]
-client = ["dep:anyhow", "dep:tempfile", "dep:tokio"]
+client = ["dep:anyhow", "dep:tempfile", "dep:tokio", "dep:libc"]
 stream = ["dep:anyhow", "dep:libc"]
 
 [dev-dependencies]

@@ -3,7 +3,7 @@
 //! Dropping the future kills the worker; dropping a delivery rolls it back.
 mod catalog;
 mod control;
-pub use catalog::{Catalog, Discovery, Target};
+pub use catalog::{Catalog, Discovery, Listing, Target};
 mod traversal;
 use crate::probe::{self, Detection, Probe};
 use crate::{Archive, Group, HitAction, Operation, Report, Request, Rules, ScanScope, Usage};
@@ -24,6 +24,26 @@ use tokio::{
 pub use traversal::{Boundary, Decision, Expanded, Layer, Leaf, Peel, Selection, STAGE_PREFIX};
 
 const MAX_REPORT: u64 = 128 << 20;
+
+// A host may drop its future on timeout. A decoder must not outlive
+// its service and continue writing into a stage the host is reclaiming.
+struct Worker(tokio::process::Child);
+impl Worker {
+    fn kill_group(&self) {
+        if let Some(id) = self.0.id() {
+            // SAFETY: the child was started in a fresh group led by its PID;
+            // Child::id is None once its exit has been reaped.
+            unsafe {
+                libc::kill(-(id as i32), libc::SIGKILL);
+            }
+        }
+    }
+}
+impl Drop for Worker {
+    fn drop(&mut self) {
+        self.kill_group();
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ArchivePassword {
@@ -241,6 +261,7 @@ pub struct Client {
     observer: Option<Arc<dyn Fn(Progress) + Send + Sync>>,
     depth: usize,
     state: PathBuf,
+    program: PathBuf,
     database: Option<(PathBuf, bool)>,
     min_free_bytes: u64,
     detection: Detection,
@@ -269,6 +290,9 @@ impl Client {
     pub fn new(state: impl Into<PathBuf>) -> Self {
         Self {
             state: state.into(),
+            program: std::env::var_os("SMARTZIP")
+                .unwrap_or_else(|| "smartzip".into())
+                .into(),
             database: None,
             observer: None,
             control: None,
@@ -285,6 +309,12 @@ impl Client {
             require_name_decision: false,
             encoding: None,
         }
+    }
+
+    /// Pin the executable per host, without changing process-wide environment.
+    pub fn with_program(mut self, program: impl Into<PathBuf>) -> Self {
+        self.program = program.into();
+        self
     }
 
     /// Use another private SQLite file without sharing the worker's HOME.
@@ -460,8 +490,7 @@ impl Client {
     fn command(&self) -> Result<Command> {
         fs::create_dir_all(&self.state)?;
         let state = self.state.canonicalize()?;
-        let mut cmd =
-            Command::new(std::env::var_os("SMARTZIP").unwrap_or_else(|| "smartzip".into()));
+        let mut cmd = Command::new(&self.program);
         if let Some((path, shared)) = &self.database {
             ensure!(
                 path.is_absolute(),
@@ -499,24 +528,74 @@ impl Client {
         Ok(())
     }
 
-    async fn call(&self, request: Request) -> Result<(bool, Report)> {
+    /// Run a test or extract into a host-owned private stage. The host owns
+    /// admission and publication; only a complete, matching receipt may pass.
+    /// Member indices here designate files (not directory expansion).
+    pub async fn execute(&self, mut request: Request) -> Result<()> {
+        let phase = match request.op {
+            Operation::Test => Phase::Verifying,
+            Operation::Extract => {
+                request.events |= self.control.is_some() || self.observer.is_some();
+                Phase::Extracting
+            }
+            _ => anyhow::bail!("需要测试或解压请求"),
+        };
+        let (status, report) = self.call(&request).await?;
+        check(&report, status.success(), phase)?;
+        if report.exit_code != Some(0) {
+            return Err(failure("protocol_mismatch"));
+        }
+        if request.op == Operation::Test {
+            return Ok(());
+        }
+        if report.failed_count != Some(0)
+            || !report.archive_results.iter().any(|a| a.written > 0)
+            || !report.archive_results.iter().all(|a| {
+                matches!(
+                    a.status.as_str(),
+                    "extracted" | "business_container" | "batch_duplicate"
+                )
+            })
+        {
+            return Err(failure("archive_incomplete"));
+        }
+        if request.catalog_id.is_some() || request.payload.is_some() {
+            let root = report
+                .selected_root(request.payload.as_deref())
+                .map_err(|_| failure("stale_catalog"))?;
+            if let Some(id) = &request.catalog_id {
+                use crate::CatalogSelection;
+                let selection = request
+                    .members
+                    .as_deref()
+                    .map_or(CatalogSelection::Whole, CatalogSelection::Files);
+                root.verify_selection(id, selection)
+                    .map_err(|_| failure("stale_catalog"))?;
+            }
+        }
+        Ok(())
+    }
+
+    async fn call(&self, request: &Request) -> Result<(std::process::ExitStatus, Report)> {
         self.checkpoint().await?;
         request.validate()?;
-        let mut bytes = request.encode()?;
+        let mut bytes = request.encode().map_err(|_| failure("resource_limit"))?;
         let mut cmd = self.command()?;
-        if let Some(out) = request.output {
+        if let Some(out) = request.output.as_ref().filter(|p| p.is_dir()) {
             cmd.env("TMPDIR", out);
         }
-        cmd.arg("service");
+        cmd.process_group(0).args(["--no-config", "service"]);
         let control = self.control.as_ref().filter(|_| request.events);
         if control.is_some() {
             cmd.arg("--controlled");
             bytes.push(b'\n');
         }
-        let mut child = cmd
-            .stdout(Stdio::piped())
-            .spawn()
-            .context("无法启动 SmartZip")?;
+        let mut worker = Worker(
+            cmd.stdout(Stdio::piped())
+                .spawn()
+                .map_err(|_| failure("backend_unavailable"))?,
+        );
+        let child = &mut worker.0;
         let mut input = child.stdin.take().unwrap();
         let stdout = child.stdout.take().unwrap();
         let result: Result<Report> = async {
@@ -549,11 +628,11 @@ impl Client {
         // Even a truncated or malformed stream must not leave a writer
         // running while the caller rolls the private directory back.
         if result.is_err() {
-            let _ = child.start_kill();
+            worker.kill_group();
         }
-        let status = child.wait().await?;
+        let status = worker.0.wait().await?;
         self.checkpoint().await?;
-        Ok((status.success(), result?))
+        Ok((status, result?))
     }
 
     async fn events(
@@ -643,10 +722,10 @@ impl Client {
         if paths.len() > 1 {
             self.phase(Phase::Grouping);
         }
-        let (success, report) = self
-            .call(Request::selected(Operation::Groups, paths.to_vec()))
+        let (status, report) = self
+            .call(&Request::selected(Operation::Groups, paths.to_vec()))
             .await?;
-        check(&report, success, Phase::Grouping)?;
+        check(&report, status.success(), Phase::Grouping)?;
         let mut unmatched: HashSet<_> = paths.iter().collect();
         ensure!(
             unmatched.len() == paths.len()
@@ -666,7 +745,8 @@ impl Client {
         let mut request = group.request(Operation::Detect)?;
         request.rules.root_scan = Some(ScanScope::Deep);
         request.rules.max_scan_read_bytes = self.scan_remaining;
-        let (success, report) = self.call(request).await?;
+        let (status, report) = self.call(&request).await?;
+        let success = status.success();
         if success && report.status == "not_found" {
             return Ok(Discovery {
                 coverage: report.scan_coverage,
@@ -782,7 +862,8 @@ impl Client {
         };
         request.events = self.observer.is_some() || self.control.is_some();
         self.phase(Phase::Detecting);
-        let (success, report) = self.call(request).await?;
+        let (status, report) = self.call(&request).await?;
+        let success = status.success();
         // Charge *before* returning a password challenge. The abandoned
         // attempt may already have produced some unencrypted members.
         if let Some(usage) = report.usage {
@@ -1346,6 +1427,26 @@ mod tests {
             }
         }
         Ok(())
+    }
+
+    #[test]
+    fn missing_parts_take_precedence_over_an_uncertain_password() {
+        let mut report: Report = serde_json::from_value(serde_json::json!({
+            "status":"failed", "exit_code":1,
+            "files":[{"password_status":"rejected","missing_volumes":[]},
+                     {"password_status":"indeterminate","missing_volumes":["x.002"]}]
+        }))
+        .unwrap();
+        let next = |r: &Report| {
+            check(r, false, Phase::Verifying)
+                .unwrap_err()
+                .downcast_ref::<ServiceFailure>()
+                .unwrap()
+                .next
+        };
+        assert_eq!(next(&report), NextStep::SelectVolumes);
+        report.files.pop();
+        assert_eq!(next(&report), NextStep::ProvidePassword);
     }
 
     #[test]

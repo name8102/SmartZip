@@ -115,7 +115,7 @@ pub(super) fn check(report: &Report, success: bool, phase: Phase) -> Result<()> 
     } else {
         "completed"
     };
-    if success && report.status == expected {
+    if success && report.status == expected && report.exit_code.unwrap_or(0) == 0 {
         return Ok(());
     }
     let member = |category: &str| {
@@ -128,7 +128,12 @@ pub(super) fn check(report: &Report, success: bool, phase: Phase) -> Result<()> 
     // A generic backend summary must not hide a specific member challenge.
     let category = report
         .categories()
-        .find(|c| ArchivePassword::category(c).is_some())
+        .find(|c| *c == "incomplete_volumes")
+        .or_else(|| {
+            report
+                .categories()
+                .find(|c| ArchivePassword::category(c).is_some())
+        })
         .or_else(|| {
             report
                 .categories()

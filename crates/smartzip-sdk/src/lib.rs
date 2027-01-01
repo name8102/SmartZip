@@ -271,7 +271,18 @@ pub struct ScanCoverage {
 }
 
 #[derive(Deserialize)]
+pub struct TestFile {
+    pub missing_volumes: Vec<PathBuf>,
+    pub password_status: String,
+}
+
+#[derive(Deserialize)]
 pub struct Report {
+    pub exit_code: Option<i32>,
+    pub encoding: Option<String>,
+    pub encrypted: Option<bool>,
+    #[serde(default)]
+    pub files: Vec<TestFile>,
     pub scan_coverage: Option<ScanCoverage>,
     pub usage: Option<Usage>,
     pub output_groups: Option<Vec<OutputGroup>>,
@@ -362,6 +373,17 @@ impl Report {
         self.category
             .as_deref()
             .into_iter()
+            .chain(self.files.iter().filter_map(|file| {
+                if !file.missing_volumes.is_empty() {
+                    return Some("incomplete_volumes");
+                }
+                match file.password_status.as_str() {
+                    "required" => Some("password_required"),
+                    "rejected" => Some("wrong_password"),
+                    "indeterminate" => Some("password_indeterminate"),
+                    _ => None,
+                }
+            }))
             .chain(self.archive_results.iter().flat_map(|r| {
                 r.error_category.as_deref().into_iter().chain(
                     r.backend_error
@@ -379,4 +401,23 @@ pub struct Payload {
     pub offset: u64,
     pub size: Option<u64>,
     pub format: serde_json::Value,
+}
+
+impl Payload {
+    /// A choice must identify different, ordered payloads before any is selected.
+    pub fn validate_choices(choices: &[Self], selected: bool) -> io::Result<()> {
+        if selected
+            || !(2..=session::MAX_MEMBERS).contains(&choices.len())
+            || choices
+                .iter()
+                .any(|p| p.id.len() != 64 || !p.id.bytes().all(|b| b.is_ascii_hexdigit()))
+            || choices.windows(2).any(|p| p[0].offset >= p[1].offset)
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "无效的内嵌归档选项",
+            ));
+        }
+        Ok(())
+    }
 }

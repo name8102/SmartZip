@@ -118,7 +118,39 @@ impl BoundTarget<'_> {
     }
 }
 
+/// An unresolved payload choice is never a successful catalog.
+pub enum Listing {
+    Choices(Vec<Payload>),
+    Ready {
+        id: String,
+        entries: Vec<CatalogEntry>,
+        format: Option<serde_json::Value>,
+        encoding: Option<String>,
+        encrypted: Option<bool>,
+    },
+}
+
 impl Client {
+    pub async fn list(&self, request: Request) -> Result<Listing> {
+        ensure!(request.op == Operation::List, "需要目录请求");
+        let (status, report) = self.call(&request).await?;
+        if status.code() == Some(1) && report.category.as_deref() == Some("ambiguous_payload") {
+            Payload::validate_choices(&report.payloads, request.payload.is_some())?;
+            return Ok(Listing::Choices(report.payloads));
+        }
+        check(&report, status.success(), Phase::ReadingCatalog)?;
+        let id = report
+            .validate_catalog(request.payload.as_deref())?
+            .to_owned();
+        Ok(Listing::Ready {
+            id,
+            entries: report.entries,
+            format: report.detected_format,
+            encoding: report.encoding,
+            encrypted: report.encrypted,
+        })
+    }
+
     pub async fn catalog(
         &self,
         group: &Group,
@@ -134,15 +166,15 @@ impl Client {
         request.rules.require_name_decision = self.require_name_decision;
         request.rules.encoding = self.encoding.clone();
         self.credential(&mut request, secret)?;
-        let (success, report) = self.call(request).await?;
-        check(&report, success, Phase::ReadingCatalog)?;
-        let id = report.validate_catalog(requested)?.to_owned();
+        let Listing::Ready { id, entries, .. } = self.list(request).await? else {
+            return Err(failure("ambiguous_payload"));
+        };
         Ok(Catalog {
             inputs: group.inputs.clone(),
             selected: payload.cloned(),
             encoding: self.encoding.clone(),
             id,
-            entries: report.entries,
+            entries,
         })
     }
 }
