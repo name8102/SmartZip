@@ -657,6 +657,20 @@ impl Lane<'_, '_> {
                 row.reason = Some("overwrite target changed during prompt".into());
             }
         }
+        if let Some(approval) = self
+            .batch
+            .engine
+            .approved_roots
+            .as_ref()
+            .filter(|_| candidate.depth == 0)
+        {
+            let catalog = listing
+                .entries
+                .first()
+                .and_then(|e| e.native.as_ref())
+                .map(|n| n.reference.catalog_id.as_str());
+            plan.check_approval(approval.root(catalog)?)?;
+        }
         self.batch.reserved.borrow_mut().record(&plan);
         if let Some(turns) = turns {
             turns.finish(self.order);
@@ -884,13 +898,12 @@ impl Publisher {
     fn commit(&self, index: u32, staged: &Path, member: &PlannedMember, written: io::Result<()>) {
         let result = written
             .and_then(|()| {
-                publish(
-                    &self.base,
-                    &member.target,
+                self.directory(member.target.parent().unwrap_or(Path::new("")))?;
+                smartzip_archive::paths::publish_verified(
                     staged,
+                    &self.base.join(&member.target),
                     self.overwrite_versions.get(&index),
                     &self.rename,
-                    |parent| self.directory(parent),
                 )
             })
             .map_err(|error| io_at(&self.base.join(&member.target), error));
@@ -1227,30 +1240,6 @@ fn record_member(
             output: output.map(Path::to_path_buf),
             status: status.into(),
         });
-    }
-}
-
-fn publish(
-    base: &Path,
-    relative: &Path,
-    staged: &Path,
-    overwrite: Option<&Version>,
-    rename: &member_output::NoReplace,
-    create: impl FnOnce(&Path) -> io::Result<()>,
-) -> io::Result<()> {
-    let parent = relative.parent().unwrap_or(Path::new(""));
-    create(parent)?;
-    let target = base.join(relative);
-    if let Some(version) = overwrite {
-        if &Version::read(&target)? != version {
-            return Err(io::Error::new(
-                io::ErrorKind::AlreadyExists,
-                "overwrite target changed",
-            ));
-        }
-        fs::rename(staged, target)
-    } else {
-        rename.commit(staged, &target)
     }
 }
 

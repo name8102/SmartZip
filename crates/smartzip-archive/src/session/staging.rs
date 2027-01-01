@@ -68,18 +68,17 @@ impl VerifiedBatch {
     }
     /// Publish one verified regular file to a host-validated destination.
     /// Never use an archive path directly. The destination parent must exist.
-    pub fn publish_member(&self, index: u32, target: &Path, overwrite: bool) -> Result<()> {
+    pub fn publish_member(
+        &self,
+        index: u32,
+        target: &Path,
+        overwrite: Option<&crate::write::Version>,
+    ) -> io::Result<()> {
         if !self.contains(index) {
-            return Err(invalid_member(index));
+            return Err(io::Error::other(invalid_member(index)));
         }
         let staged = self.root.path().join(index.to_string());
-        if overwrite && fs::symlink_metadata(target).is_ok_and(|m| m.is_file()) {
-            fs::rename(staged, target).map_err(|error| at(target, error))
-        } else {
-            NoReplace::default()
-                .commit(&staged, target)
-                .map_err(|error| at(target, error))
-        }
+        crate::paths::publish_verified(&staged, target, overwrite, &NoReplace::default())
     }
 
     pub fn open(&self, index: u32) -> Result<fs::File> {

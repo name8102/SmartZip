@@ -1,8 +1,5 @@
 //! Compile one resolved configuration snapshot before creating task dependencies.
-use crate::{
-    layout::{OutputLayoutPolicy, SingleRootNamePolicy},
-    ExtractWorkflowRequest,
-};
+use crate::ExtractWorkflowRequest;
 use smartzip_config as config;
 use smartzip_core::EmbeddedScanMode as Mode;
 use smartzip_sdk::{HitAction, ScanScope};
@@ -103,6 +100,15 @@ impl CompiledRunPolicy {
                         )
                     }))
     }
+    pub fn encoding(&self) -> smartzip_core::EncodingMode {
+        let mode = &self.values().extraction.encoding.mode;
+        if mode.eq_ignore_ascii_case("auto") || mode.eq_ignore_ascii_case("backend") {
+            smartzip_core::EncodingMode::Auto
+        } else {
+            smartzip_core::EncodingMode::Override(mode.clone())
+        }
+    }
+
     pub fn apply_request(&self, request: &mut ExtractWorkflowRequest) {
         let c = self.values();
         request.recursion_limit = if c.extraction.recursion.enabled {
@@ -110,29 +116,13 @@ impl CompiledRunPolicy {
         } else {
             Some(0)
         };
-        request.layout_policy = match c.extraction.output.layout {
-            config::Layout::Conservative => OutputLayoutPolicy::Conservative,
-            config::Layout::Smart => OutputLayoutPolicy::Smart,
-            config::Layout::Raw => OutputLayoutPolicy::Raw,
-            config::Layout::FlatSingle => OutputLayoutPolicy::FlatSingle,
-        };
-        request.single_root_name_policy = match c.extraction.output.single_root_name {
-            config::SingleRootName::Auto => SingleRootNamePolicy::Auto,
-            config::SingleRootName::Archive => SingleRootNamePolicy::PreferArchiveName,
-            config::SingleRootName::Inner => SingleRootNamePolicy::PreferInnerName,
-            config::SingleRootName::PreserveBoth => SingleRootNamePolicy::PreserveBoth,
-        };
+        request.layout_policy = c.extraction.output.layout.into();
+        request.single_root_name_policy = c.extraction.output.single_root_name.into();
         if !matches!(
             request.encoding_mode,
             smartzip_core::EncodingMode::PerMember(_)
         ) {
-            request.encoding_mode = if ["auto", "backend"]
-                .contains(&c.extraction.encoding.mode.to_ascii_lowercase().as_str())
-            {
-                smartzip_core::EncodingMode::Auto
-            } else {
-                smartzip_core::EncodingMode::Override(c.extraction.encoding.mode.clone())
-            };
+            request.encoding_mode = self.encoding();
         }
         request.limits = c.limits.clone();
         if let Some(directory) = &c.extraction.output.directory {

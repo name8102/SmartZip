@@ -48,7 +48,7 @@ struct Cli {
     #[arg(long, requires = "db", conflicts_with = "stateless")]
     shared_db: bool,
 
-    /// Path to the TOML routing configuration.
+    /// Path to the TOML configuration.
     #[arg(long, global = true)]
     config: Option<PathBuf>,
     /// Ignore external TOML (does not disable state).
@@ -474,17 +474,6 @@ enum LayoutPolicyArg {
     FlatSingle,
 }
 
-impl From<LayoutPolicyArg> for smartzip_engine::layout::OutputLayoutPolicy {
-    fn from(value: LayoutPolicyArg) -> Self {
-        match value {
-            LayoutPolicyArg::Conservative => Self::Conservative,
-            LayoutPolicyArg::Smart => Self::Smart,
-            LayoutPolicyArg::Raw => Self::Raw,
-            LayoutPolicyArg::FlatSingle => Self::FlatSingle,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, ValueEnum, Default)]
 enum SingleRootNameArg {
     #[default]
@@ -492,17 +481,6 @@ enum SingleRootNameArg {
     Archive,
     Inner,
     PreserveBoth,
-}
-
-impl From<SingleRootNameArg> for smartzip_engine::layout::SingleRootNamePolicy {
-    fn from(value: SingleRootNameArg) -> Self {
-        match value {
-            SingleRootNameArg::Auto => Self::Auto,
-            SingleRootNameArg::Archive => Self::PreferArchiveName,
-            SingleRootNameArg::Inner => Self::PreferInnerName,
-            SingleRootNameArg::PreserveBoth => Self::PreserveBoth,
-        }
-    }
 }
 
 #[tokio::main]
@@ -597,13 +575,7 @@ async fn run(
     if let Command::Session { default_db } = cli.command {
         return Ok(session::run(session::Memory::open(&cli, default_db)?).await?);
     }
-    let mut require_name_decision = false;
-    let mut scan_limit = None;
-    let mut hit_actions = (None, None);
-    let mut nested_layer = false;
-    let mut selected_only = false;
-    let controlled = matches!(cli.command, Command::Service { controlled: true });
-    let (mut cli, service_config) = if matches!(cli.command, Command::Service { .. }) {
+    if let Command::Service { controlled } = cli.command {
         let request = service::read(controlled)?;
         // Volume validation can fail before an engine task is even created.
         // Use the requested framing for *every* exit, including setup errors.
@@ -619,25 +591,24 @@ async fn run(
         if request.op == smartzip_sdk::Operation::Groups {
             return service::groups(request);
         }
-        require_name_decision = request.rules.require_name_decision;
-        scan_limit = request.rules.max_scan_read_bytes;
-        hit_actions = (request.rules.root_action, request.rules.nested_action);
-        nested_layer = request.rules.nested_layer;
-        selected_only = request.inputs_mode != smartzip_sdk::InputMode::Discover;
-        let (cli, config) = service::prepare(cli, request)?;
-        (cli, Some(config))
-    } else {
-        (cli, None)
-    };
-    let service_call = service_config.is_some();
+        let (cancellation, signal) = watch_interrupt();
+        let result = service::run(
+            request,
+            cli.db,
+            cli.stateless,
+            cli.shared_db,
+            controlled,
+            cancellation,
+        )
+        .await;
+        signal.abort();
+        return result;
+    }
     let (selected, default_path) = config_selection(&cli)?;
     if let Command::Config(command) = &cli.command {
         return config_command(command, selected.as_deref(), &default_path);
     }
-    let mut resolved = match service_config {
-        Some(config) => config,
-        None => smartzip_config::ResolvedConfig::load(selected.as_deref())?,
-    };
+    let mut resolved = smartzip_config::ResolvedConfig::load(selected.as_deref())?;
     if let Command::Presets { put, remove, .. } = &cli.command {
         if cli.no_config && (put.is_some() || remove.is_some()) {
             return Err("cannot modify presets with --no-config".into());
@@ -654,22 +625,9 @@ async fn run(
         }
         resolved.apply_preset(name, smartzip_config::PresetAction::Extract)?;
     }
-    if !service_call {
-        apply_cli_overrides(&cli, matches, &mut resolved)?;
-        pipes::configure(&cli, &mut resolved)?;
-    }
-    let mut policy = smartzip_engine::CompiledRunPolicy::compile(resolved)?
-        .with_hit_actions(hit_actions.0, hit_actions.1)
-        .with_scan_read_limit(scan_limit);
-    if require_name_decision {
-        policy = policy.require_name_decision();
-    }
-    if nested_layer {
-        policy = policy.charge_root_candidates();
-    }
-    if selected_only {
-        policy = policy.without_root_discovery();
-    }
+    apply_cli_overrides(&cli, matches, &mut resolved)?;
+    pipes::configure(&cli, &mut resolved)?;
+    let policy = smartzip_engine::CompiledRunPolicy::compile(resolved)?;
     let c = policy.values();
     if cli.explain {
         println!(
@@ -744,27 +702,25 @@ async fn run(
         _ => {}
     }
     let verbose_routing = cli.verbose_routing;
-    let cancellation = tokio_util::sync::CancellationToken::new();
-    let signal_token = cancellation.clone();
-    let signal = tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
-            signal_token.cancel();
-        }
-    });
-    let backend = BackendRouter::native()?;
-    let backend = if service_call {
-        backend
-    } else {
-        backend.with_rar_diagnostics()
-    };
-
-    // Service stdin has already supplied the complete request. Its password
-    // candidates are values, not CLI placeholders for additional input lines.
-    let _spool = if service_call {
-        None
-    } else {
-        pipes::prepare(&mut cli.command, cancellation.clone()).await?
-    };
+    let (cancellation, signal) = watch_interrupt();
+    let backend = BackendRouter::native()?.with_rar_diagnostics();
+    let _spool = pipes::prepare(&mut cli.command, cancellation.clone()).await?;
+    let run =
+        |json: bool, events: bool, dry_run: bool| -> Result<Run<'_>, Box<dyn std::error::Error>> {
+            Ok(Run {
+                backend: &backend,
+                policy: &policy,
+                verbose_routing,
+                cancellation: cancellation.clone(),
+                db: if dry_run {
+                    None
+                } else {
+                    open_task_db(cli.shared_db, db_path.clone(), &policy)?
+                },
+                json: json || events,
+                events,
+            })
+        };
     let result = match cli.command {
         Command::Doctor { json } => {
             let db_path = if let Some(path) = db_path {
@@ -791,67 +747,120 @@ async fn run(
                 for adapter in &adapters {
                     println!(
                         "{}: {} ({}) {}",
-                        adapter["id"], adapter["version"], adapter["family"], adapter["executable"]
+                        adapter["id"], adapter["version"], adapter["family"], adapter["library"]
                     );
                 }
                 if !healthy {
-                    eprintln!("7-Zip backend missing or unusable; install 7z or 7zz");
+                    eprintln!(
+                        "7-Zip backend missing or unusable; install the bundled 7-Zip library"
+                    );
                 }
             }
             command_exit(if healthy { 0 } else { 1 })
         }
-        Command::Detect(request) => {
-            let db = open_task_db(cli.shared_db, db_path, &policy)?;
-            detect(
-                &backend,
-                db.as_ref(),
-                request,
-                verbose_routing,
-                &policy,
-                cancellation.clone(),
-            )
-            .await
+        Command::Detect(x) if x.parts => print_parts(x.path, x.json || x.io.events, x.io.events),
+        Command::Detect(x) => {
+            run(x.json, x.io.events, false)?
+                .detect(
+                    InspectRequest {
+                        path: x.path,
+                        scanner: ScannerConfig {
+                            min_confidence: x.min_confidence.into(),
+                            ..scanner_config(x.deep, x.max_scan_bytes)
+                        },
+                    },
+                    x.volumes,
+                )
+                .await
         }
-        Command::List(request) => {
-            let db = open_task_db(cli.shared_db, db_path, &policy)?;
-            list_archive(
-                &backend,
-                db.as_ref(),
-                request,
-                verbose_routing,
-                &policy,
-                cancellation.clone(),
-            )
-            .await
+        Command::List(x) => {
+            run(x.json, x.io.events, false)?
+                .list_archive(
+                    ListArchiveRequest {
+                        path: x.path,
+                        scanner: ScannerConfig {
+                            min_confidence: x.min_confidence.into(),
+                            ..scanner_config(x.deep, x.max_scan_bytes)
+                        },
+                        encoding_mode: x.names.mode(policy.encoding(), 1)?,
+                        password_candidates: PasswordCandidateRequest {
+                            manual: x.password,
+                            include_empty: !x.no_empty,
+                        },
+                    },
+                    x.payload,
+                    x.pick_encoding,
+                    x.volumes,
+                )
+                .await
         }
-        Command::Test(request) => {
-            let db = open_task_db(cli.shared_db, db_path, &policy)?;
-            test_archives(
-                &backend,
-                db.as_ref(),
-                request,
-                verbose_routing,
-                &policy,
-                cancellation.clone(),
-            )
-            .await
+        Command::Test(x) => {
+            run(x.json, x.io.events, false)?
+                .test_archives(
+                    smartzip_engine::TestWorkflowRequest {
+                        encoding: x.names.mode(policy.encoding(), x.paths.len())?,
+                        paths: x.paths,
+                        scanner: ScannerConfig {
+                            min_confidence: x.min_confidence.into(),
+                            ..scanner_config(x.deep, x.max_scan_bytes)
+                        },
+                        password_candidates: PasswordCandidateRequest {
+                            manual: x.password,
+                            include_empty: !x.no_empty,
+                        },
+                        diagnose: match x.diagnose {
+                            DiagnoseArg::Auto => smartzip_engine::DiagnoseMode::Auto,
+                            DiagnoseArg::Off => smartzip_engine::DiagnoseMode::Off,
+                        },
+                        diagnostic_timeout: x
+                            .diagnostic_timeout
+                            .map(std::time::Duration::from_secs),
+                        control: smartzip_archive::diagnostic::DiagnosticControl::with_cancellation(
+                            cancellation.clone(),
+                        ),
+                    },
+                    x.no_history,
+                    x.volumes,
+                )
+                .await
         }
-        Command::Extract(request) => {
-            let db = if request.dry_run {
-                None
-            } else {
-                open_task_db(cli.shared_db, db_path, &policy)?
-            };
-            extract(
-                &backend,
-                db.as_ref(),
-                request,
-                verbose_routing,
-                &policy,
-                cancellation.clone(),
-                controlled,
-            )
-            .await
+        Command::Extract(x) => {
+            if matches!(
+                x.planning.destination,
+                command_requests::DestinationArg::Beside
+            ) && x.output.is_some()
+            {
+                return Err("beside conflicts with an explicit output directory".into());
+            }
+            let engine = SmartZipEngine::default()
+                .with_payload(x.payload)
+                .with_catalog_id(x.catalog_id)
+                .with_plan_options(x.planning.into_options(x.members, policy.values())?)
+                .with_incomplete_retention(!x.discard_incomplete)
+                .with_manifest(x.manifest)
+                .with_parts(&x.paths, x.volumes)?;
+            let mut request = ExtractWorkflowRequest::from_inputs(
+                x.paths,
+                x.output,
+                PasswordCandidateRequest {
+                    manual: x.password,
+                    include_empty: !x.no_empty,
+                },
+                x.force,
+            )?;
+            request.encoding_mode = x.names.mode(policy.encoding(), request.inputs.len())?;
+            request.scanner = scanner_config(x.deep, x.max_scan_bytes);
+            request.embedded_scan_mode = x.embedded.into();
+            run(x.json, x.io.events, x.dry_run)?
+                .extract(
+                    engine,
+                    request,
+                    ExtractMode::Interactive {
+                        pick_encoding: x.pick_encoding,
+                        dry_run: x.dry_run,
+                    },
+                )
+                .await
         }
         Command::EncodingPreview {
             path,
@@ -894,6 +903,20 @@ async fn run(
     };
     signal.abort();
     result
+}
+
+fn watch_interrupt() -> (
+    tokio_util::sync::CancellationToken,
+    tokio::task::JoinHandle<()>,
+) {
+    let cancellation = tokio_util::sync::CancellationToken::new();
+    let signal_token = cancellation.clone();
+    let signal = tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            signal_token.cancel();
+        }
+    });
+    (cancellation, signal)
 }
 
 fn task_listener(

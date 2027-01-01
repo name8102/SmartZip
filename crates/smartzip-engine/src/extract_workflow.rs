@@ -1315,6 +1315,9 @@ impl Lane<'_, '_> {
             .first()
             .and_then(|e| e.native.as_ref())
             .map(|n| n.reference.catalog_id.clone());
+        if let Some(approval) = self.batch.engine.approved_roots.as_ref().filter(|_| root) {
+            approval.root(catalog_id.as_deref())?;
+        }
         if let Some(expected) = self.batch.engine.catalog_id.as_ref().filter(|_| root) {
             if catalog_id.as_ref() != Some(expected) {
                 return Err(SmartZipError::StaleCatalog);

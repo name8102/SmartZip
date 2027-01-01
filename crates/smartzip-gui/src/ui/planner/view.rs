@@ -351,7 +351,7 @@ impl Planner {
             return div().into_any_element();
         };
         let name = if self.start.job.paths.len() > 1 {
-            let archive = &self.preview.as_ref().unwrap().plans[group].archive;
+            let archive = &self.preview.as_ref().unwrap().plans()[group].archive;
             format!(
                 "{} / {}",
                 archive.file_name().unwrap_or_default().to_string_lossy(),
@@ -578,11 +578,10 @@ impl Planner {
         if self.phase == Phase::Expanding {
             return "正在临时解压并校验内层归档…".into();
         }
-        if let Some(exact) = self.preview.as_ref().and_then(|p| p.exact.as_ref()) {
+        if let Some(archives) = self.preview.as_ref().and_then(|p| p.staged_archives()) {
             return format!(
                 "已验证 {} 个归档 · 保存 {} 项 · 保留原包",
-                exact.archives(),
-                c.write
+                archives, c.write
             );
         }
         if self.phase != Phase::Idle {
@@ -615,7 +614,10 @@ impl Render for Planner {
         if self.phase == Phase::Publishing {
             return div().p_3().child("正在复核并保存预览结果…");
         }
-        let staged = self.preview.as_ref().is_some_and(|p| p.exact.is_some());
+        let staged = self
+            .preview
+            .as_ref()
+            .is_some_and(|p| p.staged_archives().is_some());
         let compact = window.viewport_size().width < px(830.);
         let top = div()
             .px_3()

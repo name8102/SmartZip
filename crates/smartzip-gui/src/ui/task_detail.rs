@@ -450,7 +450,7 @@ impl View {
                 .settings
                 .selection
                 .as_ref()
-                .is_some_and(|s| s.temporary_source)
+                .is_some_and(|s| s.binding.temporary_source)
         {
             buttons = buttons.child(
                 Button::new("retry")
@@ -489,7 +489,7 @@ impl View {
                 .settings
                 .selection
                 .as_ref()
-                .is_some_and(|s| s.temporary_source)
+                .is_some_and(|s| s.binding.temporary_source)
         {
             buttons = buttons.child(
                 Button::new("reconfigure")

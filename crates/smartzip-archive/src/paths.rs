@@ -235,6 +235,27 @@ pub struct NoReplace {
     link_only: std::sync::atomic::AtomicBool,
 }
 
+/// The overwrite grant is for the exact regular file shown to the user.
+/// A missing or changed file must not turn that grant into a fresh write.
+pub fn publish_verified(
+    staged: &Path,
+    target: &Path,
+    overwrite: Option<&crate::write::Version>,
+    rename: &NoReplace,
+) -> io::Result<()> {
+    if let Some(version) = overwrite {
+        if &crate::write::Version::read(target)? != version {
+            return Err(io::Error::new(
+                io::ErrorKind::AlreadyExists,
+                "overwrite target changed",
+            ));
+        }
+        fs::rename(staged, target)
+    } else {
+        rename.commit(staged, target)
+    }
+}
+
 impl NoReplace {
     pub fn commit(&self, from: &Path, to: &Path) -> std::io::Result<()> {
         #[cfg(any(target_os = "linux", target_os = "macos"))]

@@ -1,8 +1,10 @@
 //! Path planning is read-only. Only an explicit ExactPreview stages decoded bytes.
 //! A plan is a preview, not authority to replace a newer file.
+mod approval;
+pub use approval::{Approval, Preview, SessionBinding, Submission};
 mod decisions;
 mod exact;
-pub use exact::ExactPreview;
+use exact::ExactPreview;
 mod selection;
 mod session;
 use crate::layout::{OutputLayoutPolicy, SingleRootNamePolicy};
@@ -62,18 +64,8 @@ impl PlanOptions {
         let output = &config.extraction.output;
         let cleanup = &config.extraction.cleanup;
         Self {
-            layout: Some(match output.layout {
-                smartzip_config::Layout::Conservative => OutputLayoutPolicy::Conservative,
-                smartzip_config::Layout::Smart => OutputLayoutPolicy::Smart,
-                smartzip_config::Layout::Raw => OutputLayoutPolicy::Raw,
-                smartzip_config::Layout::FlatSingle => OutputLayoutPolicy::FlatSingle,
-            }),
-            naming: Some(match output.single_root_name {
-                smartzip_config::SingleRootName::Archive => SingleRootNamePolicy::PreferArchiveName,
-                smartzip_config::SingleRootName::Inner => SingleRootNamePolicy::PreferInnerName,
-                smartzip_config::SingleRootName::Auto => SingleRootNamePolicy::Auto,
-                smartzip_config::SingleRootName::PreserveBoth => SingleRootNamePolicy::PreserveBoth,
-            }),
+            layout: Some(output.layout.into()),
+            naming: Some(output.single_root_name.into()),
             conflict: Some(output.on_conflict),
             independent: output.independent,
             incremental: Some(output.incremental),
@@ -82,6 +74,14 @@ impl PlanOptions {
             clean_patterns: cleanup.patterns.clone(),
             ..Self::default()
         }
+    }
+
+    /// Only an in-memory approval can authorize replacement from a saved draft.
+    pub fn unapproved(mut self) -> Self {
+        if self.conflict == Some(Conflict::Overwrite) {
+            self.conflict = Some(Conflict::Ask);
+        }
+        self
     }
 
     pub(crate) fn validate_destination(&self, roots: usize) -> Result<()> {
@@ -182,6 +182,8 @@ pub struct ExtractionPlan {
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct PlanReport {
     pub written: Vec<PathBuf>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub renamed: Vec<PathBuf>,
     pub reused: Vec<PathBuf>,
     pub skipped: Vec<u32>,
     pub failures: BTreeMap<u32, PlanFailure>,

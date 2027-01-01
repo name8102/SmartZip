@@ -655,7 +655,7 @@ async fn selected_cleanup_removes_only_the_owned_fully_expanded_child() {
 async fn exact_preview_publishes_the_verified_tree_once_or_discards_it() {
     use smartzip_engine::{
         layout::OutputLayoutPolicy,
-        planning::{ExactPreview, PlanOptions},
+        planning::{PlanOptions, Submission},
         CompiledRunPolicy,
     };
     use tokio_util::sync::CancellationToken;
@@ -709,22 +709,30 @@ async fn exact_preview_publishes_the_verified_tree_once_or_discards_it() {
             smartzip_config::Cleanup::Delete
         };
         let token = CancellationToken::new();
-        let result = ExactPreview::prepare(
-            &backend,
-            &CompiledRunPolicy::compile(config.clone())
-                .unwrap()
-                .with_scan_read_limit((case == "scan-limit").then_some(0)),
-            request(vec![input.clone()], &output, vec![]),
-            options.clone(),
-            token.clone(),
-        )
-        .await;
+        let result = SmartZipEngine::default()
+            .with_run_policy(
+                CompiledRunPolicy::compile(config.clone())
+                    .unwrap()
+                    .with_scan_read_limit((case == "scan-limit").then_some(0)),
+            )
+            .with_plan_options(options.clone())
+            .with_cancellation_token(token.clone())
+            .preview(
+                &backend,
+                request(vec![input.clone()], &output, vec![]),
+                Default::default(),
+                true,
+            )
+            .await;
         if matches!(case, "budget" | "scan-limit") {
             assert!(result.is_err(), "{case}");
         } else {
             let preview = result.unwrap();
-            assert_eq!(preview.archives(), if case == "siblings" { 3 } else { 2 });
-            let plan = preview.plan().clone();
+            assert_eq!(
+                preview.staged_archives().unwrap(),
+                if case == "siblings" { 3 } else { 2 }
+            );
+            let plan = preview.plans()[0].clone();
             assert!(!plan.output.exists());
             let page = plan
                 .paths
@@ -764,7 +772,7 @@ async fn exact_preview_publishes_the_verified_tree_once_or_discards_it() {
                     fs::create_dir_all(&stage).unwrap();
                     let marker = stage.join("unrelated");
                     fs::write(&marker, b"safe").unwrap();
-                    assert!(preview.publish(&selected, &output, &token).is_err());
+                    assert!(preview.confirm(&selected, &output, &token).is_err());
                     assert_eq!(fs::read(marker).unwrap(), b"safe");
                     fs::remove_dir_all(swapped).unwrap();
                     fs::remove_dir_all(moved).unwrap();
@@ -783,7 +791,7 @@ async fn exact_preview_publishes_the_verified_tree_once_or_discards_it() {
             let staged = stage.join(page.strip_prefix(&output).unwrap());
             #[cfg(unix)]
             let inode = std::os::unix::fs::MetadataExt::ino(&staged.metadata().unwrap());
-            let published = preview.publish(&selected, &output, &token);
+            let published = preview.confirm(&selected, &output, &token);
             assert!(!stage.exists());
             if matches!(case, "publish" | "chain" | "siblings") {
                 if case == "siblings" {
@@ -797,7 +805,9 @@ async fn exact_preview_publishes_the_verified_tree_once_or_discards_it() {
                         assert_eq!(fs::read(plan.output.join(name)).unwrap(), inner);
                     }
                 }
-                assert_eq!(published.unwrap(), plan.output);
+                assert!(
+                    matches!(published.unwrap(), Submission::Published(path) if path == plan.output)
+                );
                 assert_eq!(fs::read(page).unwrap(), b"verified");
                 #[cfg(unix)]
                 assert_eq!(

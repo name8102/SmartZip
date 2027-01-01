@@ -114,6 +114,7 @@ pub struct SmartZipEngine {
     pub(crate) keep_incomplete: bool,
     pub(crate) nested_cleanup: Option<smartzip_config::Cleanup>,
     pub(crate) plan_options: crate::planning::PlanOptions,
+    pub(crate) approved_roots: Option<crate::planning::Approval>,
     pub(crate) explicit_volumes: Option<Arc<crate::volumes::ExplicitVolumes>>,
     pub(crate) report_manifest: bool,
     pub(crate) task_manager: Option<Arc<crate::task_manager::TaskManager>>,

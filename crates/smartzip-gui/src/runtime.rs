@@ -79,6 +79,8 @@ pub struct TaskSettings {
     pub tools: operations::Tools,
     pub plan: Option<smartzip_engine::planning::PlanOptions>,
     pub selection: Option<plans::Selection>,
+    #[serde(skip)]
+    pub approval: Option<smartzip_engine::planning::Approval>,
     pub force: bool,
     pub output: Option<PathBuf>,
     pub recursive: Option<bool>,
@@ -117,10 +119,11 @@ impl JobRequest {
                 .settings
                 .selection
                 .as_ref()
-                .is_some_and(|p| p.temporary_source)
+                .is_some_and(|p| p.binding.temporary_source)
     }
     pub fn release(&mut self) {
         self.settings.passwords.clear();
+        self.settings.approval = None;
         if let Some(s) = self.settings.selection.as_mut() {
             s.live = None;
         }
@@ -234,6 +237,9 @@ impl JobDetail {
                                 ""
                             };
                             format!("{} · {reason}{suffix}", failure.path.display())
+                        }))
+                        .chain(archive.names.iter().map(|name| {
+                            format!("{} → {}", name.original.display(), name.relative.display())
                         }))
                 }))
                 .take(120)
@@ -739,11 +745,7 @@ async fn run_job_inner(
             event_mailbox.push(JobMessage::Event(event.clone()))
         }));
     let scanner = smartzip_scanner::ScannerConfig::default();
-    let encoding = if ["auto", "backend"].contains(&c.extraction.encoding.mode.as_str()) {
-        smartzip_core::EncodingMode::Auto
-    } else {
-        smartzip_core::EncodingMode::Override(c.extraction.encoding.mode.clone())
-    };
+    let encoding = policy.encoding();
     let candidates = smartzip_passwords::PasswordCandidateRequest {
         manual: request.settings.passwords.clone(),
         include_empty: true,
@@ -760,7 +762,7 @@ async fn run_job_inner(
         | TaskOperation::Manifest
         | TaskOperation::VerifyManifest => unreachable!(),
         TaskOperation::Extract => {
-            let workflow_request = plans::extraction_request(&request, &policy)?;
+            let workflow_request = plans::extraction_request(&request)?;
             let mut prepared =
                 smartzip_engine::PreparedExtractTask::new(policy.clone(), workflow_request)?;
             if let Some(id) = &request.settings.queued_task_id {

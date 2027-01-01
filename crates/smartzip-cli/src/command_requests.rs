@@ -245,9 +245,6 @@ pub(super) struct ExtractCommand {
     #[arg(long, requires = "structured")]
     pub(super) manifest: bool,
 
-    #[arg(skip)]
-    pub(super) group_outputs: bool,
-
     /// Resolve a previous successful extraction without a prompt.
     #[arg(long, value_enum, conflicts_with = "force")]
     pub(super) on_duplicate: Option<Duplicate>,

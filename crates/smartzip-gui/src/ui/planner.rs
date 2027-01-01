@@ -54,13 +54,8 @@ impl Workspace {
             }
             job.settings.plan = Some(plan);
         }
-        // A fresh run after restart must not silently replace files approved
-        // against a different set of output objects.
-        if let Some(options) = &mut job.settings.plan {
-            if options.conflict == Some(Conflict::Overwrite) {
-                options.conflict = Some(Conflict::Ask);
-            }
-        }
+        job.settings.approval = None;
+        job.settings.plan = job.settings.plan.map(PlanOptions::unapproved);
         self.requested_plan = Some(Start {
             job,
             origin,
@@ -314,7 +309,11 @@ impl Planner {
             return;
         }
         self.cancel.cancel();
-        if self.preview.as_ref().is_some_and(|p| p.exact.is_some()) {
+        if self
+            .preview
+            .as_ref()
+            .is_some_and(|p| p.staged_archives().is_some())
+        {
             let stale = self.preview.take();
             cx.background_executor()
                 .spawn(async move { drop(stale) })
@@ -371,13 +370,7 @@ impl Planner {
             }
             let token = cancel.clone();
             let result = executor
-                .spawn(async move {
-                    if exact {
-                        plans::preview_exact(&request, token)
-                    } else {
-                        plans::preview(&request, token)
-                    }
-                })
+                .spawn(async move { plans::preview(&request, exact, token) })
                 .await;
             if cancel.is_cancelled() {
                 return;
@@ -410,7 +403,7 @@ impl Planner {
         self.rows.clear();
         self.counts = Counts::default();
         let Some(p) = &self.preview else { return };
-        for (group, plan) in p.plans.iter().enumerate() {
+        for (group, plan) in p.plans().iter().enumerate() {
             for (i, row) in plan.paths.iter().enumerate() {
                 // An unselected sibling is not a failed or skipped extraction.
                 if row.target.is_none() && row.reason.is_none() && row.action == PlanAction::Skip {
@@ -436,7 +429,7 @@ impl Planner {
         }
     }
     fn row(&self, (g, i): (usize, usize)) -> Option<&PlannedPath> {
-        self.preview.as_ref()?.plans.get(g)?.paths.get(i)
+        self.preview.as_ref()?.plans().get(g)?.paths.get(i)
     }
     fn toggle(&mut self, group: usize, i: usize, cx: &mut Context<Self>) {
         if self.phase != Phase::Idle || !self.selective() {
@@ -447,7 +440,7 @@ impl Planner {
         };
         let add = !self.options().omit_indices.contains(&row.index);
         let ids = if row.is_dir {
-            self.preview.as_ref().unwrap().plans[group]
+            self.preview.as_ref().unwrap().plans()[group]
                 .paths
                 .iter()
                 .filter(|child| child.source.starts_with(&row.source))
@@ -507,9 +500,6 @@ impl Planner {
         self.start.job.settings.temporary_passwords = !value.is_empty();
         self.start.job.settings.passwords =
             (!value.is_empty()).then_some(value).into_iter().collect();
-        if let Some(selection) = &mut self.start.job.settings.selection {
-            selection.reset_approval();
-        }
         self.secret.update(cx, |s, cx| s.set_value("", w, cx));
         self.show_secret = false;
         w.focus(&self.focus, cx);
@@ -532,16 +522,12 @@ impl Planner {
         resolved
             .apply_preset(name, smartzip_config::PresetAction::Extract)
             .map_err(|e| e.to_string())?;
-        let base = PlanOptions::from_config(&resolved.values);
+        let base = PlanOptions::from_config(&resolved.values).unapproved();
         let plan = self.edit();
         // Preserve explicit selection, member renames, filters and destination.
         plan.flatten = false;
         plan.layout = base.layout;
-        plan.conflict = if base.conflict == Some(Conflict::Overwrite) {
-            Some(Conflict::Ask)
-        } else {
-            base.conflict
-        };
+        plan.conflict = base.conflict;
         plan.naming = base.naming;
         plan.incremental = base.incremental;
         plan.clean_empty = base.clean_empty;
@@ -629,34 +615,6 @@ impl Planner {
             cx.notify()
         });
     }
-    fn publish(&mut self, exact: smartzip_engine::planning::ExactPreview, cx: &mut Context<Self>) {
-        let options = self.options().clone();
-        let parent = self.start.job.settings.output.clone().unwrap();
-        let cancel = self.cancel.clone();
-        self.phase = Phase::Publishing;
-        cx.notify();
-        let work = cx
-            .background_executor()
-            .spawn(async move { exact.publish(&options, &parent, &cancel) });
-        cx.spawn(async move |weak, cx| {
-            let result = work.await;
-            let _ = weak.update(cx, |s, cx| {
-                s.phase = Phase::Idle;
-                s.preview = None;
-                s.rebuild();
-                match result {
-                    Ok(output) => s.shared.update(cx, |w, cx| {
-                        w.message = format!("已保存到 {}", output.display());
-                        w.requested_page = Some(s.start.origin);
-                        cx.notify();
-                    }),
-                    Err(error) => s.error = error.to_string(),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
     fn can_start(&self) -> bool {
         self.phase == Phase::Idle
             && self.error.is_empty()
@@ -670,14 +628,38 @@ impl Planner {
         if !self.can_start() {
             return;
         }
-        if let Some(exact) = self.preview.as_mut().and_then(|p| p.exact.take()) {
-            self.publish(exact, cx);
-            return;
-        }
+        use smartzip_engine::planning::Submission;
+        let preview = self.preview.take().unwrap();
+        let options = self.options().clone();
+        let output = self.start.job.settings.output.clone().unwrap();
+        let cancel = self.cancel.clone();
+        self.phase = Phase::Publishing;
+        cx.notify();
+        let work = cx
+            .background_executor()
+            .spawn(async move { preview.confirm(&options, &output, &cancel) });
+        cx.spawn(async move |weak, cx| {
+            let result = work.await;
+            let _ = weak.update(cx, |s, cx| {
+                s.phase = Phase::Idle;
+                s.rebuild();
+                match result {
+                    Ok(Submission::Run(approval)) => s.submit(approval, cx),
+                    Ok(Submission::Published(output)) => s.shared.update(cx, |w, cx| {
+                        w.message = format!("已保存到 {}", output.display());
+                        w.requested_page = Some(s.start.origin);
+                        cx.notify();
+                    }),
+                    Err(error) => s.error = error.to_string(),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+    fn submit(&mut self, approval: smartzip_engine::planning::Approval, cx: &mut Context<Self>) {
         let mut job = self.start.job.clone();
-        if let Some(selection) = &mut job.settings.selection {
-            selection.attach(self.preview.as_ref().unwrap());
-        }
+        job.settings.approval = Some(approval);
         let result = self.shared.update(cx, |s, cx| {
             if let Some((id, rev)) = self.start.pending {
                 s.queue.apply_plan(id, rev, job)?;

@@ -110,6 +110,7 @@ impl SmartZipEngine {
             catalog_id: None,
             explicit_volumes: None,
             plan_options: Default::default(),
+            approved_roots: None,
             nested_cleanup: None,
             keep_incomplete: false,
             run_policy: None,

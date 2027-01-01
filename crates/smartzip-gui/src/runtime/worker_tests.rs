@@ -601,13 +601,18 @@ fn real_backend_selected_members_use_password_library_without_republishing() {
         },
         resolved: Some(config),
     };
-    let preview = plans::preview(&request, CancellationToken::new()).unwrap();
-    request
-        .settings
-        .selection
-        .as_mut()
+    let preview = plans::preview(&request, false, CancellationToken::new()).unwrap();
+    let smartzip_engine::planning::Submission::Run(approval) = preview
+        .confirm(
+            request.settings.plan.as_ref().unwrap(),
+            &output,
+            &CancellationToken::new(),
+        )
         .unwrap()
-        .attach(&preview);
+    else {
+        panic!()
+    };
+    request.settings.approval = Some(approval);
     assert!(!output.exists());
     let mut manual = request.clone();
     manual.release();
@@ -676,29 +681,118 @@ fn real_backend_exact_preview_is_explicit_and_never_opens_state() {
             ..Default::default()
         },
     };
-    let ordinary = plans::preview(&request, CancellationToken::new()).unwrap();
-    assert!(ordinary.exact.is_none());
+    let ordinary = plans::preview(&request, false, CancellationToken::new()).unwrap();
+    assert!(ordinary.staged_archives().is_none());
     assert_eq!(std::fs::read_dir(&output).unwrap().count(), 0);
     request.settings.delete_source = Some(true);
-    assert!(plans::preview_exact(&request, CancellationToken::new()).is_err());
+    assert!(plans::preview(&request, true, CancellationToken::new()).is_err());
     request.settings.delete_source = Some(false);
-    let exact = plans::preview_exact(&request, CancellationToken::new())
-        .unwrap()
-        .exact
-        .unwrap();
-    let target = exact.plan().output.clone();
-    assert!(!target.exists());
-    let path = exact
-        .publish(
+    let exact = plans::preview(&request, true, CancellationToken::new()).unwrap();
+    assert!(!exact.plans()[0].output.exists());
+    let smartzip_engine::planning::Submission::Published(path) = exact
+        .confirm(
             request.settings.plan.as_ref().unwrap(),
             &output,
             &CancellationToken::new(),
         )
-        .unwrap();
+        .unwrap()
+    else {
+        panic!()
+    };
     assert_eq!(
         std::fs::read(path.join("hello.txt")).unwrap(),
         b"GUI runtime acceptance\n"
     );
     assert!(archive.exists());
     assert!(!db.exists());
+}
+
+#[test]
+#[ignore = "native worker and 7zz or 7z"]
+fn ordinary_approval_binds_source_and_overwrite_not_a_free_name() {
+    use smartzip_config::{Conflict, Incremental};
+    use smartzip_engine::planning::{DestinationIntent, PlanOptions, Submission};
+    use std::fs;
+    let temp = tempfile::tempdir().unwrap();
+    let archive = fixture(temp.path(), false);
+    for case in [
+        "rename",
+        "overwrite",
+        "changed",
+        "removed",
+        "replaced-source",
+    ] {
+        let output = temp.path().join(case);
+        fs::create_dir(&output).unwrap();
+        let file = output.join("hello.txt");
+        let overwrite = matches!(case, "overwrite" | "changed" | "removed");
+        if overwrite {
+            fs::write(&file, "old").unwrap();
+        }
+        let mut request = JobRequest {
+            operation: TaskOperation::Extract,
+            paths: vec![archive.clone()],
+            resolved: Some(config()),
+            settings: TaskSettings {
+                output: Some(output.clone()),
+                recursive: Some(false),
+                plan: Some(PlanOptions {
+                    destination: DestinationIntent::Merge,
+                    conflict: Some(if overwrite {
+                        Conflict::Overwrite
+                    } else {
+                        Conflict::Rename
+                    }),
+                    incremental: Some(Incremental::Off),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        };
+        let preview = plans::preview(&request, false, CancellationToken::new()).unwrap();
+        let Submission::Run(approval) = preview
+            .confirm(
+                request.settings.plan.as_ref().unwrap(),
+                &output,
+                &CancellationToken::new(),
+            )
+            .unwrap()
+        else {
+            panic!()
+        };
+        request.settings.approval = Some(approval);
+        match case {
+            "rename" | "changed" => fs::write(&file, "outside change").unwrap(),
+            "removed" => fs::remove_file(&file).unwrap(),
+            "replaced-source" => {
+                let other = archive.with_extension("new");
+                fs::copy(&archive, &other).unwrap();
+                fs::rename(other, &archive).unwrap();
+            }
+            _ => {}
+        }
+        let result = finish(&spawn_job(request).unwrap()).0;
+        assert_eq!(
+            result.status == "completed",
+            matches!(case, "rename" | "overwrite"),
+            "{case}: {:?}",
+            result.detail
+        );
+        let alternate = output.join("hello (2).txt");
+        if case == "rename" {
+            assert!(result
+                .detail
+                .report()
+                .iter()
+                .any(|line| line.contains("hello (2).txt")));
+            assert_eq!(fs::read(&alternate).unwrap(), b"GUI runtime acceptance\n");
+        } else {
+            assert!(!alternate.exists());
+        }
+        match case {
+            "rename" | "changed" => assert_eq!(fs::read(file).unwrap(), b"outside change"),
+            "overwrite" => assert_eq!(fs::read(file).unwrap(), b"GUI runtime acceptance\n"),
+            _ => assert!(!file.exists()),
+        }
+    }
 }

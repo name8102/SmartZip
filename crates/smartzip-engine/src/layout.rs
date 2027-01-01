@@ -21,6 +21,29 @@ pub enum SingleRootNamePolicy {
     AskWhenAmbiguous,
 }
 
+impl From<smartzip_config::Layout> for OutputLayoutPolicy {
+    fn from(value: smartzip_config::Layout) -> Self {
+        use smartzip_config::Layout::*;
+        match value {
+            Conservative => Self::Conservative,
+            Smart => Self::Smart,
+            Raw => Self::Raw,
+            FlatSingle => Self::FlatSingle,
+        }
+    }
+}
+impl From<smartzip_config::SingleRootName> for SingleRootNamePolicy {
+    fn from(value: smartzip_config::SingleRootName) -> Self {
+        use smartzip_config::SingleRootName::*;
+        match value {
+            Auto => Self::Auto,
+            Archive => Self::PreferArchiveName,
+            Inner => Self::PreferInnerName,
+            PreserveBoth => Self::PreserveBoth,
+        }
+    }
+}
+
 pub(crate) struct Layout {
     pub prefix: PathBuf,
     strip: PathBuf,

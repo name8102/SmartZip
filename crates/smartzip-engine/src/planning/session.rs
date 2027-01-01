@@ -126,7 +126,12 @@ impl SessionPlan {
             return Err(invalid("catalog changed; preview again"));
         }
         for (row, entry) in self.paths.iter().zip(session.listing().entries.iter()) {
-            if row.source != entry.path {
+            if row.source != entry.path
+                || entry
+                    .native
+                    .as_ref()
+                    .is_none_or(|native| native.reference.index != row.index)
+            {
                 return Err(invalid("plan or catalog changed; preview again"));
             }
             let Some(target) = &row.target else {
@@ -250,6 +255,9 @@ impl SessionPlan {
             password = candidates.next();
         }
         session.validate()?;
+        // Keep a sibling's displayed target reserved even if this member
+        // must take a suffix. Build the name set only on a late collision.
+        let mut reserved = None;
         for row in &self.paths {
             if cancel.is_cancelled() {
                 return Err(SmartZipError::Cancelled);
@@ -262,7 +270,7 @@ impl SessionPlan {
             let Some(target) = &row.target else {
                 continue;
             };
-            let commit = || -> Result<()> {
+            let mut commit = || -> Result<PathBuf> {
                 if row.action == Directory {
                     create_checked(&self.base, target)?;
                 } else {
@@ -270,28 +278,59 @@ impl SessionPlan {
                         &self.base,
                         target.parent().ok_or_else(|| invalid("missing parent"))?,
                     )?;
-                    if row.action == Overwrite {
-                        let version = smartzip_archive::write::Version::read(target)
-                            .map_err(|e| at(target, e))?;
-                        if self.overwrite_versions.get(&row.index) != Some(&version) {
-                            return Err(at(
-                                target,
-                                io::Error::new(
-                                    io::ErrorKind::AlreadyExists,
-                                    "overwrite target changed; preview again",
-                                ),
-                            ));
-                        }
-                    }
-                    staged
+                    let batch = staged
                         .get(&row.index)
-                        .ok_or_else(|| invalid("missing verified member"))?
-                        .publish_member(row.index, target, row.action == Overwrite)?;
+                        .ok_or_else(|| invalid("missing verified member"))?;
+                    let version = if row.action == Overwrite {
+                        Some(
+                            self.overwrite_versions
+                                .get(&row.index)
+                                .ok_or_else(|| invalid("missing overwrite approval"))?,
+                        )
+                    } else {
+                        None
+                    };
+                    match batch.publish_member(row.index, target, version) {
+                        Ok(()) => {}
+                        Err(e)
+                            if e.kind() == io::ErrorKind::AlreadyExists
+                                && row.action == Write
+                                && self.options.conflict.unwrap_or(Conflict::Rename)
+                                    == Conflict::Rename =>
+                        {
+                            let names = reserved.get_or_insert_with(|| {
+                                let mut names = smartzip_archive::paths::Names::new(&self.base);
+                                for path in
+                                    self.paths.iter().filter_map(|row| row.target.as_deref())
+                                {
+                                    names.claim(path);
+                                }
+                                names
+                            });
+                            for n in 2.. {
+                                let next = names.alternate(target, n);
+                                if !names.claim(&next) {
+                                    continue;
+                                }
+                                match batch.publish_member(row.index, &next, None) {
+                                    Ok(()) => return Ok(next),
+                                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+                                    Err(e) => return Err(at(&next, e)),
+                                }
+                            }
+                        }
+                        Err(e) => return Err(at(target, e)),
+                    }
                 }
-                Ok(())
+                Ok(target.clone())
             };
             match commit() {
-                Ok(()) => report.written.push(target.clone()),
+                Ok(actual) => {
+                    if &actual != target {
+                        report.renamed.push(actual.clone());
+                    }
+                    report.written.push(actual);
+                }
                 Err(e) => {
                     report
                         .failures
